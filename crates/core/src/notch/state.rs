@@ -69,6 +69,7 @@ pub enum Activity {
     Player,
     Lyrics,
     Music,
+    GlanceMedia,
     Charging,
     Timer,
     Shelf,
@@ -87,7 +88,11 @@ pub struct Live {
     pub glance: bool,
     pub download: bool,
     pub wide_music: bool,
+    pub glance_media: bool,
+    pub paused_for_ms: i64,
 }
+
+pub const PAUSE_GRACE_MS: i64 = 5000;
 
 pub fn activity(l: &Live) -> Option<Activity> {
     if l.timer_left_s.is_some_and(|s| s <= 60) {
@@ -99,10 +104,15 @@ pub fn activity(l: &Live) -> Option<Activity> {
     if l.media && l.wide_music {
         return Some(Activity::Player);
     }
-    if l.media && l.playing && l.lyrics_on && l.lyric_line {
+    let stale = l.glance_media && l.paused_for_ms > PAUSE_GRACE_MS;
+    let media = l.media && !stale;
+    if media && l.glance_media {
+        return Some(Activity::GlanceMedia);
+    }
+    if media && l.playing && l.lyrics_on && l.lyric_line {
         return Some(Activity::Lyrics);
     }
-    if l.media {
+    if media {
         return Some(Activity::Music);
     }
     if l.charging_fresh {
@@ -166,7 +176,7 @@ pub fn size(l: Look, dpi: f32) -> Size {
     let (mut w, mut h, mut r): (f32, f32, f32) = match l.view {
         View::Rest => (184.0, 30.0, 15.0),
         View::Compact(Activity::Lyrics) => (420.0, 32.0, 16.0),
-        View::Compact(Activity::Glance) => (220.0, 30.0, 15.0),
+        View::Compact(Activity::Glance | Activity::GlanceMedia) => (220.0, 30.0, 15.0),
         View::Compact(Activity::Download) => (300.0, 36.0, 18.0),
         View::Compact(Activity::Player) => (540.0, 100.0, 30.0),
         View::Compact(_) => (292.0, 30.0, 15.0),
@@ -309,6 +319,7 @@ mod tests {
             glance: true,
             download: true,
             wide_music: false,
+            ..Live::default()
         };
         assert_eq!(activity(&base), Some(Activity::TimerEnding));
         assert_eq!(
@@ -419,6 +430,120 @@ mod tests {
             None
         );
         assert_eq!(activity(&Live::default()), None);
+    }
+
+    fn greeting_live() -> Live {
+        Live {
+            glance: true,
+            glance_media: true,
+            media: true,
+            playing: true,
+            ..Live::default()
+        }
+    }
+
+    #[test]
+    fn greeting_mode_shows_compact_track_info_while_playing() {
+        assert_eq!(activity(&greeting_live()), Some(Activity::GlanceMedia));
+        let paused_briefly = Live {
+            playing: false,
+            paused_for_ms: 3000,
+            ..greeting_live()
+        };
+        assert_eq!(activity(&paused_briefly), Some(Activity::GlanceMedia));
+    }
+
+    #[test]
+    fn greeting_mode_keeps_its_size_while_playing() {
+        for peek in [Mode::Rest, Mode::Peek] {
+            let g = size(look(peek, Some(Activity::Glance)), 1.5);
+            let m = size(look(peek, Some(Activity::GlanceMedia)), 1.5);
+            assert_eq!(g, m);
+        }
+    }
+
+    #[test]
+    fn greeting_returns_after_playback_stops() {
+        let stopped = Live {
+            playing: false,
+            paused_for_ms: PAUSE_GRACE_MS + 1,
+            ..greeting_live()
+        };
+        assert_eq!(activity(&stopped), Some(Activity::Glance));
+        let gone = Live {
+            media: false,
+            playing: false,
+            ..greeting_live()
+        };
+        assert_eq!(activity(&gone), Some(Activity::Glance));
+    }
+
+    #[test]
+    fn default_greeting_mode_is_unchanged() {
+        let l = Live {
+            glance_media: false,
+            ..greeting_live()
+        };
+        assert_eq!(activity(&l), Some(Activity::Music));
+        let paused = Live {
+            playing: false,
+            paused_for_ms: 60_000,
+            ..l
+        };
+        assert_eq!(activity(&paused), Some(Activity::Music));
+    }
+
+    #[test]
+    fn pause_grace_boundary_is_inclusive() {
+        let at = Live {
+            playing: false,
+            paused_for_ms: PAUSE_GRACE_MS,
+            ..greeting_live()
+        };
+        assert_eq!(activity(&at), Some(Activity::GlanceMedia));
+        let past = Live {
+            paused_for_ms: PAUSE_GRACE_MS + 1,
+            ..at
+        };
+        assert_eq!(activity(&past), Some(Activity::Glance));
+    }
+
+    #[test]
+    fn music_mode_still_expands() {
+        let l = Live {
+            glance: false,
+            glance_media: false,
+            wide_music: true,
+            ..greeting_live()
+        };
+        assert_eq!(activity(&l), Some(Activity::Player));
+    }
+
+    #[test]
+    fn glance_media_yields_to_timer_ending_and_download() {
+        let t = Live {
+            timer_left_s: Some(10),
+            ..greeting_live()
+        };
+        assert_eq!(activity(&t), Some(Activity::TimerEnding));
+        let d = Live {
+            download: true,
+            ..greeting_live()
+        };
+        assert_eq!(activity(&d), Some(Activity::Download));
+    }
+
+    #[test]
+    fn glance_media_works_without_artwork_and_ignores_idle_nothing() {
+        // artwork lives in the app; the rule only needs `media`
+        assert_eq!(activity(&greeting_live()), Some(Activity::GlanceMedia));
+        // idle mode = Nothing: app leaves glance_media false -> old behaviour
+        let nothing = Live {
+            glance: false,
+            glance_media: false,
+            ..greeting_live()
+        };
+        assert_eq!(activity(&nothing), Some(Activity::Music));
     }
 
     #[test]

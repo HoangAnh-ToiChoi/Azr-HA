@@ -90,6 +90,19 @@ pub fn clock(hour: u32, minute: u32, h24: bool, lang: Lang) -> String {
     }
 }
 
+/// Text for the middle of the compact track pill: "title · channel", never empty.
+pub fn media_label(title: &str, artist: &str, lang: Lang) -> String {
+    match (title.trim(), artist.trim()) {
+        ("", "") => match lang {
+            Lang::Vi => "Đang phát".to_string(),
+            Lang::En => "Now playing".to_string(),
+        },
+        (t, "") => t.to_string(),
+        ("", a) => a.to_string(),
+        (t, a) => format!("{t} · {a}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +147,37 @@ mod tests {
         assert_eq!(clock(9, 41, true, Lang::En), "09:41");
         assert_eq!(clock(0, 7, false, Lang::En), "12:07 AM");
         assert_eq!(clock(13, 30, false, Lang::Vi), "1:30 PM");
+    }
+}
+
+#[cfg(test)]
+mod media_label_tests {
+    use super::*;
+
+    #[test]
+    fn playing_video_shows_title_and_channel_in_the_middle() {
+        assert_eq!(
+            media_label("Restream hôm qua", "MixiGaming", Lang::Vi),
+            "Restream hôm qua · MixiGaming"
+        );
+    }
+
+    #[test]
+    fn missing_channel_shows_just_the_title() {
+        assert_eq!(
+            media_label("Restream hôm qua", "  ", Lang::Vi),
+            "Restream hôm qua"
+        );
+    }
+
+    #[test]
+    fn missing_title_shows_the_channel() {
+        assert_eq!(media_label("", "MixiGaming", Lang::En), "MixiGaming");
+    }
+
+    #[test]
+    fn the_middle_is_never_empty() {
+        assert_eq!(media_label("", "", Lang::Vi), "Đang phát");
+        assert_eq!(media_label(" ", "\t", Lang::En), "Now playing");
     }
 }

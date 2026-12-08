@@ -1,18 +1,50 @@
 pub const MAX_STRIP: usize = 6;
 
+/// Minimizes of different windows closer together than this are one
+/// "show desktop" (Win+M) and park nothing.
+pub const BURST_MS: u64 = 150;
+
+/// Which minimized windows go into the queue, given `(hwnd, time_ms)` events.
+/// A window minimized within [`BURST_MS`] of another window is part of a
+/// Win+M / show-desktop burst and stays minimized.
+pub fn minimizes_to_park(events: &[(isize, u64)]) -> Vec<isize> {
+    let mut out: Vec<isize> = Vec::new();
+    for &(w, t) in events {
+        let burst = events
+            .iter()
+            .any(|&(o, u)| o != w && u.abs_diff(t) < BURST_MS);
+        if !burst && !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
 pub type Group = Vec<String>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stage {
+    /// Apps on the main screen. Oldest use first when `screen_apps > 1`.
     pub current: Group,
     pub strip: Vec<Group>,
     pub max: usize,
+    /// How many windowed apps share the main screen (0 and 1: one app).
+    pub screen_apps: usize,
+    /// A full queue minimizes its oldest group to the Dock instead of
+    /// returning it to the screen.
+    pub overflow_to_dock: bool,
+    /// Apps the queue sent to the Dock; they are not queued again until used.
+    pub docked: Vec<String>,
+    /// Apps seen maximized on the main screen (only tracked when apps are shared).
+    pub maximized: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Change {
     pub park: Vec<String>,
     pub show: Vec<String>,
+    /// Apps to minimize to the Dock (queue overflow with `overflow_to_dock`).
+    pub minimize: Vec<String>,
 }
 
 impl Stage {
@@ -37,6 +69,19 @@ impl Stage {
         }
     }
 
+    /// Queues `g` at the front. Groups pushed out of a full queue go back to
+    /// the screen, or to the Dock when `overflow_to_dock` is set.
+    fn queue_front(&mut self, g: Group, ch: &mut Change) {
+        let dropped = self.push_front_group(g);
+        ch.park.retain(|p| !dropped.contains(p));
+        if self.overflow_to_dock {
+            self.docked.extend(dropped.iter().cloned());
+            ch.minimize.extend(dropped);
+        } else {
+            ch.show.extend(dropped);
+        }
+    }
+
     fn take_from_strip(&mut self, app: &str) -> Option<Group> {
         let i = self.strip.iter().position(|g| g.iter().any(|a| a == app))?;
         Some(self.strip.remove(i))
@@ -47,29 +92,108 @@ impl Stage {
             || self.strip.iter().any(|g| g.iter().any(|a| a == app))
     }
 
+    /// Replaces the set of apps known to be maximized with what the windows
+    /// really are now (the model cannot see a restore done in place).
+    pub fn set_maximized(&mut self, apps: &[String]) {
+        self.maximized = apps.to_vec();
+    }
+
+    /// The user switched to `app` (Alt+Tab, click, Dock, new window).
     pub fn focus(&mut self, app: &str, running: &[String]) -> Change {
+        self.focus_ex(app, running, false)
+    }
+
+    /// Like [`Stage::focus`]; `maximized` says the app's window is maximized
+    /// or fullscreen, which makes it stand alone when apps are shared.
+    pub fn focus_ex(&mut self, app: &str, running: &[String], maximized: bool) -> Change {
         let mut ch = Change::default();
-        if !self.current.iter().any(|a| a == app) {
+        self.docked.retain(|a| a != app);
+        if self.screen_apps <= 1 {
+            self.maximized.clear();
+        }
+        if self.screen_apps > 1 {
+            self.focus_shared(app, maximized, &mut ch);
+        } else if !self.current.iter().any(|a| a == app) {
             let incoming = self
                 .take_from_strip(app)
                 .unwrap_or_else(|| vec![app.to_string()]);
             let prev = std::mem::replace(&mut self.current, incoming.clone());
             ch.park.extend(prev.iter().cloned());
             ch.show.extend(incoming);
-            let dropped = self.push_front_group(prev);
-            for a in &dropped {
-                ch.park.retain(|p| p != a);
-            }
-            ch.show.extend(dropped);
+            self.queue_front(prev, &mut ch);
         }
         for a in running {
-            if !self.contains(a) && self.strip.len() < self.cap() {
+            if !self.contains(a) && !self.docked.contains(a) && self.strip.len() < self.cap() {
                 self.strip.push(vec![a.clone()]);
                 if !ch.park.contains(a) {
                     ch.park.push(a.clone());
                 }
             }
         }
+        ch
+    }
+
+    /// Several windowed apps share the main screen: the least recently used
+    /// ones make room, and a maximized app takes the screen alone.
+    fn focus_shared(&mut self, app: &str, maximized: bool, ch: &mut Change) {
+        let mut leaving: Vec<String> = Vec::new();
+        self.maximized.retain(|a| a != app);
+        if maximized {
+            self.maximized.push(app.to_string());
+        } else {
+            // A windowed app does not share the screen with a maximized one.
+            let (big, rest): (Vec<String>, Vec<String>) = std::mem::take(&mut self.current)
+                .into_iter()
+                .partition(|a| self.maximized.contains(a));
+            self.current = rest;
+            leaving = big;
+        }
+        if let Some(i) = self.current.iter().position(|a| a == app) {
+            let a = self.current.remove(i);
+            self.current.push(a);
+            if maximized {
+                leaving = self.current.drain(..self.current.len() - 1).collect();
+            }
+        } else {
+            let incoming = self
+                .take_from_strip(app)
+                .unwrap_or_else(|| vec![app.to_string()]);
+            if maximized {
+                leaving = std::mem::take(&mut self.current);
+            } else {
+                while !self.current.is_empty()
+                    && self.current.len() + incoming.len() > self.screen_apps
+                {
+                    leaving.push(self.current.remove(0));
+                }
+            }
+            ch.show.extend(incoming.iter().cloned());
+            self.current.extend(incoming);
+        }
+        for a in leaving {
+            ch.park.push(a.clone());
+            self.queue_front(vec![a], ch);
+        }
+    }
+
+    /// The user pressed minimize on a window of `app`: it goes to the front of
+    /// the queue (with several apps shared, only that app; otherwise its whole
+    /// group). Already in the queue: nothing happens.
+    pub fn minimize(&mut self, app: &str) -> Change {
+        if self.strip.iter().any(|g| g.iter().any(|a| a == app)) {
+            return Change::default();
+        }
+        let on_screen = self.current.iter().position(|a| a == app);
+        let group = match on_screen {
+            Some(i) if self.screen_apps > 1 => vec![self.current.remove(i)],
+            Some(_) => std::mem::take(&mut self.current),
+            None => vec![app.to_string()],
+        };
+        let mut ch = Change {
+            park: group.clone(),
+            ..Default::default()
+        };
+        self.queue_front(group, &mut ch);
         ch
     }
 
@@ -96,9 +220,7 @@ impl Stage {
             if let Some(i) = self.current.iter().position(|a| a == app) {
                 let a = self.current.remove(i);
                 ch.park.push(a.clone());
-                let dropped = self.push_front_group(vec![a]);
-                ch.park.retain(|p| !dropped.contains(p));
-                ch.show.extend(dropped);
+                self.queue_front(vec![a], &mut ch);
             }
         }
         ch
@@ -108,11 +230,9 @@ impl Stage {
         let g = std::mem::take(&mut self.current);
         let mut ch = Change {
             park: g.clone(),
-            show: vec![],
+            ..Default::default()
         };
-        let dropped = self.push_front_group(g);
-        ch.park.retain(|p| !dropped.contains(p));
-        ch.show.extend(dropped);
+        self.queue_front(g, &mut ch);
         ch
     }
 
@@ -122,6 +242,8 @@ impl Stage {
             g.retain(|a| running.contains(a));
         }
         self.strip.retain(|g| !g.is_empty());
+        self.docked.retain(|a| running.contains(a));
+        self.maximized.retain(|a| running.contains(a));
     }
 }
 

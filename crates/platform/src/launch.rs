@@ -43,19 +43,70 @@ fn shell_options(file: &HSTRING, params: Option<&HSTRING>) -> SHELLEXECUTEINFOW 
     }
 }
 
+fn execute(file: &str, params: Option<&str>, verb: &str) -> windows::core::Result<()> {
+    let target = HSTRING::from(file);
+    let parameters = params.map(HSTRING::from);
+    let mut exec = shell_options(&target, parameters.as_ref());
+    let verb = HSTRING::from(verb);
+    exec.lpVerb = PCWSTR(verb.as_ptr());
+    unsafe { ShellExecuteExW(&mut exec) }
+}
+
 fn dispatch_with_verb(file: String, params: Option<String>, verb: &'static str) {
+    off_thread(move || match execute(&file, params.as_deref(), verb) {
+        Ok(()) => crate::log::line("launch", "Windows accepted the launch request"),
+        Err(error) => crate::log::line(
+            "launch",
+            &format!("Windows rejected the launch request: {error}"),
+        ),
+    });
+}
+
+fn attempt(file: &str, params: Option<&str>) -> bool {
+    let shown = params.unwrap_or("");
+    crate::log::line("dock", &format!("launch candidate {file} {shown}"));
+    match execute(file, params, "open") {
+        Ok(()) => {
+            crate::log::line("launch", "Windows accepted the launch request");
+            true
+        }
+        Err(error) => {
+            crate::log::line("launch", &format!("candidate rejected: {error}"));
+            false
+        }
+    }
+}
+
+/// Launch a Dock item: the raw exe first (as before); only if Windows rejects
+/// it, try fallbacks. `apps` is the installed list as (name, path) pairs.
+pub fn open_with_fallbacks(path: String, name: String, apps: Vec<(String, String)>) {
+    use azr_core::launch_target::{fallbacks, may_match, Candidate, Installed};
     off_thread(move || {
-        let target = HSTRING::from(file.as_str());
-        let parameters = params.map(HSTRING::from);
-        let mut exec = shell_options(&target, parameters.as_ref());
-        let verb = HSTRING::from(verb);
-        exec.lpVerb = PCWSTR(verb.as_ptr());
-        match unsafe { ShellExecuteExW(&mut exec) } {
-            Ok(()) => crate::log::line("launch", "Windows accepted the launch request"),
-            Err(error) => crate::log::line(
-                "launch",
-                &format!("Windows rejected the launch request: {error}"),
-            ),
+        if attempt(&path, None) {
+            return;
+        }
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        // Resolve shortcut targets lazily, only for plausible names.
+        let installed: Vec<Installed> = apps
+            .into_iter()
+            .filter(|(app_name, _)| may_match(&path, &name, &user, app_name))
+            .map(|(name, p)| Installed {
+                target: p
+                    .starts_with(r"shell:AppsFolder\")
+                    .then(|| registered_executable(&p))
+                    .flatten(),
+                name,
+                path: p,
+            })
+            .collect();
+        for candidate in fallbacks(&path, &name, &installed, &user) {
+            let accepted = match &candidate {
+                Candidate::Open(file) => attempt(file, None),
+                Candidate::Run { file, params } => attempt(file, Some(params)),
+            };
+            if accepted {
+                return;
+            }
         }
     });
 }

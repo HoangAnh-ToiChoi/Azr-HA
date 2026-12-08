@@ -4,26 +4,61 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONULL};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, IsIconic, IsWindow};
 
 pub const WM_FULLSCREEN: u32 = WM_APP + 243;
 static ACTIVE_MONITOR: AtomicIsize = AtomicIsize::new(0);
+static GAME_WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 #[derive(Default)]
 struct FullscreenDetection {
     exclusive_owner: Option<u32>,
-    inactive_since: Option<Instant>,
+    latched_pid: Option<u32>,
+    lost_since: Option<Instant>,
 }
 
+/// One poll's view of the world, for the pure latch decision.
+struct Frame {
+    pid: u32,
+    own_pid: u32,
+    detected: bool,
+    game_alive: bool,
+    now: Instant,
+}
+
+const WINDOWED_GRACE: Duration = Duration::from_secs(1);
+
 impl FullscreenDetection {
-    fn stabilize(&mut self, active: bool, detected: bool, now: Instant) -> bool {
-        if detected || !active {
-            self.inactive_since = None;
-            return detected;
+    /// Keeps "fullscreen" once a game was detected, until another app takes the
+    /// foreground, the game window is gone/minimized, or it stays non-fullscreen
+    /// for a long while. Brief foreground loss or hint flicker does not drop it.
+    fn latch(&mut self, f: Frame) -> bool {
+        if f.detected && f.pid != 0 && f.pid != f.own_pid {
+            self.latched_pid = Some(f.pid);
+            self.lost_since = None;
+            return true;
         }
-        let since = self.inactive_since.get_or_insert(now);
-        now.saturating_duration_since(*since) < Duration::from_millis(180)
+        let Some(game) = self.latched_pid else {
+            return f.detected && f.pid != f.own_pid;
+        };
+        if !f.game_alive || (f.pid != 0 && f.pid != f.own_pid && f.pid != game) {
+            self.latched_pid = None;
+            self.lost_since = None;
+            return false;
+        }
+        if f.pid != game {
+            // Transition (pid 0) or Azr's own window: don't measure from a stale time.
+            self.lost_since = None;
+            return true;
+        }
+        let since = *self.lost_since.get_or_insert(f.now);
+        if f.now.saturating_duration_since(since) >= WINDOWED_GRACE {
+            self.latched_pid = None;
+            self.lost_since = None;
+            return false;
+        }
+        true
     }
 
     fn observe(&mut self, foreground_pid: u32, geometry: bool, exclusive: bool) -> bool {
@@ -102,14 +137,29 @@ pub fn poll() {
     let fullscreen = DETECTION.with(|state| {
         let mut state = state.borrow_mut();
         let detected = state.observe(pid, geometry, exclusive);
-        if detected {
-            state.inactive_since = None;
+        let game = GAME_WINDOW.load(Ordering::Relaxed);
+        let game_alive = game == 0
+            || unsafe {
+                let h = HWND(game as *mut _);
+                IsWindow(Some(h)).as_bool() && !IsIconic(h).as_bool()
+            };
+        let own_pid = std::process::id();
+        let latched = state.latch(Frame {
+            pid,
+            own_pid,
+            detected,
+            game_alive,
+            now: Instant::now(),
+        });
+        if detected && pid != own_pid && candidate != 0 {
+            GAME_WINDOW.store(candidate, Ordering::Relaxed);
             unsafe {
                 MonitorFromWindow(HWND(candidate as *mut _), MONITOR_DEFAULTTONULL).0 as isize
             }
-        } else if state.stabilize(active(), false, Instant::now()) {
+        } else if latched || (detected && pid == own_pid) {
             ACTIVE_MONITOR.load(Ordering::Relaxed)
         } else {
+            GAME_WINDOW.store(0, Ordering::Relaxed);
             0
         }
     });
@@ -122,11 +172,18 @@ pub fn poll() {
         crate::controlcenter::close_for_fullscreen();
         crate::soundmenu::close(false);
     }
+    // pid + both detection signals, so a flickering game can be diagnosed from the log.
     azr_platform::log::line(
         "fullscreen",
-        if fullscreen != 0 { "entered" } else { "left" },
+        &format!(
+            "{} pid={pid} exclusive={exclusive} geometry={geometry}",
+            if fullscreen != 0 { "entered" } else { "left" }
+        ),
     );
     crate::prefs::broadcast_message(WM_FULLSCREEN);
+    if fullscreen == 0 {
+        crate::topmost::raise_if_pending();
+    }
 }
 
 #[cfg(test)]
@@ -134,13 +191,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn brief_focus_loss_preserves_fullscreen_but_sustained_loss_restores() {
-        let mut state = FullscreenDetection::default();
-        let now = Instant::now();
-        assert!(state.stabilize(true, false, now));
-        assert!(state.stabilize(true, true, now + Duration::from_millis(170)));
-        assert!(state.stabilize(true, false, now + Duration::from_millis(200)));
-        assert!(!state.stabilize(true, false, now + Duration::from_millis(380)));
+    fn leaving_f11_video_shows_azr_again_within_a_second() {
+        let mut s = FullscreenDetection::default();
+        let t = Instant::now();
+        assert!(s.latch(frame(7, true, true, t)));
+        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(100))));
+        assert!(!s.latch(frame(7, false, true, t + Duration::from_millis(1200))));
+    }
+
+    #[test]
+    fn game_flicker_shorter_than_the_grace_keeps_fullscreen() {
+        let mut s = FullscreenDetection::default();
+        let t = Instant::now();
+        assert!(s.latch(frame(7, true, true, t)));
+        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(100))));
+        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(600))));
+        assert!(s.latch(frame(7, true, true, t + Duration::from_millis(900))));
+        // detection resets the timer: a new drop gets a fresh grace
+        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(950))));
+        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(1800))));
+    }
+
+    #[test]
+    fn detected_on_azr_own_window_is_not_a_game() {
+        let mut s = FullscreenDetection::default();
+        let t = Instant::now();
+        assert!(!s.latch(frame(99, true, true, t)));
+        assert!(s.latch(frame(7, true, true, t)));
+        assert!(s.latch(frame(99, true, true, t + Duration::from_millis(50))));
+    }
+
+    #[test]
+    fn grace_is_not_measured_from_a_stale_timestamp() {
+        let mut s = FullscreenDetection::default();
+        let t = Instant::now();
+        assert!(s.latch(frame(7, true, true, t)));
+        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(100))));
+        assert!(s.latch(frame(99, false, true, t + Duration::from_millis(500))));
+        // back to the game, 1.5 s after the first drop but only 0 ms after Azr focus
+        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(1600))));
+        assert!(!s.latch(frame(7, false, true, t + Duration::from_millis(2700))));
+    }
+
+    #[test]
+    fn latch_always_recovers_once_game_is_gone_or_another_app_is_foreground() {
+        let pids = [0u32, 7, 13, 99];
+        for pid in pids {
+            let mut s = FullscreenDetection::default();
+            let t = Instant::now();
+            assert!(s.latch(frame(7, true, true, t)));
+            // game window gone and nothing detected: always released
+            assert!(!s.latch(frame(pid, false, false, t + Duration::from_millis(10))));
+            assert!(!s.latch(frame(pid, false, true, t + Duration::from_millis(20))));
+        }
+        // another app in front, long sequence of noise, then it must be off
+        let mut s = FullscreenDetection::default();
+        let t = Instant::now();
+        assert!(s.latch(frame(7, true, true, t)));
+        assert!(!s.latch(frame(13, false, true, t + Duration::from_millis(10))));
+        for i in 0..50u64 {
+            let pid = [0u32, 99, 7][(i % 3) as usize];
+            assert!(!s.latch(frame(pid, false, true, t + Duration::from_millis(20 + i))));
+        }
     }
 
     #[test]
@@ -159,5 +271,75 @@ mod tests {
         assert!(!state.observe(13, false, true));
         assert!(state.observe(7, false, true));
         assert!(!state.observe(13, false, false));
+    }
+
+    fn frame(pid: u32, detected: bool, alive: bool, now: Instant) -> Frame {
+        Frame {
+            pid,
+            own_pid: 99,
+            detected,
+            game_alive: alive,
+            now,
+        }
+    }
+
+    #[test]
+    fn game_stays_fullscreen_when_it_briefly_loses_foreground() {
+        let mut s = FullscreenDetection::default();
+        let t = Instant::now();
+        assert!(s.latch(frame(7, true, true, t)));
+        // foreground becomes 0 / nothing for a few hundred ms
+        assert!(s.latch(frame(0, false, true, t + Duration::from_millis(400))));
+        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(900))));
+        assert!(s.latch(frame(7, true, true, t + Duration::from_millis(1200))));
+    }
+
+    #[test]
+    fn game_stays_fullscreen_when_the_shell_hint_flickers() {
+        let mut s = FullscreenDetection::default();
+        let t = Instant::now();
+        assert!(s.observe(7, true, true));
+        assert!(s.latch(frame(7, true, true, t)));
+        // hint flips off, geometry check also misses once: still latched
+        assert!(!s.observe(7, false, false));
+        assert!(s.latch(frame(7, false, true, t + Duration::from_secs(1))));
+        assert!(s.observe(7, true, true));
+        assert!(s.latch(frame(7, true, true, t + Duration::from_secs(2))));
+    }
+
+    #[test]
+    fn switching_to_another_app_ends_fullscreen() {
+        let mut s = FullscreenDetection::default();
+        let t = Instant::now();
+        assert!(s.latch(frame(7, true, true, t)));
+        assert!(!s.latch(frame(13, false, true, t + Duration::from_millis(300))));
+        // and it does not come back by itself when the game is not detected
+        assert!(!s.latch(frame(7, false, true, t + Duration::from_millis(600))));
+    }
+
+    #[test]
+    fn minimizing_the_game_ends_fullscreen() {
+        let mut s = FullscreenDetection::default();
+        let t = Instant::now();
+        assert!(s.latch(frame(7, true, true, t)));
+        assert!(!s.latch(frame(0, false, false, t + Duration::from_millis(100))));
+    }
+
+    #[test]
+    fn azr_own_windows_taking_foreground_do_not_end_fullscreen() {
+        let mut s = FullscreenDetection::default();
+        let t = Instant::now();
+        assert!(s.latch(frame(7, true, true, t)));
+        assert!(s.latch(frame(99, false, true, t + Duration::from_secs(1))));
+        assert!(s.latch(frame(99, false, true, t + Duration::from_secs(30))));
+    }
+
+    #[test]
+    fn game_that_stays_windowed_for_long_stops_being_fullscreen() {
+        let mut s = FullscreenDetection::default();
+        let t = Instant::now();
+        assert!(s.latch(frame(7, true, true, t)));
+        assert!(s.latch(frame(7, false, true, t + Duration::from_secs(1))));
+        assert!(!s.latch(frame(7, false, true, t + Duration::from_secs(7))));
     }
 }

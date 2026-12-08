@@ -512,6 +512,7 @@ pub fn close_for_fullscreen() {
 pub fn close() {
     let s = SPOT.with(|c| c.borrow_mut().take());
     if let Some(mut s) = s {
+        azr_platform::ime::clear_caret();
         s.dismiss_app_menu();
         finish_closing();
         let root = s.popup.root().clone();
@@ -846,6 +847,15 @@ impl Spot {
             }
         }
         self.cur = t;
+    }
+
+    /// Tell the IME where the search caret is so its composition box
+    /// appears in the field instead of the screen's top-left corner.
+    fn sync_ime_caret(&self, panel: Rect, cy: f32) {
+        let px = (21.0 * self.dpi).round() as i32;
+        let w = measure(&self.query, &Style { px, weight: 400 }).0 as f32;
+        let (x, y, h) = azr_platform::ime::caret_rect(panel.0, panel.2, cy, self.dpi, w);
+        azr_platform::ime::set_caret(self.popup.hwnd, x, y, h);
     }
 
     fn query_changed(&mut self) {
@@ -1978,6 +1988,7 @@ impl Spot {
                 );
             }
         }
+        self.sync_ime_caret(t, cy);
         let has_more = matches!(self.mode, Mode::Files | Mode::Clipboard);
         if self.mode == Mode::Search {
             if let Some(row) = self.rows.get(self.sel).cloned() {
@@ -3016,6 +3027,11 @@ pub fn open_app(path: &str) {
 
 fn open_app_with_usage(path: &str, from_search: bool) {
     launch::open(path);
+    record_usage(path, from_search);
+}
+
+/// Count a launch for Launchpad/Spotlight ordering without launching anything.
+pub fn record_usage(path: &str, from_search: bool) {
     let key = azr_core::dock::items::key_of(path);
     if key.is_empty() || key.contains(['\t', '\r', '\n']) {
         return;
@@ -3493,6 +3509,10 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 perform(run);
             }
             LRESULT(0)
+        }
+        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
+            with_spot(|s| s.sync_ime_caret(s.panel_rect(), s.geo.h / 2.0));
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_ACTIVATE => {
             if (wp.0 & 0xFFFF) == 0 {

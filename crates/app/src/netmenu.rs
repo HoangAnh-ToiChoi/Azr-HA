@@ -132,6 +132,19 @@ fn ensure(comp: &Compositor) -> bool {
     true
 }
 
+/// Whether the Wi-Fi / network popup is currently on screen.
+pub fn is_open() -> bool {
+    NET.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|n| {
+                n.as_ref()
+                    .and_then(|n| n.menu.as_ref().map(|m| m.is_open()))
+            })
+            .unwrap_or(false)
+    })
+}
+
 pub fn show(comp: &Compositor, which: Which, anchor: Anchor, dpi: f32) {
     if !ensure(comp) {
         return;

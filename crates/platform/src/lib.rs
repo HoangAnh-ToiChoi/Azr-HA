@@ -11,6 +11,7 @@ pub mod downloads;
 pub mod filesearch;
 pub mod iconpack;
 pub mod icons;
+pub mod ime;
 pub mod input;
 pub mod keys;
 pub mod launch;

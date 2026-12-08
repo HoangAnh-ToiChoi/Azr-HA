@@ -1,5 +1,5 @@
 use azr_platform::wins::tracker;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::w;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -11,6 +11,7 @@ const T_RAISE: usize = 1;
 const T_RAISE2: usize = 2;
 
 static CTL: AtomicIsize = AtomicIsize::new(0);
+static RAISE_PENDING: AtomicBool = AtomicBool::new(false);
 
 fn noop() {}
 
@@ -117,7 +118,24 @@ fn raise(h: isize) {
     }
 }
 
+/// Azr layers must stay put while a fullscreen app owns the selected display.
+fn should_skip_raise(fullscreen_on_selected: bool) -> bool {
+    fullscreen_on_selected
+}
+
+/// Called when fullscreen ends: re-raise once if a raise was skipped.
+pub fn raise_if_pending() {
+    if RAISE_PENDING.load(Ordering::Relaxed) {
+        request_raise();
+    }
+}
+
 pub fn raise_all() {
+    if should_skip_raise(crate::fullscreen::on_selected()) {
+        RAISE_PENDING.store(true, Ordering::Relaxed);
+        return;
+    }
+    RAISE_PENDING.store(false, Ordering::Relaxed);
     let mut v: Vec<isize> = Vec::new();
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&mut v as *mut _ as isize));
@@ -155,5 +173,16 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn azr_layers_are_not_raised_over_a_fullscreen_game() {
+        assert!(should_skip_raise(true));
+        assert!(!should_skip_raise(false));
     }
 }

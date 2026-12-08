@@ -6,6 +6,8 @@ pub enum Behavior {
     Fixed,
     Overlay,
     Smart,
+    /// Hide while a window is maximized on the same monitor (top bar only).
+    Maximized,
 }
 
 impl Behavior {
@@ -16,6 +18,7 @@ impl Behavior {
             "smart" | "autohide" | "auto-hide" | "auto" | "peek" | "hidden" => {
                 Some(Behavior::Smart)
             }
+            "maximized" | "hide-when-maximized" => Some(Behavior::Maximized),
             _ => None,
         }
     }
@@ -25,6 +28,7 @@ impl Behavior {
             Behavior::Fixed => "fixed",
             Behavior::Overlay => "overlay",
             Behavior::Smart => "smart",
+            Behavior::Maximized => "maximized",
         }
     }
 
@@ -32,11 +36,12 @@ impl Behavior {
         match self {
             Behavior::Fixed | Behavior::Overlay => Mode::Always,
             Behavior::Smart => Mode::AutoHide,
+            Behavior::Maximized => Mode::HideWhenMaximized,
         }
     }
 
     pub fn reserves(self) -> bool {
-        self == Behavior::Fixed
+        matches!(self, Behavior::Fixed | Behavior::Maximized)
     }
 
     pub const ALL: [Behavior; 3] = [Behavior::Fixed, Behavior::Overlay, Behavior::Smart];
@@ -361,6 +366,16 @@ pub struct Settings {
     pub launchpad_key: u8,
     pub shortcuts: [Option<crate::shortcuts::Chord>; 3],
     pub launchpad_icon: u8,
+    /// Apps shown together on the main screen while windowed (1..=3).
+    pub stage_screen_apps: u8,
+    /// Minimize button sends the app to the right queue instead of the Dock.
+    pub stage_minimize_to_queue: bool,
+    /// A full queue sends its oldest app to the Dock instead of back to screen.
+    pub stage_overflow_to_dock: bool,
+    /// Greeting mode shows compact track info while media plays.
+    pub notch_glance_media: bool,
+    /// Stage swap: the leaving app slides to the queue first, then the chosen one slides in.
+    pub stage_sequential: bool,
 }
 
 impl Default for Settings {
@@ -445,6 +460,11 @@ impl Default for Settings {
             launchpad_key: 0,
             shortcuts: [None; 3],
             launchpad_icon: 0,
+            stage_screen_apps: 1,
+            stage_minimize_to_queue: false,
+            stage_overflow_to_dock: false,
+            notch_glance_media: false,
+            stage_sequential: false,
         }
     }
 }
@@ -495,6 +515,33 @@ impl Settings {
                 "shortcut_search" => s.shortcuts[0] = crate::shortcuts::Chord::parse(v),
                 "shortcut_launchpad" => s.shortcuts[1] = crate::shortcuts::Chord::parse(v),
                 "shortcut_overview" => s.shortcuts[2] = crate::shortcuts::Chord::parse(v),
+                "stage_screen_apps" => {
+                    s.stage_screen_apps = v
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|n| (1..=3).contains(n))
+                        .unwrap_or(1);
+                }
+                "stage_minimize_to_queue" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.stage_minimize_to_queue = b;
+                    }
+                }
+                "stage_overflow_to_dock" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.stage_overflow_to_dock = b;
+                    }
+                }
+                "stage_sequential" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.stage_sequential = b;
+                    }
+                }
+                "notch_glance_media" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.notch_glance_media = b;
+                    }
+                }
                 "launchpad_key" => {
                     s.launchpad_key = v.parse::<u8>().ok().filter(|n| *n <= 2).unwrap_or(0);
                 }
@@ -957,6 +1004,19 @@ impl Settings {
         text.push_str(&format!(
             "menu_logo={}\noverview_alt_tab={}\nmenubar_desktop={}\nmenubar_tray={}\n",
             self.menu_logo, self.overview_alt_tab, self.menubar_desktop, self.menubar_tray
+        ));
+        text.push_str(&format!(
+            "stage_screen_apps={}
+stage_minimize_to_queue={}
+stage_overflow_to_dock={}
+notch_glance_media={}
+stage_sequential={}
+",
+            self.stage_screen_apps,
+            self.stage_minimize_to_queue,
+            self.stage_overflow_to_dock,
+            self.notch_glance_media,
+            self.stage_sequential
         ));
         text.push_str(&format!(
             "launchpad_key={}\nlaunchpad_icon={}\n",
@@ -1503,5 +1563,112 @@ mod launchpad_pref_tests {
         let restored = Settings::parse(&settings.serialize());
         assert_eq!(restored.launchpad_key, 2);
         assert_eq!(restored.launchpad_icon, 3);
+    }
+}
+
+#[cfg(test)]
+mod operation_option_tests {
+    use super::*;
+
+    #[test]
+    fn fresh_install_keeps_the_original_behaviour() {
+        for s in [
+            Settings::default(),
+            Settings::first_launch(),
+            Settings::parse(""),
+        ] {
+            assert_eq!(s.stage_screen_apps, 1, "one app on the main screen");
+            assert!(
+                !s.stage_minimize_to_queue,
+                "minimize still goes to the Dock"
+            );
+            assert!(
+                !s.stage_overflow_to_dock,
+                "full queue still returns to screen"
+            );
+            assert!(
+                !s.notch_glance_media,
+                "greeting mode keeps the small music tile"
+            );
+            assert_ne!(s.notch, Behavior::Maximized, "top bar mode is unchanged");
+        }
+    }
+
+    #[test]
+    fn an_existing_settings_file_keeps_every_old_choice() {
+        let s = Settings::parse(
+            "stage=true
+notch=smart
+launchpad_key=1
+stage_media=true",
+        );
+        assert_eq!(s.stage_screen_apps, 1);
+        assert!(!s.stage_minimize_to_queue && !s.stage_overflow_to_dock);
+        assert!(!s.notch_glance_media);
+        assert_eq!(s.notch, Behavior::Smart);
+        assert_eq!(s.launchpad_key, 1);
+        assert!(s.stage && s.stage_media);
+    }
+
+    #[test]
+    fn queue_options_are_saved_and_read_back() {
+        let s = Settings::parse(
+            "stage_screen_apps=3
+stage_minimize_to_queue=true
+stage_overflow_to_dock=true
+notch_glance_media=true",
+        );
+        assert_eq!(s.stage_screen_apps, 3);
+        assert!(s.stage_minimize_to_queue && s.stage_overflow_to_dock && s.notch_glance_media);
+        let back = Settings::parse(&s.serialize());
+        assert_eq!(back.stage_screen_apps, 3);
+        assert!(back.stage_minimize_to_queue && back.stage_overflow_to_dock);
+        assert!(back.notch_glance_media);
+    }
+
+    #[test]
+    fn screen_app_count_stays_between_one_and_three() {
+        for (v, want) in [
+            ("0", 1),
+            ("1", 1),
+            ("2", 2),
+            ("3", 3),
+            ("4", 1),
+            ("x", 1),
+            ("", 1),
+        ] {
+            let s = Settings::parse(&format!("stage_screen_apps={v}"));
+            assert_eq!(s.stage_screen_apps, want, "value {v:?}");
+        }
+    }
+
+    #[test]
+    fn old_stage_trigger_key_from_the_first_draft_is_ignored() {
+        let s = Settings::parse("stage_trigger=minimize");
+        assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn stage_slide_order_defaults_to_together_and_round_trips() {
+        assert!(
+            !Settings::default().stage_sequential,
+            "swap animates together by default"
+        );
+        let s = Settings::parse("stage_sequential=true");
+        assert!(s.stage_sequential);
+        assert!(Settings::parse(&s.serialize()).stage_sequential);
+        assert!(!Settings::parse("stage_sequential=maybe").stage_sequential);
+    }
+
+    #[test]
+    fn top_bar_can_hide_when_a_window_is_maximized() {
+        let s = Settings::parse("notch=maximized");
+        assert_eq!(s.notch, Behavior::Maximized);
+        assert_eq!(Settings::parse(&s.serialize()).notch, Behavior::Maximized);
+        assert_eq!(Behavior::Maximized.mode(), Mode::HideWhenMaximized);
+        assert!(
+            Behavior::Maximized.reserves(),
+            "keeps its space while nothing is maximized"
+        );
     }
 }

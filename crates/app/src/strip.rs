@@ -75,6 +75,7 @@ impl Strip {
                     lpfnWndProc: Some(proc),
                     hInstance: hi,
                     lpszClassName: class,
+                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                     hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
                     ..Default::default()
                 });

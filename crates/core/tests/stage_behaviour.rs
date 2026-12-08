@@ -1,0 +1,750 @@
+//! Stage Manager behaviour as the user sees it: how many apps share the main
+//! screen, where minimized apps go, what happens when the queue is full, plus
+//! the window-position maths used when a window leaves and re-enters the screen.
+
+use azr_core::stage::{minimizes_to_park, Stage};
+use azr_core::winrect::{
+    keep_title_bar_reachable, screen_to_workspace, shift, slide_in_rects, unshift,
+    workspace_offset, workspace_to_screen,
+};
+
+fn s(v: &[&str]) -> Vec<String> {
+    v.iter().map(|x| x.to_string()).collect()
+}
+
+fn in_strip(st: &Stage, app: &str) -> bool {
+    st.strip.iter().any(|g| g.iter().any(|a| a == app))
+}
+
+fn shared(n: usize) -> Stage {
+    Stage {
+        screen_apps: n,
+        ..Default::default()
+    }
+}
+
+const ALL: [&str; 4] = ["a", "b", "c", "d"];
+const MON: (i32, i32, i32, i32) = (0, 0, 1920, 1080);
+const WORK_TOP_BAR: (i32, i32, i32, i32) = (0, 32, 1920, 1080);
+
+// --- how many apps share the main screen ---
+
+#[test]
+fn switching_app_queues_the_previous_one_on_the_right() {
+    let mut st = Stage::default();
+    let running = s(&["chrome", "discord"]);
+    st.focus("chrome", &running);
+    let ch = st.focus("discord", &running);
+    assert_eq!(st.current, s(&["discord"]));
+    assert_eq!(st.strip[0], s(&["chrome"]));
+    assert_eq!(ch.park, s(&["chrome"]));
+    assert_eq!(ch.show, s(&["discord"]));
+    assert!(ch.minimize.is_empty());
+}
+
+#[test]
+fn three_windowed_apps_share_the_main_screen() {
+    let mut st = shared(3);
+    let running = s(&ALL);
+    st.focus("a", &running);
+    let b = st.focus("b", &running);
+    let c = st.focus("c", &running);
+    assert_eq!(st.current, s(&["a", "b", "c"]));
+    assert!(b.park.is_empty() && c.park.is_empty());
+    assert_eq!(b.show, s(&["b"]));
+    assert_eq!(st.strip, vec![s(&["d"])]);
+}
+
+#[test]
+fn two_apps_setting_keeps_two_on_screen() {
+    let mut st = shared(2);
+    let running = s(&ALL);
+    st.focus("a", &running);
+    st.focus("b", &running);
+    let ch = st.focus("c", &running);
+    assert_eq!(st.current, s(&["b", "c"]));
+    assert_eq!(ch.park, s(&["a"]));
+}
+
+#[test]
+fn fourth_windowed_app_queues_the_least_recent() {
+    let mut st = shared(3);
+    let running = s(&ALL);
+    for a in ["a", "b", "c"] {
+        st.focus(a, &running);
+    }
+    // "a" is used again, so "b" is now the least recently used.
+    st.focus("a", &running);
+    let ch = st.focus("d", &running);
+    assert_eq!(ch.park, s(&["b"]));
+    assert_eq!(ch.show, s(&["d"]));
+    assert_eq!(st.current, s(&["c", "a", "d"]));
+    assert_eq!(st.strip[0], s(&["b"]));
+}
+
+#[test]
+fn maximized_app_stands_alone_on_the_main_screen() {
+    let mut st = shared(3);
+    let running = s(&ALL);
+    st.focus("a", &running);
+    st.focus("b", &running);
+    let ch = st.focus_ex("c", &running, true);
+    assert_eq!(st.current, s(&["c"]));
+    assert_eq!(ch.show, s(&["c"]));
+    assert!(ch.park.contains(&"a".to_string()) && ch.park.contains(&"b".to_string()));
+    assert!(in_strip(&st, "a") && in_strip(&st, "b"));
+}
+
+#[test]
+fn maximizing_an_app_already_on_screen_sends_the_others_to_the_queue() {
+    let mut st = shared(3);
+    let running = s(&ALL);
+    st.focus("a", &running);
+    st.focus("b", &running);
+    let ch = st.focus_ex("a", &running, true);
+    assert_eq!(st.current, s(&["a"]));
+    assert_eq!(ch.park, s(&["b"]));
+    assert!(ch.show.is_empty());
+}
+
+#[test]
+fn leaving_maximized_does_not_bring_queued_apps_back() {
+    let mut st = shared(3);
+    let running = s(&ALL);
+    st.focus("a", &running);
+    st.focus("b", &running);
+    st.focus_ex("a", &running, true);
+    let ch = st.focus_ex("a", &running, false);
+    assert_eq!(st.current, s(&["a"]));
+    assert!(ch.show.is_empty() && ch.park.is_empty());
+    assert!(in_strip(&st, "b"));
+}
+
+#[test]
+fn maximized_flag_is_ignored_with_the_default_one_app_setting() {
+    let mut st = Stage::default();
+    let running = s(&["a", "b"]);
+    st.focus("a", &running);
+    let ch = st.focus_ex("b", &running, true);
+    assert_eq!(st.current, s(&["b"]));
+    assert_eq!(ch.park, s(&["a"]));
+}
+
+// --- minimize and the queue ---
+
+#[test]
+fn minimize_sends_the_app_to_the_queue_not_the_dock() {
+    let mut st = Stage::default();
+    let running = s(&["chrome", "discord", "code"]);
+    st.focus("chrome", &running);
+    let ch = st.minimize("chrome");
+    assert_eq!(ch.park, s(&["chrome"]));
+    assert!(ch.minimize.is_empty());
+    assert_eq!(st.strip[0], s(&["chrome"]));
+    assert!(st.current.is_empty());
+}
+
+#[test]
+fn minimizing_one_of_three_shared_apps_queues_only_that_app() {
+    let mut st = shared(3);
+    let running = s(&ALL);
+    for a in ["a", "b", "c"] {
+        st.focus(a, &running);
+    }
+    let ch = st.minimize("b");
+    assert_eq!(ch.park, s(&["b"]));
+    assert_eq!(st.current, s(&["a", "c"]));
+    assert_eq!(st.strip[0], s(&["b"]));
+}
+
+#[test]
+fn minimize_of_an_app_already_in_the_queue_changes_nothing() {
+    let mut st = Stage::default();
+    st.focus("chrome", &s(&["chrome"]));
+    st.minimize("chrome");
+    let before = st.clone();
+    let ch = st.minimize("chrome");
+    assert_eq!(st, before);
+    assert!(ch.park.is_empty() && ch.show.is_empty() && ch.minimize.is_empty());
+}
+
+#[test]
+fn minimize_of_an_app_the_stage_never_saw_parks_just_that_app() {
+    let mut st = Stage::default();
+    st.focus("chrome", &s(&["chrome"]));
+    let ch = st.minimize("vlc");
+    assert_eq!(ch.park, s(&["vlc"]));
+    assert_eq!(st.current, s(&["chrome"]));
+    assert_eq!(st.strip, vec![s(&["vlc"])]);
+}
+
+#[test]
+fn minimize_parks_the_whole_current_group_with_one_app_setting() {
+    let mut st = Stage::default();
+    st.focus("a", &s(&["a", "b"]));
+    st.add_to_stage("b");
+    let ch = st.minimize("b");
+    assert_eq!(ch.park, s(&["a", "b"]));
+    assert!(st.current.is_empty());
+    assert_eq!(st.strip[0], s(&["a", "b"]));
+}
+
+#[test]
+fn minimize_twice_in_a_row_parks_once() {
+    let mut st = Stage::default();
+    st.focus("a", &s(&["a"]));
+    let first = st.minimize("a");
+    let second = st.minimize("a");
+    assert_eq!(first.park, s(&["a"]));
+    assert!(second.park.is_empty());
+    assert_eq!(st.strip.len(), 1);
+}
+
+// --- full queue ---
+
+fn fill_queue(st: &mut Stage, apps: &[String]) -> azr_core::stage::Change {
+    let mut last = Default::default();
+    for a in apps {
+        st.focus(a, apps);
+        last = st.minimize(a);
+    }
+    last
+}
+
+#[test]
+fn full_queue_sends_the_oldest_to_the_dock() {
+    let mut st = Stage {
+        max: 2,
+        overflow_to_dock: true,
+        ..Default::default()
+    };
+    let apps = s(&["app1", "app2", "app3"]);
+    let ch = fill_queue(&mut st, &apps);
+    assert_eq!(ch.minimize, s(&["app1"]));
+    assert!(!ch.show.contains(&"app1".to_string()));
+    assert!(!in_strip(&st, "app1"));
+    assert_eq!(st.strip.len(), 2);
+    assert_eq!(ch.park, s(&["app3"]));
+}
+
+#[test]
+fn full_queue_with_the_default_returns_the_oldest_to_the_screen() {
+    let mut st = Stage {
+        max: 2,
+        ..Default::default()
+    };
+    let apps = s(&["app1", "app2", "app3"]);
+    let ch = fill_queue(&mut st, &apps);
+    assert!(ch.minimize.is_empty());
+    assert_eq!(ch.show, s(&["app1"]));
+    assert!(!in_strip(&st, "app1"));
+}
+
+#[test]
+fn default_settings_keep_one_app_and_original_overflow() {
+    let st = Stage::default();
+    assert_eq!(st.screen_apps, 0);
+    assert!(!st.overflow_to_dock);
+    let mut st = Stage {
+        max: 1,
+        ..Default::default()
+    };
+    let running = s(&["a", "b", "c"]);
+    st.focus("a", &running);
+    st.focus("b", &running);
+    let ch = st.focus("c", &running);
+    assert_eq!(st.current, s(&["c"]));
+    assert!(ch.minimize.is_empty());
+}
+
+#[test]
+fn an_app_sent_to_the_dock_is_not_pulled_back_into_the_queue() {
+    let mut st = Stage {
+        max: 1,
+        overflow_to_dock: true,
+        ..Default::default()
+    };
+    let running = s(&["a", "b", "c"]);
+    st.focus("a", &running);
+    st.minimize("a");
+    st.focus("b", &running);
+    let ch = st.minimize("b");
+    assert_eq!(ch.minimize, s(&["a"]));
+    // Switching again while "a" sits in the Dock must not re-queue it.
+    st.focus("c", &running);
+    assert!(!in_strip(&st, "a"));
+}
+
+#[test]
+fn restoring_a_docked_app_from_the_dock_makes_it_a_normal_app_again() {
+    let mut st = Stage {
+        max: 1,
+        overflow_to_dock: true,
+        ..Default::default()
+    };
+    let running = s(&["a", "b"]);
+    st.focus("a", &running);
+    st.minimize("a");
+    st.focus("b", &running);
+    st.minimize("b");
+    assert!(st.docked.contains(&"a".to_string()));
+    st.focus("a", &running);
+    assert_eq!(st.current, s(&["a"]));
+    assert!(st.docked.is_empty());
+}
+
+// --- technical edges ---
+
+#[test]
+fn lowering_the_setting_to_one_parks_every_shared_app_on_the_next_switch() {
+    let mut st = shared(3);
+    let running = s(&ALL);
+    st.focus("a", &running);
+    st.focus("b", &running);
+    st.screen_apps = 1;
+    let ch = st.focus("c", &running);
+    assert_eq!(st.current, s(&["c"]));
+    assert!(ch.park.contains(&"a".to_string()) && ch.park.contains(&"b".to_string()));
+}
+
+#[test]
+fn raising_the_setting_lets_the_next_app_join_the_current_one() {
+    let mut st = Stage::default();
+    let running = s(&ALL);
+    st.focus("a", &running);
+    st.screen_apps = 3;
+    let ch = st.focus("b", &running);
+    assert_eq!(st.current, s(&["a", "b"]));
+    assert!(ch.park.is_empty());
+}
+
+#[test]
+fn closing_a_shared_app_frees_its_place_for_the_next_one() {
+    let mut st = shared(3);
+    let running = s(&ALL);
+    for a in ["a", "b", "c"] {
+        st.focus(a, &running);
+    }
+    st.prune(&s(&["a", "c", "d"]));
+    assert_eq!(st.current, s(&["a", "c"]));
+    let ch = st.focus("d", &s(&["a", "c", "d"]));
+    assert_eq!(st.current, s(&["a", "c", "d"]));
+    assert!(ch.park.is_empty());
+}
+
+#[test]
+fn closing_a_queued_or_docked_app_forgets_it() {
+    let mut st = Stage {
+        max: 1,
+        overflow_to_dock: true,
+        ..Default::default()
+    };
+    let running = s(&["a", "b"]);
+    st.focus("a", &running);
+    st.minimize("a");
+    st.focus("b", &running);
+    st.minimize("b");
+    st.prune(&s(&["b"]));
+    assert!(st.docked.is_empty());
+    assert!(!st.contains("a"));
+}
+
+#[test]
+fn focusing_the_same_app_twice_changes_nothing_when_apps_are_shared() {
+    let mut st = shared(3);
+    let running = s(&ALL);
+    st.focus("a", &running);
+    st.focus("b", &running);
+    let before = st.clone();
+    let ch = st.focus("b", &running);
+    assert_eq!(st, before);
+    assert!(ch.park.is_empty() && ch.show.is_empty());
+}
+
+#[test]
+fn queue_of_one_slot_with_several_evictions_keeps_a_single_group() {
+    let mut st = Stage {
+        max: 1,
+        screen_apps: 3,
+        ..Default::default()
+    };
+    let running = s(&ALL);
+    st.focus("a", &running);
+    st.focus("b", &running);
+    st.focus("c", &running);
+    let ch = st.focus_ex("d", &running, true);
+    assert_eq!(st.current, s(&["d"]));
+    assert_eq!(st.strip.len(), 1);
+    assert!(ch.show.contains(&"d".to_string()));
+    for a in &st.strip[0] {
+        assert!(ch.park.contains(a));
+    }
+}
+
+#[test]
+fn group_larger_than_the_setting_still_comes_in_whole() {
+    let mut st = shared(2);
+    let running = s(&["a", "b", "c", "x", "q"]);
+    st.focus("x", &running);
+    st.add_to_stage("a");
+    st.strip.insert(0, s(&["b", "c", "q"]));
+    let ch = st.focus("b", &running);
+    assert_eq!(st.current, s(&["b", "c", "q"]));
+    assert_eq!(ch.show, s(&["b", "c", "q"]));
+    assert!(ch.park.contains(&"x".to_string()) && ch.park.contains(&"a".to_string()));
+}
+
+// --- slide from the queue into the main screen ---
+
+#[test]
+fn slide_in_starts_at_the_queue_card_and_ends_at_the_saved_rect() {
+    let card = (1760, 300, 1900, 400);
+    let saved = (100, 140, 900, 740);
+    let (start, end) = slide_in_rects(card, saved, false, WORK_TOP_BAR);
+    assert_eq!(start, card);
+    assert_eq!(end, saved);
+}
+
+#[test]
+fn slide_in_never_ends_above_the_menu_bar() {
+    let (_, end) = slide_in_rects(
+        (1760, 300, 1900, 400),
+        (100, -10, 900, 590),
+        false,
+        WORK_TOP_BAR,
+    );
+    assert_eq!(end, (100, 32, 900, 632));
+}
+
+#[test]
+fn slide_in_of_a_maximized_window_ends_on_the_work_area() {
+    let (_, end) = slide_in_rects(
+        (1760, 300, 1900, 400),
+        (100, 140, 900, 740),
+        true,
+        WORK_TOP_BAR,
+    );
+    assert_eq!(end, WORK_TOP_BAR);
+}
+
+#[test]
+fn slide_in_end_equals_where_unpark_puts_the_window() {
+    let saved = (100, 5, 900, 605);
+    let (_, end) = slide_in_rects((0, 0, 10, 10), saved, false, WORK_TOP_BAR);
+    assert_eq!(end, keep_title_bar_reachable(saved, WORK_TOP_BAR));
+}
+
+#[test]
+fn slide_in_ten_times_does_not_drift() {
+    let mut saved = workspace_to_screen((100, 0, 900, 600), WORK_TOP_BAR, MON);
+    let first = saved;
+    for _ in 0..10 {
+        let (_, end) = slide_in_rects((1760, 300, 1900, 400), saved, false, WORK_TOP_BAR);
+        saved = end;
+    }
+    assert_eq!(saved, first);
+}
+
+// --- window position maths ---
+
+#[test]
+fn restoring_a_maximized_window_keeps_its_title_bar_below_the_menu_bar() {
+    let normal_ws = (100, 0, 900, 600);
+    let stored = workspace_to_screen(normal_ws, WORK_TOP_BAR, MON);
+    let restored = keep_title_bar_reachable(stored, WORK_TOP_BAR);
+    assert!(
+        restored.1 >= 32,
+        "title bar hidden under menu bar: {restored:?}"
+    );
+    assert_eq!(restored, (100, 32, 900, 632));
+}
+
+#[test]
+fn parking_and_restoring_five_times_does_not_drift() {
+    let mut ws = (100, 0, 900, 600);
+    let first = workspace_to_screen(ws, WORK_TOP_BAR, MON);
+    for _ in 0..5 {
+        let stored = workspace_to_screen(ws, WORK_TOP_BAR, MON);
+        let shown = keep_title_bar_reachable(stored, WORK_TOP_BAR);
+        assert_eq!(shown, first);
+        ws = screen_to_workspace(shown, WORK_TOP_BAR, MON);
+    }
+}
+
+#[test]
+fn workspace_to_screen_with_a_left_taskbar() {
+    let work = (48, 0, 1920, 1080);
+    assert_eq!(
+        workspace_to_screen((0, 10, 500, 400), work, MON),
+        (48, 10, 548, 400)
+    );
+    assert_eq!(
+        screen_to_workspace((48, 10, 548, 400), work, MON),
+        (0, 10, 500, 400)
+    );
+}
+
+#[test]
+fn workspace_to_screen_on_a_secondary_monitor_with_negative_coordinates() {
+    let mon = (-1920, -200, 0, 880);
+    let work = (-1920, -168, 0, 880);
+    assert_eq!(
+        workspace_to_screen((-1820, -200, -1220, 300), work, mon),
+        (-1820, -168, -1220, 332)
+    );
+}
+
+#[test]
+fn window_above_the_top_is_pulled_down() {
+    let r = keep_title_bar_reachable((100, -50, 900, 550), WORK_TOP_BAR);
+    assert_eq!(r, (100, 32, 900, 632));
+}
+
+#[test]
+fn window_near_the_bottom_keeps_its_title_bar_on_screen() {
+    let r = keep_title_bar_reachable((100, 1070, 900, 1670), WORK_TOP_BAR);
+    assert!(r.1 <= 1080 - 48);
+    assert_eq!(r.3 - r.1, 600);
+}
+
+#[test]
+fn window_far_left_or_right_keeps_a_grabbable_part() {
+    let l = keep_title_bar_reachable((-1000, 100, -100, 500), WORK_TOP_BAR);
+    assert!(l.2 >= 120);
+    assert_eq!(l.2 - l.0, 900);
+    let r = keep_title_bar_reachable((1900, 100, 2800, 500), WORK_TOP_BAR);
+    assert!(r.0 <= 1920 - 120);
+    assert_eq!(r.2 - r.0, 900);
+}
+
+#[test]
+fn snapped_window_with_invisible_border_is_left_alone() {
+    let r = (-7, 32, 967, 1087);
+    assert_eq!(keep_title_bar_reachable(r, WORK_TOP_BAR), r);
+}
+
+#[test]
+fn window_tucked_a_few_pixels_under_the_menu_bar_is_left_alone() {
+    let r = (100, 25, 900, 625);
+    assert_eq!(keep_title_bar_reachable(r, WORK_TOP_BAR), r);
+}
+
+#[test]
+fn full_size_unmaximized_window_is_left_alone() {
+    let r = (-7, 32, 1927, 1087);
+    assert_eq!(keep_title_bar_reachable(r, WORK_TOP_BAR), r);
+}
+
+#[test]
+fn window_spanning_two_monitors_is_not_shrunk() {
+    let r = (1500, 100, 2700, 900);
+    assert_eq!(keep_title_bar_reachable(r, WORK_TOP_BAR), r);
+}
+
+#[test]
+fn window_larger_than_the_work_area_is_only_moved_never_shrunk() {
+    let r = keep_title_bar_reachable((-100, 0, 2500, 1500), WORK_TOP_BAR);
+    assert_eq!(r, (-100, 32, 2500, 1532));
+}
+
+#[test]
+fn window_on_a_negative_monitor_is_clamped_to_that_monitor() {
+    let work = (-1920, -168, 0, 880);
+    let r = keep_title_bar_reachable((-1800, -300, -1000, 300), work);
+    assert_eq!(r, (-1800, -168, -1000, 432));
+}
+
+#[test]
+fn stored_offset_round_trips_when_the_window_restores_on_another_monitor() {
+    let off = workspace_offset(WORK_TOP_BAR, MON);
+    let ws = (2100, 0, 2900, 600);
+    let screen = shift(ws, off);
+    assert_eq!(unshift(screen, off), ws);
+    for _ in 0..5 {
+        assert_eq!(shift(unshift(screen, off), off), screen);
+    }
+}
+
+#[test]
+fn tool_windows_use_no_offset() {
+    assert_eq!(shift((1, 2, 3, 4), (0, 0)), (1, 2, 3, 4));
+}
+
+// --- Win+M / show desktop ---
+
+#[test]
+fn win_m_minimizing_everything_parks_nothing() {
+    let events = [(1, 0), (2, 20), (3, 35), (4, 60)];
+    assert!(minimizes_to_park(&events).is_empty());
+}
+
+#[test]
+fn single_minimize_still_parks() {
+    assert_eq!(minimizes_to_park(&[(7, 0)]), vec![7]);
+}
+
+#[test]
+fn two_separate_minimizes_both_park() {
+    assert_eq!(minimizes_to_park(&[(1, 0), (2, 400)]), vec![1, 2]);
+}
+
+#[test]
+fn same_window_reported_twice_counts_once() {
+    assert_eq!(minimizes_to_park(&[(5, 0), (5, 10)]), vec![5]);
+}
+
+// --- maximized apps and secondary monitors ---
+
+#[test]
+fn windowed_app_replaces_a_maximized_one_on_the_main_screen() {
+    let mut st = shared(2);
+    let running = s(&["chrome", "discord"]);
+    st.focus_ex("chrome", &running, true);
+    let ch = st.focus("discord", &running);
+    assert_eq!(st.current, s(&["discord"]));
+    assert_eq!(ch.park, s(&["chrome"]));
+    assert_eq!(ch.show, s(&["discord"]));
+    assert!(in_strip(&st, "chrome"));
+}
+
+#[test]
+fn windowed_app_still_shares_with_other_windowed_apps() {
+    let mut st = shared(2);
+    let running = s(&["a", "b", "c"]);
+    st.focus("a", &running);
+    let ch = st.focus("b", &running);
+    assert_eq!(st.current, s(&["a", "b"]));
+    assert!(ch.park.is_empty());
+}
+
+#[test]
+fn unmaximizing_in_place_lets_the_next_app_share_again() {
+    let mut st = shared(2);
+    let running = s(&["a", "b"]);
+    st.focus_ex("a", &running, true);
+    st.focus_ex("a", &running, false);
+    let ch = st.focus("b", &running);
+    assert_eq!(st.current, s(&["a", "b"]));
+    assert!(ch.park.is_empty());
+}
+
+#[test]
+fn restoring_a_maximized_app_in_place_lets_the_next_app_share() {
+    let mut st = shared(2);
+    let running = s(&["a", "b"]);
+    st.set_maximized(&s(&["a"]));
+    st.focus("a", &running);
+    st.set_maximized(&[]);
+    let ch = st.focus("b", &running);
+    assert_eq!(st.current, s(&["a", "b"]));
+    assert!(ch.park.is_empty());
+}
+
+#[test]
+fn maximized_state_is_cleared_when_back_to_one_app() {
+    let mut st = shared(2);
+    let running = s(&["a", "b"]);
+    st.focus_ex("a", &running, true);
+    assert_eq!(st.maximized, s(&["a"]));
+    st.screen_apps = 1;
+    st.focus("a", &running);
+    assert!(st.maximized.is_empty());
+    st.screen_apps = 2;
+    st.focus("b", &running);
+    assert_eq!(st.current, s(&["a", "b"]));
+}
+
+#[test]
+fn secondary_monitor_window_uses_the_primary_work_area_offset() {
+    // Menu bar only on the primary monitor; the window is on a monitor to its left.
+    let primary_offset = workspace_offset(WORK_TOP_BAR, MON);
+    let ws = (-1820, 0, -1220, 500);
+    assert_eq!(shift(ws, primary_offset), (-1820, 32, -1220, 532));
+    // The secondary monitor's own work area has no offset: using it would drift by 32.
+    let secondary = (-1920, 0, 0, 1080);
+    assert_eq!(workspace_offset(secondary, secondary), (0, 0));
+    assert_eq!(unshift(shift(ws, primary_offset), primary_offset), ws);
+}
+
+#[test]
+fn no_minimizes_parks_nothing() {
+    assert!(minimizes_to_park(&[]).is_empty());
+}
+// ---- swap choreography (task H) ----
+
+use azr_core::winrect::{minimize_slide_start, swap_schedule, swap_total_ms, Flight, Leg};
+
+const BASE: u32 = 340;
+
+fn fl(delay_ms: u32, duration_ms: u32) -> Flight {
+    Flight {
+        delay_ms,
+        duration_ms,
+    }
+}
+
+#[test]
+fn together_swap_moves_both_at_once() {
+    let f = swap_schedule(&[Leg::Out, Leg::In], false, BASE);
+    assert_eq!(f, vec![fl(0, BASE), fl(0, BASE)]);
+    assert_eq!(swap_total_ms(&f), BASE);
+}
+
+#[test]
+fn sequential_swap_sends_the_leaving_app_out_first() {
+    let f = swap_schedule(&[Leg::Out, Leg::In], true, BASE);
+    assert_eq!(f[0].delay_ms, 0);
+}
+
+#[test]
+fn sequential_swap_brings_the_chosen_app_in_after_the_leaving_one() {
+    let f = swap_schedule(&[Leg::Out, Leg::In], true, BASE);
+    assert_eq!(f[1].delay_ms, f[0].delay_ms + f[0].duration_ms);
+    assert!(f[1].delay_ms > 0);
+}
+
+#[test]
+fn sequential_swap_stays_within_the_time_budget() {
+    let f = swap_schedule(&[Leg::Out, Leg::In], true, BASE);
+    assert!(swap_total_ms(&f) as f32 <= BASE as f32 * 1.6 + 1.0);
+    assert!(swap_total_ms(&f) > BASE);
+}
+
+#[test]
+fn sequential_with_only_an_arriving_app_has_no_wait() {
+    assert_eq!(swap_schedule(&[Leg::In], true, BASE), vec![fl(0, BASE)]);
+}
+
+#[test]
+fn sequential_with_only_leaving_apps_has_no_wait() {
+    let f = swap_schedule(&[Leg::Out, Leg::Out], true, BASE);
+    assert!(f.iter().all(|x| *x == fl(0, BASE)));
+}
+
+#[test]
+fn sequential_with_several_leaving_apps_sends_them_together_then_brings_in() {
+    let f = swap_schedule(&[Leg::Out, Leg::Out, Leg::In], true, BASE);
+    assert_eq!(f[0], f[1]);
+    assert_eq!(f[2].delay_ms, f[0].duration_ms);
+    assert_eq!(swap_total_ms(&f), f[2].delay_ms + f[2].duration_ms);
+    assert!(swap_total_ms(&f) as f32 <= BASE as f32 * 1.6 + 1.0);
+}
+
+#[test]
+fn empty_swap_has_no_flights() {
+    assert!(swap_schedule(&[], true, BASE).is_empty());
+    assert_eq!(swap_total_ms(&[]), 0);
+}
+
+#[test]
+fn minimize_to_queue_slides_right_into_the_card() {
+    let from = minimize_slide_start((200, 150, 1000, 700), false, (0, 32, 1920, 1040));
+    assert_eq!(from, (200, 150, 1000, 700));
+}
+
+#[test]
+fn minimized_maximized_window_slides_from_the_work_area() {
+    let work = (0, 32, 1920, 1040);
+    let from = minimize_slide_start((200, 150, 1000, 700), true, work);
+    assert_eq!(from, work);
+}

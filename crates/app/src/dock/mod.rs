@@ -1,4 +1,6 @@
 mod custom_icons;
+#[path = "../dock_launch.rs"]
+mod dock_launch;
 pub mod menu;
 mod pins;
 mod preview;
@@ -1831,13 +1833,16 @@ impl Dock {
                     .or_else(|| live().next());
 
                 if let Some(target) = target.filter(|_| !new_window) {
-                    if !self.activate_target(target) && task_manager && visible.is_none() {
-                        launch::task_manager();
+                    if !self.activate_target(target) {
+                        if task_manager && visible.is_none() {
+                            launch::task_manager();
+                        }
+                        dock_launch::activate_failed(target, &it.path);
                     }
                 } else if task_manager {
                     launch::task_manager();
                 } else {
-                    crate::spotlight::open_app(&it.path);
+                    dock_launch::open(&it.path, &it.name);
                     if let Some(v) = self.views.get(idx) {
                         let _ = v.bounce(self.icon_y);
                     }

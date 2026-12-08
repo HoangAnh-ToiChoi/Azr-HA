@@ -625,6 +625,19 @@ const VI: &[(&str, &str)] = &[
     ("Run ISE as administrator", "Chạy ISE với quyền quản trị"),
     ("Remove from Shelf", "Bỏ khỏi kệ tệp"),
     ("Copy to folder", "Sao chép vào thư mục"),
+    ("Hide when maximized", "Ẩn khi phóng to"),
+    ("Apps on the main screen", "Số app trên màn hình chính"),
+    ("Minimize button sends the app to", "Bấm thu nhỏ (—) thì đưa app vào"),
+    ("Right queue", "Hàng bên phải"),
+    ("When the queue is full", "Khi hàng bên phải đầy"),
+    ("Back to the screen", "Đưa lại màn hình"),
+    ("Down to the Dock", "Xuống Dock"),
+    ("Greeting while media plays", "Lời chào khi đang phát nhạc"),
+    ("Switch animation", "Kiểu chuyển cảnh"),
+    ("Together", "Cùng lúc"),
+    ("One after another", "Lần lượt"),
+    ("Small music tile", "Ô nhạc nhỏ"),
+    ("Compact track info", "Thông tin bài gọn"),
 ];
 pub fn is_known(src: &str) -> bool {
     VI.iter().any(|(k, _)| *k == src)

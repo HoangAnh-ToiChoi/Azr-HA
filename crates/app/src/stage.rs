@@ -22,11 +22,17 @@ use windows::UI::Composition::{
 };
 use windows_numerics::{Matrix4x4, Vector2, Vector3};
 
+#[path = "stage_fx.rs"]
+mod fx_flight;
+#[path = "stage_minimize.rs"]
+mod minimize;
+
 const WM_FG: u32 = WM_APP + 110;
 const WM_LOC: u32 = WM_APP + 111;
 const WM_EDGE_IN: u32 = WM_APP + 112;
 const WM_EDGE_OUT: u32 = WM_APP + 113;
 const WM_SHOT_READY: u32 = WM_APP + 114;
+const WM_MIN: u32 = WM_APP + 115;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const T_FG: usize = 1;
 const T_FLY: usize = 2;
@@ -36,6 +42,7 @@ const T_HIDE: usize = 5;
 const T_PEEK: usize = 6;
 const T_FLYEND: usize = 7;
 const T_LIVE: usize = 8;
+const T_MIN: usize = 9;
 
 const TILT: f32 = 22.0;
 const TILT_HOVER: f32 = 8.0;
@@ -128,6 +135,7 @@ struct St {
     refused: Vec<String>,
     busy_until: std::time::Instant,
     cfg: (bool, u8, u8, u8, u8),
+    min: minimize::MinState,
 }
 
 static PAUSED: std::sync::Mutex<Vec<(String, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
@@ -182,6 +190,8 @@ fn hook(ev: u32, hwnd: isize) {
     unsafe {
         if ev == tracker::EV_FOREGROUND {
             let _ = PostMessageW(Some(ctl), WM_FG, WPARAM(0), LPARAM(0));
+        } else if ev == tracker::EV_MINIMIZE_START {
+            let _ = PostMessageW(Some(ctl), WM_MIN, WPARAM(hwnd as usize), LPARAM(0));
         } else if ev == tracker::EV_LOCATION || ev == tracker::EV_MOVESIZE_END {
             let _ = PostMessageW(Some(ctl), WM_LOC, WPARAM(hwnd as usize), LPARAM(0));
         }
@@ -244,6 +254,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 refused: Vec::new(),
                 busy_until: std::time::Instant::now(),
                 cfg: (false, 0, 0, 0, 0),
+                min: Default::default(),
             })
         });
         prefs::listen(hwnd);
@@ -306,6 +317,11 @@ fn icons_visible(stage_active: bool, stage_empty: bool) -> bool {
 
 fn parked_file() -> std::path::PathBuf {
     paths::config_dir().join("parked.txt")
+}
+
+/// Gives every window its Windows animations back (for Ctrl-C / console close).
+pub fn release_transitions() {
+    fx_flight::release_all();
 }
 
 pub fn shutdown() {
@@ -424,6 +440,7 @@ impl St {
     fn deactivate(&mut self) {
         self.refused.clear();
         if !self.active && self.parked.is_empty() {
+            fx_flight::release_all();
             return;
         }
         self.active = false;
@@ -439,6 +456,7 @@ impl St {
         for (p, _) in self.parked.drain(..) {
             park::unpark(&p);
         }
+        fx_flight::release_all();
         for ids in take_paused(None) {
             azr_platform::media::resume_ids(ids);
         }
@@ -485,7 +503,7 @@ impl St {
             return;
         }
         let fg = focus::foreground();
-        if fg == 0 || is_own(fg) {
+        if fg == 0 || is_own(fg) || self.ignore_just_minimized(fg) {
             return;
         }
         if self.want_fg != 0 {
@@ -500,6 +518,7 @@ impl St {
             }
         }
         let wins = enumerate::list(std::process::id());
+        fx_flight::manage(wins.iter().map(|w| (w.hwnd, !excluded(&key_of(&w.path)))));
         let running = running_apps(&wins, &self.refused);
         self.model.prune(&running);
         let ch = if is_desktop(fg) {
@@ -515,7 +534,7 @@ impl St {
             if app.is_empty() || excluded(&app) || self.refused.contains(&app) {
                 return;
             }
-            self.model.focus(&app, &running)
+            self.focus_model(&app, &running, fg)
         };
         self.apply(ch, &wins, 0);
     }
@@ -530,7 +549,7 @@ impl St {
             .map(|(p, _)| p.hwnd)
             .or_else(|| wins.iter().find(|w| key_of(&w.path) == app).map(|w| w.hwnd))
             .unwrap_or(0);
-        let ch = self.model.focus(app, &running);
+        let ch = self.focus_model(app, &running, target);
         self.apply(ch, &wins, target);
     }
 
@@ -573,9 +592,7 @@ impl St {
             self.want_fg = activate;
         }
         self.busy_until = std::time::Instant::now()
-            + std::time::Duration::from_millis(
-                motion::stage_ms(motion::STAGE_SWAP_MS) as u64 + 350,
-            );
+            + std::time::Duration::from_millis(fx_flight::total_ms(2, true) as u64 + 350);
         let mut items: Vec<(Bitmap, Rect, Rect)> = Vec::new();
 
         let show_from: Option<(String, Rect)> = ch
@@ -583,7 +600,7 @@ impl St {
             .iter()
             .find_map(|a| self.slot_rect_of(a).map(|r| (a.clone(), r)));
 
-        let mut outs: Vec<(String, Rect)> = Vec::new();
+        let mut outs: Vec<(String, Rect)> = std::mem::take(&mut self.min.outs);
         let mut refused_now = false;
         let media_on = prefs::get().stage_media;
         for app in &ch.show {
@@ -644,6 +661,7 @@ impl St {
                 }
             }
         }
+        self.dock_apps(&ch.minimize, wins);
         if refused_now {
             let running = running_apps(&wins, &self.refused);
             self.model.prune(&running);
@@ -661,11 +679,9 @@ impl St {
 
         let mut fly_in = false;
         if let Some((app, from)) = show_from {
-            let to = self.parked.iter().find(|(_, a)| *a == app).map(|(p, _)| {
-                let (l, t, r, b) = p.rect;
-                (l as f32, t as f32, (r - l) as f32, (b - t) as f32)
-            });
-            if let (Some(bmp), Some(to)) = (self.shots.get(&app).cloned(), to) {
+            if let (Some(bmp), Some((from, to))) =
+                (self.shots.get(&app).cloned(), self.slide_rects(&app, from))
+            {
                 items.push((bmp, from, to));
                 fly_in = true;
             }
@@ -691,27 +707,9 @@ impl St {
 
     fn unpark_apps(&mut self, apps: &[String]) {
         let mut keep = Vec::new();
-        for (p, a) in self.parked.drain(..) {
+        for (p, a) in std::mem::take(&mut self.parked) {
             if apps.contains(&a) {
-                let mut q = p;
-                let sw = azr_platform::sys::screen_size().0;
-                let right = self.strip.as_ref().map(|s| s.right).unwrap_or(false);
-                let edge = self
-                    .strip
-                    .as_ref()
-                    .map(|s| (s.w + 8.0 * s.dpi) as i32)
-                    .unwrap_or(0);
-                if !q.maximized && right && q.rect.2 > sw - edge {
-                    let dx = (q.rect.2 - (sw - edge)).min(q.rect.0.max(0));
-                    q.rect = (q.rect.0 - dx, q.rect.1, q.rect.2 - dx, q.rect.3);
-                } else if !q.maximized && !right && q.rect.0 < edge {
-                    let dx = edge - q.rect.0;
-                    q.rect = (q.rect.0 + dx, q.rect.1, q.rect.2 + dx, q.rect.3);
-                    if q.rect.2 > sw {
-                        q.rect.2 = sw;
-                    }
-                }
-                park::unpark(&q);
+                park::unpark(&self.landing(&p));
             } else {
                 keep.push((p, a));
             }
@@ -727,6 +725,8 @@ impl St {
         }
         let Some(gfx) = self.gfx.as_ref() else { return };
         let (sw, sh) = azr_platform::sys::screen_size();
+        let flights = fx_flight::flights(items.len(), !show.is_empty());
+        let total = fx_flight::total_ms(items.len(), !show.is_empty());
         let go = || -> windows_core::Result<Popup> {
             let base = azr_ui::glass::GlassParams::dark((10.0, 10.0), 0.0);
             let mut popup = Popup::new(
@@ -743,7 +743,7 @@ impl St {
                 sh as f32 / 2.0,
                 1400.0,
             ))?;
-            for (bmp, from, to) in &items {
+            for ((bmp, from, to), fl) in items.iter().zip(&flights) {
                 let surf = gfx.surface_from_bgra(bmp.w, bmp.h, &bmp.bgra)?;
                 let brush = comp.CreateSurfaceBrushWithSurface(&surf)?;
                 brush.SetStretch(CompositionStretch::Fill)?;
@@ -769,57 +769,36 @@ impl St {
                     Y: from.1 - cy * (1.0 - sy),
                     Z: 0.0,
                 };
-                motion::vec3(
-                    &comp,
-                    &v,
-                    "Offset",
-                    off0,
-                    Vector3 {
-                        X: to.0,
-                        Y: to.1,
-                        Z: 0.0,
-                    },
-                    motion::stage_ms(motion::STAGE_SWAP_MS),
-                )?;
                 let sign = if prefs::get().stage_right {
                     -1.0f32
                 } else {
                     1.0
                 };
-                let shrinking = from.2 > to.2;
                 v.SetRotationAxis(Vector3 {
                     X: 0.0,
                     Y: 1.0,
                     Z: 0.0,
                 })?;
-                let (a0, a1) = if shrinking {
+                let tilt = if from.2 > to.2 {
                     (0.0, sign * TILT)
                 } else {
                     (sign * TILT, 0.0)
                 };
-                motion::scalar(
+                let v3 = |x, y| Vector3 { X: x, Y: y, Z: 1.0 };
+                fx_flight::animate(
                     &comp,
                     &v,
-                    "RotationAngleInDegrees",
-                    a0,
-                    a1,
-                    motion::stage_ms(motion::STAGE_SWAP_MS),
-                )?;
-                motion::vec3(
-                    &comp,
-                    &v,
-                    "Scale",
-                    Vector3 {
-                        X: sx,
-                        Y: sy,
-                        Z: 1.0,
-                    },
-                    Vector3 {
-                        X: 1.0,
-                        Y: 1.0,
-                        Z: 1.0,
-                    },
-                    motion::stage_ms(motion::STAGE_SWAP_MS),
+                    *fl,
+                    (
+                        off0,
+                        Vector3 {
+                            X: to.0,
+                            Y: to.1,
+                            Z: 0.0,
+                        },
+                    ),
+                    tilt,
+                    (v3(sx, sy), v3(1.0, 1.0)),
                 )?;
             }
             popup.show();
@@ -833,12 +812,7 @@ impl St {
                     activate,
                 });
                 unsafe {
-                    SetTimer(
-                        Some(self.ctl),
-                        T_FLY,
-                        motion::stage_ms(motion::STAGE_SWAP_MS) + 30,
-                        None,
-                    );
+                    SetTimer(Some(self.ctl), T_FLY, total + 30, None);
                 }
             }
             Err(e) => {
@@ -1558,6 +1532,7 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             sync();
             LRESULT(0)
         }
+        WM_MIN => minimize::on_message(wp.0 as isize),
         WM_FG => {
             SetTimer(Some(hwnd), T_FG, 140, None);
             LRESULT(0)
@@ -1595,6 +1570,7 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         }
                     });
                 }
+                T_MIN => minimize::on_timer(hwnd),
                 T_FLY => {
                     with(|s| s.finish_fly());
                 }
@@ -1617,7 +1593,10 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
                 T_OVERLAP => {
                     let _ = KillTimer(Some(hwnd), T_OVERLAP);
-                    with(|s| s.check_overlap());
+                    with(|s| {
+                        s.check_overlap();
+                        s.maximize_check();
+                    });
                 }
                 T_HIDE => {
                     let _ = KillTimer(Some(hwnd), T_HIDE);

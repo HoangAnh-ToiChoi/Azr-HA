@@ -76,6 +76,9 @@ const T_DLDONE: usize = 18;
 const T_SEND: usize = 19;
 const T_SENDDONE: usize = 20;
 const T_TESTSEND: usize = 21;
+const T_GMEDIA: usize = 22;
+/// Grace period plus a margin so the 5 s rule has certainly expired when we re-check.
+const GMEDIA_RECHECK_MS: u32 = state::PAUSE_GRACE_MS as u32 + 100;
 const SEND_IDLE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 struct SendSess {
@@ -248,6 +251,7 @@ pub struct Notch {
 
     media: Media,
     has_media: bool,
+    paused_at: Option<i64>,
     title: String,
     artist: String,
     playing: bool,
@@ -293,6 +297,7 @@ pub struct Notch {
     app_icons: std::collections::HashMap<String, Option<CompositionDrawingSurface>>,
     vis: Vis,
     reserved: bool,
+    maximized: bool,
     off: bool,
     shown: bool,
     starting: bool,
@@ -402,6 +407,7 @@ impl Notch {
                     }
                 },
                 has_media: false,
+                paused_at: None,
                 title: String::new(),
                 artist: String::new(),
                 playing: false,
@@ -451,6 +457,7 @@ impl Notch {
                 app_icons: std::collections::HashMap::new(),
                 vis: opts.mode,
                 reserved: false,
+                maximized: false,
                 off: !crate::prefs::get().notch_enabled,
                 shown: true,
                 starting: true,
@@ -523,6 +530,9 @@ impl Notch {
                 && (self.dl.is_some() || self.dl_done.is_some()))
                 || self.send_compact().is_some(),
             wide_music: crate::prefs::get().notch_idle == 2,
+            glance_media: crate::prefs::get().notch_glance_media
+                && crate::prefs::get().notch_idle == 0,
+            paused_for_ms: self.paused_at.map_or(0, |t| self.now_ms() - t),
         }
     }
 
@@ -1246,6 +1256,13 @@ impl Notch {
             self.album = s.album;
             self.media_app = s.app;
             self.playing = s.playing;
+            let now = self.now_ms();
+            self.paused_at = (s.has_media && !s.playing).then(|| self.paused_at.unwrap_or(now));
+            if self.paused_at.is_some() && self.live().glance_media {
+                timer(self.hwnd, T_GMEDIA, GMEDIA_RECHECK_MS);
+            } else {
+                kill(self.hwnd, T_GMEDIA);
+            }
             self.pos_ms = s.position_ms;
             self.dur_ms = s.duration_ms;
             self.pos_at = Instant::now();
@@ -1761,10 +1778,12 @@ impl Notch {
     }
 
     fn on_media_button(&self, x: f32, y: f32) -> bool {
-        self.look.view == View::Compact(state::Activity::Player)
-            && self.regions.iter().any(|r| {
-                r.hit(x, y) && matches!(r.action, Action::PlayPause | Action::Next | Action::Prev)
-            })
+        matches!(
+            self.look.view,
+            View::Compact(state::Activity::Player | state::Activity::GlanceMedia)
+        ) && self.regions.iter().any(|r| {
+            r.hit(x, y) && matches!(r.action, Action::PlayPause | Action::Next | Action::Prev)
+        })
     }
 
     fn cursor_on_media_button(&self) -> bool {
@@ -1930,6 +1949,7 @@ impl Notch {
             starting: self.starting,
             fullscreen: self.overlap.fullscreen,
             revealing: false,
+            maximized_on_monitor: self.maximized,
         };
         let hide = self.off || should_hide(self.vis, &inputs);
         if let Some(s) = &self.strip {
@@ -2000,16 +2020,21 @@ impl Notch {
         }
     }
 
+    fn wanted_reserve(&self) -> bool {
+        let s = crate::prefs::get();
+        crate::topbar_visibility::island_reserves(s.notch, self.maximized)
+            && s.notch_enabled
+            && !s.menubar
+    }
+
     fn apply_prefs(&mut self) {
         let s = crate::prefs::get();
         if !s.notch_send && self.send.is_some() {
             self.stop_send();
         }
         self.off = !s.notch_enabled;
-        let (vis, reserve) = (
-            s.notch.mode(),
-            s.notch.reserves() && s.notch_enabled && !s.menubar,
-        );
+        self.maximized = crate::topbar_visibility::maximized_here(s.notch.mode(), self.hwnd);
+        let (vis, reserve) = (s.notch.mode(), self.wanted_reserve());
         if vis != self.vis {
             self.vis = vis;
             if vis == Vis::Always {
@@ -2143,6 +2168,14 @@ impl Notch {
                     self.pill_screen_rect(),
                 );
                 ov.fullscreen = crate::fullscreen::on_selected();
+                let max = crate::topbar_visibility::maximized_here(self.vis, self.hwnd);
+                if max != self.maximized {
+                    self.maximized = max;
+                    if self.wanted_reserve() != self.reserved {
+                        self.set_reserved(!self.reserved);
+                    }
+                    self.update_visibility();
+                }
                 if ov != self.overlap {
                     let was_fullscreen = self.overlap.fullscreen;
                     self.overlap = ov;
@@ -2170,6 +2203,10 @@ impl Notch {
             T_GLANCE => {
                 self.rotate_glance();
                 self.sync_glance();
+            }
+            T_GMEDIA => {
+                kill(self.hwnd, T_GMEDIA);
+                self.refresh();
             }
             T_LYRIC => self.on_lyric_tick(),
             T_PRIVACY => self.poll_privacy(),

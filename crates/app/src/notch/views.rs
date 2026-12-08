@@ -185,6 +185,7 @@ pub fn draw(
         }
         View::Compact(Activity::Charging) => compact_charging(p, c, f, d),
         View::Compact(Activity::Glance) => compact_glance(p, c, f, d),
+        View::Compact(Activity::GlanceMedia) => compact_glance_media(p, c, f, d, regions),
         View::Compact(Activity::Music) => compact_music(p, c, f, d, live, f.h),
         View::Compact(Activity::Lyrics) => compact_lyrics(p, c, f, d, live),
         View::Compact(Activity::Shelf) => compact_shelf(p, c, f, d),
@@ -1131,6 +1132,63 @@ fn compact_glance(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
         0.95,
         Anchor::Right,
         max + p.px(2.0),
+    );
+}
+
+fn compact_glance_media(
+    p: &mut Painter,
+    c: &ContainerVisual,
+    f: Frame,
+    d: &Data,
+    regions: &mut Vec<Region>,
+) {
+    let Some(m) = &d.media else { return };
+    let cy = f.h / 2.0;
+    // Rounded square, not a circle: video thumbnails stay readable.
+    let a = p.px(24.0);
+    let r = p.px(6.0);
+    let ax = f.x0 + p.px(8.0);
+    match m.art {
+        Some(s) => {
+            p.image(c, s, ax, cy - a / 2.0, a, a, r);
+        }
+        None => {
+            p.rect(c, ax, cy - a / 2.0, a, a, r, white(40));
+            p.sym(c, Sym::Note, ax + a / 2.0, cy, 12.0, WHITE, 0.8);
+        }
+    }
+    let hit = p.px(24.0);
+    let bx = f.x0 + f.w - p.px(22.0);
+    let n0 = kids(c);
+    let sym = if m.playing { Sym::Pause } else { Sym::Play };
+    p.sym(c, sym, bx, cy, 12.0, WHITE, 0.95);
+    regions.push(Region {
+        x: bx - hit / 2.0,
+        y: cy - hit / 2.0,
+        w: hit,
+        h: hit,
+        action: Action::PlayPause,
+        vis: group_since(c, n0),
+    });
+    let lx = ax + a + p.px(8.0);
+    let lw = bx - hit / 2.0 - p.px(6.0) - lx;
+    let th = p.px(12.5) * 1.3;
+    p.text(
+        c,
+        &p.fit(
+            &azr_core::notch::glance::media_label(m.title, m.artist, crate::prefs::get().lang),
+            12.5,
+            600,
+            lw,
+        ),
+        lx,
+        cy - th / 2.0,
+        12.5,
+        600,
+        WHITE,
+        0.95,
+        Anchor::Left,
+        lw + p.px(2.0),
     );
 }
 

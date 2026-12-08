@@ -6,6 +6,7 @@ pub mod hud;
 pub mod i18n;
 pub mod iconplate;
 pub mod island;
+pub mod launch_target;
 pub mod logo;
 pub mod marker;
 pub mod menubar;
@@ -23,5 +24,6 @@ pub mod symbols;
 pub mod trash;
 pub mod visibility;
 pub mod widgets;
+pub mod winrect;
 
 pub mod shortcuts;

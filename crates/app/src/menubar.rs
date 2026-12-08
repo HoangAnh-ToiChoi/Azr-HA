@@ -96,6 +96,7 @@ struct Bar {
     native: Vec<azr_platform::menus::Top>,
     native_hwnd: isize,
     fullscreen: bool,
+    top: crate::topbar_visibility::MenuBarTop,
     tray_list: Vec<azr_platform::tray::TrayApp>,
     tray_icons: HashMap<String, Option<Bitmap>>,
     tray_context: Option<usize>,
@@ -430,6 +431,7 @@ fn create(comp: &Compositor) -> windows_core::Result<Box<Bar>> {
         native: vec![],
         native_hwnd: 0,
         fullscreen: false,
+        top: Default::default(),
         tray_list: vec![],
         tray_icons: HashMap::new(),
         tray_context: None,
@@ -651,18 +653,25 @@ impl Bar {
 
     fn check_fullscreen(&mut self) {
         let full = crate::fullscreen::on_window(self.popup.hwnd);
-        if full != self.fullscreen {
-            self.fullscreen = full;
-            if full {
-                self.close_menu();
-                self.popup.hide();
-            } else {
-                self.relayout();
-                self.render();
-                self.popup.show();
-                crate::topmost::request_raise();
-            }
+        let (started, ended) = (full && !self.fullscreen, self.fullscreen && !full);
+        self.fullscreen = full;
+        if started {
+            self.close_menu();
+            self.popup.hide();
+        } else if ended {
+            self.relayout();
+            self.render();
         }
+        let (hwnd, w, busy) = (self.popup.hwnd, self.screen.0, self.top_busy());
+        self.top.sync(hwnd, w, self.h, full, busy);
+        if ended && !self.top.hidden() {
+            self.popup.show();
+            crate::topmost::request_raise();
+        }
+    }
+
+    fn top_busy(&self) -> bool {
+        self.open.is_some() || self.tracking || crate::controlcenter::is_open()
     }
 
     fn refresh_app(&mut self) -> bool {
@@ -829,7 +838,9 @@ impl Bar {
                     .set_rect(self.popup.rect.0, self.popup.rect.1, self.screen.0, self.h);
             let _ = self.popup.panel.set_radius(0.0);
             self.apply_bg();
-            shell::appbar::reserve_top(self.popup.hwnd, self.screen.0, self.h);
+            if self.top.reserving() {
+                shell::appbar::reserve_top(self.popup.hwnd, self.screen.0, self.h);
+            }
         }
     }
 
@@ -2425,6 +2436,13 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
             with_bar(|b| b.close_menu());
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == crate::topbar_visibility::T_EDGE_POLL => {
+            with_bar(|b| {
+                let (busy, full) = (b.top_busy(), b.fullscreen);
+                b.top.tick(hwnd, b.screen.0, b.h, full, busy);
+            });
             LRESULT(0)
         }
         WM_TIMER if wp.0 == T_MENU_SWITCH => {

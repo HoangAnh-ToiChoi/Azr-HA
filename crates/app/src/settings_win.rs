@@ -222,6 +222,11 @@ enum Action {
     Slider(u8, f32, f32),
     MenuLogoPick,
     LaunchpadKey(u8),
+    StageScreenApps(u8),
+    StageMinQueue(bool),
+    StageOverflowDock(bool),
+    GlanceMedia(bool),
+    StageSequential(bool),
     LaunchpadIcon(u8),
     MenuLogoMode(u8),
     MenuLogoReset,
@@ -1766,28 +1771,33 @@ impl Win {
     fn page(&self, page: u8) -> Vec<(Option<&'static str>, Vec<RowDef>)> {
         let s = prefs::get();
         let behaviors = |dock: bool| -> Vec<(&'static str, Action)> {
-            [
+            let mut options = vec![
                 (prefs::tr("Fixed"), Behavior::Fixed),
                 (prefs::tr("Overlay"), Behavior::Overlay),
                 (prefs::tr("Smart"), Behavior::Smart),
-            ]
-            .into_iter()
-            .map(|(t, b)| {
-                (
-                    t,
-                    if dock {
-                        Action::Dock(b)
-                    } else {
-                        Action::Notch(b)
-                    },
-                )
-            })
-            .collect()
+            ];
+            if !dock {
+                options.push((prefs::tr("Hide when maximized"), Behavior::Maximized));
+            }
+            options
+                .into_iter()
+                .map(|(t, b)| {
+                    (
+                        t,
+                        if dock {
+                            Action::Dock(b)
+                        } else {
+                            Action::Notch(b)
+                        },
+                    )
+                })
+                .collect()
         };
         let beh_idx = |b: Behavior| match b {
             Behavior::Fixed => 0,
             Behavior::Overlay => 1,
             Behavior::Smart => 2,
+            Behavior::Maximized => 3,
         };
         match page {
             0 => vec![
@@ -2047,6 +2057,14 @@ impl Win {
                                 2 => 1,
                                 _ => 2,
                             },
+                        ),
+                        RowDef::Segments(
+                            prefs::tr("Greeting while media plays"),
+                            vec![
+                                (prefs::tr("Small music tile"), Action::GlanceMedia(false)),
+                                (prefs::tr("Compact track info"), Action::GlanceMedia(true)),
+                            ],
+                            s.notch_glance_media as usize,
                         ),
                         RowDef::Text(
                             prefs::tr("Nickname"),
@@ -2373,6 +2391,48 @@ impl Win {
                             prefs::tr("Enable window manager"),
                             s.stage,
                             Action::StageOn,
+                        ),
+                        RowDef::Segments(
+                            prefs::tr("Apps on the main screen"),
+                            vec![
+                                ("1", Action::StageScreenApps(1)),
+                                ("2", Action::StageScreenApps(2)),
+                                ("3", Action::StageScreenApps(3)),
+                            ],
+                            s.stage_screen_apps.clamp(1, 3) as usize - 1,
+                        ),
+                        RowDef::Segments(
+                            prefs::tr("Minimize button sends the app to"),
+                            vec![
+                                (prefs::tr("Dock"), Action::StageMinQueue(false)),
+                                (prefs::tr("Right queue"), Action::StageMinQueue(true)),
+                            ],
+                            s.stage_minimize_to_queue as usize,
+                        ),
+                        RowDef::Segments(
+                            prefs::tr("Switch animation"),
+                            vec![
+                                (prefs::tr("Together"), Action::StageSequential(false)),
+                                (
+                                    prefs::tr("One after another"),
+                                    Action::StageSequential(true),
+                                ),
+                            ],
+                            s.stage_sequential as usize,
+                        ),
+                        RowDef::Segments(
+                            prefs::tr("When the queue is full"),
+                            vec![
+                                (
+                                    prefs::tr("Back to the screen"),
+                                    Action::StageOverflowDock(false),
+                                ),
+                                (
+                                    prefs::tr("Down to the Dock"),
+                                    Action::StageOverflowDock(true),
+                                ),
+                            ],
+                            s.stage_overflow_to_dock as usize,
                         ),
                         RowDef::Toggle(
                             prefs::tr("Use Azr window switcher for Alt+Tab"),
@@ -3629,6 +3689,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     _ => s.stage_titles = !s.stage_titles,
                 }),
                 Some(Action::StageRight(r)) => prefs::update(|s| s.stage_right = r),
+                Some(Action::StageScreenApps(n)) => prefs::update(|s| s.stage_screen_apps = n),
+                Some(Action::StageMinQueue(b)) => prefs::update(|s| s.stage_minimize_to_queue = b),
+                Some(Action::StageOverflowDock(b)) => {
+                    prefs::update(|s| s.stage_overflow_to_dock = b)
+                }
+                Some(Action::GlanceMedia(b)) => prefs::update(|s| s.notch_glance_media = b),
+                Some(Action::StageSequential(b)) => prefs::update(|s| s.stage_sequential = b),
                 Some(Action::StageIcons(m)) => prefs::update(|s| s.stage_icons = m),
                 Some(Action::MacKeys) => prefs::update(|s| s.mac_shortcuts = !s.mac_shortcuts),
                 Some(Action::Accent(i)) => prefs::update(|s| s.accent = i),

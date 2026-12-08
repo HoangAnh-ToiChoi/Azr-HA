@@ -7,6 +7,7 @@ mod fullscreen;
 mod fx;
 mod hotcorners;
 mod hud;
+mod keyhook;
 mod launchpad;
 mod macshortcuts;
 mod mainwin;
@@ -30,6 +31,7 @@ mod spotlight;
 mod stage;
 mod strip;
 mod switcher;
+mod topbar_visibility;
 mod topmost;
 mod trayapps;
 mod updates;
@@ -122,6 +124,9 @@ fn release_all(why: &str) {
     log::line("exit", "appbar ok");
     fx::restore_all();
     log::line("exit", "fx ok");
+    // Give windows Stage managed their normal Windows animations back.
+    stage::release_transitions();
+    log::line("exit", "transitions ok");
     taskbar::restore();
     log::line("exit", "taskbar ok");
 }

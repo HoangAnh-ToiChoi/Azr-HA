@@ -1,7 +1,7 @@
 use azr_core::spotlight::Mode;
 use std::cell::Cell;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY,
@@ -41,13 +41,23 @@ impl WinTap {
         }
         tap
     }
+
+    /// One keyboard event. `other_modifier_down` is only asked when a Win key goes down
+    /// from rest: Shift/Ctrl/Alt/mouse already held means this is a combo, not a tap.
+    fn key(&mut self, vk: u32, up: bool, other_modifier_down: impl FnOnce() -> bool) -> bool {
+        if !up && matches!(vk, 0x5B | 0x5C) && self.held == 0 {
+            self.used = other_modifier_down();
+        }
+        self.event(vk, up)
+    }
 }
 
 thread_local! {
-    static HOOK: Cell<Option<HHOOK>> = const { Cell::new(None) };
+    // Only ever touched by the key hook thread (see keyhook.rs).
     static TAP: Cell<WinTap> = Cell::new(WinTap::default());
-    static TARGET: Cell<HWND> = Cell::new(HWND::default());
 }
+
+static TARGET: AtomicIsize = AtomicIsize::new(0);
 
 pub fn init(_comp: &Compositor) -> windows_core::Result<()> {
     Ok(())
@@ -58,28 +68,16 @@ pub fn bind_windows_key(hwnd: HWND, enabled: bool) {
         shutdown();
         return;
     }
-    TARGET.set(hwnd);
-    HOOK.with(|slot| {
-        if slot.get().is_none() {
-            unsafe {
-                let module = GetModuleHandleW(None).ok().map(Into::into);
-                match SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_proc), module, 0) {
-                    Ok(hook) => slot.set(Some(hook)),
-                    Err(e) => {
-                        azr_platform::log::line("launchpad", &format!("Windows key hook: {e}"))
-                    }
-                }
-            }
-        }
-    });
+    TARGET.store(hwnd.0 as isize, Ordering::Relaxed);
+    crate::keyhook::enable(crate::keyhook::WIN_TAP);
 }
 
 pub fn shutdown() {
-    if let Some(hook) = HOOK.take() {
-        unsafe {
-            let _ = UnhookWindowsHookEx(hook);
-        }
-    }
+    crate::keyhook::disable(crate::keyhook::WIN_TAP);
+}
+
+/// Forget a half-seen Win press; runs on the hook thread when the tap hook is turned off.
+pub fn reset_tap() {
     TAP.set(WinTap::default());
 }
 
@@ -182,34 +180,34 @@ fn input(vk: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
-unsafe extern "system" fn key_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code >= 0 {
-        let key = &*(lp.0 as *const KBDLLHOOKSTRUCT);
-        if key.dwExtraInfo != KEY_MASK_TAG {
-            let up = matches!(wp.0 as u32, WM_KEYUP | WM_SYSKEYUP);
-            let mut tap = TAP.get();
-            if !up && matches!(key.vkCode, 0x5B | 0x5C) && tap.held == 0 {
-                tap.used = [0x01, 0x02, 0x10, 0x11, 0x12]
-                    .iter()
-                    .any(|vk| GetAsyncKeyState(*vk) < 0);
-            }
-            let alone = tap.event(key.vkCode, up);
-            TAP.set(tap);
-            if alone {
-                // Mark the key as used before releasing it so Explorer leaves Start closed.
-                let events = [
-                    input(0xE8, KEYBD_EVENT_FLAGS(0)),
-                    input(0xE8, KEYEVENTF_KEYUP),
-                    input(key.vkCode as u16, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
-                ];
-                if SendInput(&events, size_of::<INPUT>() as i32) == events.len() as u32 {
-                    let _ = PostMessageW(Some(TARGET.get()), WM_WINDOWS_TAP, WPARAM(0), LPARAM(0));
-                    return LRESULT(1);
-                }
-            }
-        }
+/// Runs on the hook thread: true when the key was a lone Win tap and must be swallowed.
+pub(crate) unsafe fn on_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
+    if key.dwExtraInfo == KEY_MASK_TAG {
+        return false;
     }
-    CallNextHookEx(None, code, wp, lp)
+    let up = matches!(wp.0 as u32, WM_KEYUP | WM_SYSKEYUP);
+    let mut tap = TAP.get();
+    let alone = tap.key(key.vkCode, up, || {
+        [0x01, 0x02, 0x10, 0x11, 0x12]
+            .iter()
+            .any(|vk| GetAsyncKeyState(*vk) < 0)
+    });
+    TAP.set(tap);
+    if !alone {
+        return false;
+    }
+    // Mark the key as used before releasing it so Explorer leaves Start closed.
+    let events = [
+        input(0xE8, KEYBD_EVENT_FLAGS(0)),
+        input(0xE8, KEYEVENTF_KEYUP),
+        input(key.vkCode as u16, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+    ];
+    if SendInput(&events, size_of::<INPUT>() as i32) != events.len() as u32 {
+        return false;
+    }
+    let target = HWND(TARGET.load(Ordering::Relaxed) as *mut _);
+    let _ = PostMessageW(Some(target), WM_WINDOWS_TAP, WPARAM(0), LPARAM(0));
+    true
 }
 
 #[cfg(test)]
@@ -229,5 +227,46 @@ mod tests {
         assert!(!tap.event(0x5C, false));
         assert!(!tap.event(0x5B, true));
         assert!(!tap.event(0x5C, true));
+    }
+
+    #[test]
+    fn win_tap_decision_is_unchanged_after_moving_threads() {
+        // (vk, up, other modifier held) -> expected tap, same table as the old UI-thread hook.
+        let script: &[(u32, bool, bool, bool)] = &[
+            (0x5B, false, false, false), // Win down
+            (0x5B, false, false, false), // auto-repeat
+            (0x5B, true, false, true),   // Win up alone: tap
+            (0x5C, false, false, false), // right Win down
+            (0x5C, true, false, true),   // right Win up alone: tap
+            (0x5B, false, false, false),
+            (0x5C, false, false, false), // both held
+            (0x5B, true, false, false),
+            (0x5C, true, false, false),
+            (0x5B, false, true, false), // Ctrl held first: combo
+            (0x5B, true, true, false),
+        ];
+        let mut tap = WinTap::default();
+        for (i, &(vk, up, modifier, expected)) in script.iter().enumerate() {
+            assert_eq!(tap.key(vk, up, || modifier), expected, "step {i}");
+        }
+    }
+
+    #[test]
+    fn win_combo_never_counts_as_a_tap() {
+        // Win+E, Win+D, Win+Tab: another key while Win is down.
+        for other in [b'E' as u32, b'D' as u32, 0x09] {
+            let mut tap = WinTap::default();
+            assert!(!tap.key(0x5B, false, || false));
+            assert!(!tap.key(other, false, || false));
+            assert!(!tap.key(other, true, || false));
+            assert!(!tap.key(0x5B, true, || false), "Win+{other:#x}");
+            // The next lone tap works again.
+            assert!(!tap.key(0x5B, false, || false));
+            assert!(tap.key(0x5B, true, || false));
+        }
+        // Shift/Ctrl/Alt/mouse already down when Win is pressed.
+        let mut tap = WinTap::default();
+        assert!(!tap.key(0x5C, false, || true));
+        assert!(!tap.key(0x5C, true, || false));
     }
 }
