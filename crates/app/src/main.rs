@@ -7,6 +7,7 @@ mod fullscreen;
 mod fx;
 mod hotcorners;
 mod hud;
+mod ime_field;
 mod keyhook;
 mod launchpad;
 mod macshortcuts;

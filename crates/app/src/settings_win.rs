@@ -3360,6 +3360,26 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             });
             DefWindowProcW(hwnd, msg, wp, lp)
         }
+        // Vietnamese/IME text is drawn inline in the focused text field (see ime_field.rs).
+        WM_IME_SETCONTEXT
+        | WM_IME_STARTCOMPOSITION
+        | WM_IME_COMPOSITION
+        | WM_IME_ENDCOMPOSITION => with_win(|w| {
+            let (field, max) = if w.edit.is_some() {
+                (Some(&mut w.edit_buf), 60)
+            } else if w.search_focus {
+                (Some(&mut w.search), 80)
+            } else {
+                (None, 0)
+            };
+            let r = crate::ime_field::handle(hwnd, msg, wp, lp, field, max);
+            if r.is_some() && msg != WM_IME_SETCONTEXT {
+                w.render();
+            }
+            r
+        })
+        .flatten()
+        .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp)),
         WM_CHAR => {
             let ch = wp.0 as u32;
             with_win(|w| {

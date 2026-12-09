@@ -660,6 +660,14 @@ impl St {
         self.parked
             .retain(|(parked, _)| focus::is_alive(parked.hwnd));
         self.shots.retain(|app, _| running.contains(app));
+        // Screenshots are only drawn for apps in the strip or on screen; drop the rest.
+        let wanted: std::collections::HashSet<String> = (self.model.current.iter())
+            .chain(self.model.strip.iter().flatten())
+            .cloned()
+            .collect();
+        for app in azr_core::cache::stale_keys(self.shots.keys().cloned(), &wanted) {
+            self.shots.remove(&app);
+        }
         self.shot_pending.retain(|_, hwnd| focus::is_alive(*hwnd));
         self.min.pending.retain(|(hwnd, _)| focus::is_alive(*hwnd));
         self.min

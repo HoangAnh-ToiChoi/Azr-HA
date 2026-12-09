@@ -3367,6 +3367,25 @@ unsafe extern "system" fn gallery_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             });
             LRESULT(0)
         }
+        // Vietnamese/IME text is drawn inline in the gallery search (see ime_field.rs).
+        WM_IME_SETCONTEXT
+        | WM_IME_STARTCOMPOSITION
+        | WM_IME_COMPOSITION
+        | WM_IME_ENDCOMPOSITION => with(|c| {
+            let field = c.gallery.as_mut().map(|g| &mut g.query);
+            let r = crate::ime_field::handle(hwnd, msg, wp, lp, field, 60);
+            if r.is_some() && msg != WM_IME_SETCONTEXT {
+                if matches!(msg, WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION) {
+                    if let Some(g) = c.gallery.as_mut() {
+                        g.scroll = 0.0;
+                    }
+                }
+                c.refresh_gallery();
+            }
+            r
+        })
+        .flatten()
+        .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp)),
         WM_CHAR => {
             let ch = char::from_u32(wp.0 as u32).unwrap_or('\0');
             if !ch.is_control() {
