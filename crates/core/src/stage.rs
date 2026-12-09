@@ -50,6 +50,25 @@ pub fn dock_click(in_queue: bool, in_front: bool, minimized: bool, settling: boo
     }
 }
 
+/// How far (degrees) a queue card turns around its vertical axis, so its
+/// inner edge recedes into the screen. Off: today's 22°. On: a deeper 38°.
+pub fn card_turn(tilt: bool) -> f32 {
+    if tilt {
+        45.0
+    } else {
+        22.0
+    }
+}
+
+/// Perspective distance (dp) of the queue: shorter = stronger depth.
+pub fn card_depth(tilt: bool) -> f32 {
+    if tilt {
+        420.0
+    } else {
+        600.0
+    }
+}
+
 /// Same icon clicked again within Windows' double-click time (`GetDoubleClickTime`).
 /// Times are message tick counts (ms), which wrap around.
 pub fn is_double_click(prev: Option<(usize, u32)>, cur: (usize, u32), limit_ms: u32) -> bool {

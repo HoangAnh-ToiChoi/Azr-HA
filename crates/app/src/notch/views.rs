@@ -212,7 +212,7 @@ pub fn draw(
 
 fn privacy_dots(p: &mut Painter, c: &ContainerVisual, f: Frame, (mic, cam): (bool, bool)) {
     let (r, cy) = (p.px(3.0), f.h / 2.0);
-    let mut x = f.x0 + f.w - p.px(7.0);
+    let mut x = f.x0 + f.w - p.px(azr_core::notch::glance::DOT_EDGE);
     for (on, rgb) in [(mic, ORANGE), (cam, GREEN)] {
         if on {
             p.rect(
@@ -657,7 +657,7 @@ fn current_line(d: &Data) -> String {
 
 fn compact_lyrics(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, live: &mut Live) {
     let art_w = compact_music(p, c, f, d, live, f.h);
-    let left = f.x0 + p.px(12.0 + 10.0) + art_w;
+    let left = f.x0 + p.px(azr_core::notch::glance::EDGE_PAD + 10.0) + art_w;
     let right = f.x0 + f.w - p.px(14.0 + 27.0 + 10.0);
     let max = (right - left).max(p.px(20.0));
     let line = current_line(d);
@@ -781,11 +781,18 @@ fn compact_music(
 ) -> f32 {
     let Some(m) = &d.media else { return 0.0 };
     let cy = row_h / 2.0;
-    let art_w = thumb(p, c, m.art, f.x0 + p.px(12.0), cy, row_h);
+    let art_w = thumb(
+        p,
+        c,
+        m.art,
+        f.x0 + p.px(azr_core::notch::glance::EDGE_PAD),
+        cy,
+        row_h,
+    );
     let rgb = accent_or(m.tint);
     let (bw, gap, bh) = (p.px(3.0), p.px(3.0), p.px(14.0));
     let (mic, cam) = d.privacy;
-    let right = f.x0 + f.w - p.px(14.0 + azr_core::notch::glance::privacy_inset(mic, cam));
+    let right = f.x0 + f.w - p.px(azr_core::notch::glance::right_reserve(mic, cam));
     let x0 = right - 5.0 * bw - 4.0 * gap;
     for i in 0..5 {
         if let Some(v) = p.rect(
@@ -1124,7 +1131,7 @@ fn thumb(
     let aspect = art
         .and_then(|s| s.Size().ok())
         .map_or(1.0, |z| z.Width / z.Height);
-    let (w, h) = azr_core::notch::glance::thumb_box(frame_h, p.px(5.0), aspect);
+    let (w, h) = azr_core::notch::glance::thumb_box(frame_h, p.px(3.0), aspect);
     let r = p.px(7.0);
     match art {
         Some(s) => {
@@ -1147,11 +1154,11 @@ fn compact_glance_media(
 ) {
     let Some(m) = &d.media else { return };
     let cy = f.h / 2.0;
-    let ax = f.x0 + p.px(12.0);
+    let ax = f.x0 + p.px(azr_core::notch::glance::EDGE_PAD);
     let a = thumb(p, c, m.art, ax, cy, f.h);
     let hit = p.px(24.0);
     let (mic, cam) = d.privacy;
-    let bx = f.x0 + f.w - p.px(22.0 + azr_core::notch::glance::privacy_inset(mic, cam));
+    let bx = f.x0 + f.w - p.px(azr_core::notch::glance::right_reserve(mic, cam) + 7.0);
     let n0 = kids(c);
     let sym = if m.playing { Sym::Pause } else { Sym::Play };
     p.sym(c, sym, bx, cy, 14.0, WHITE, 1.0);

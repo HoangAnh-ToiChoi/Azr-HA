@@ -45,7 +45,6 @@ const T_FLYEND: usize = 7;
 const T_LIVE: usize = 8;
 const T_MIN: usize = 9;
 
-const TILT: f32 = 22.0;
 const TILT_HOVER: f32 = 8.0;
 
 type Rect = (f32, f32, f32, f32);
@@ -124,6 +123,8 @@ struct St {
     shots: HashMap<String, Bitmap>,
     shot_worker: Option<ShotWorker>,
     shot_pending: HashMap<String, isize>,
+    /// Windows whose pre-park capture came back blank: not retried.
+    no_shot: std::collections::HashSet<isize>,
     shot_rebuild_pending: bool,
     icons: HashMap<String, Option<Bitmap>>,
     strip: Option<StripUi>,
@@ -302,6 +303,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 shots: HashMap::new(),
                 shot_worker: None,
                 shot_pending: HashMap::new(),
+                no_shot: Default::default(),
                 shot_rebuild_pending: false,
                 icons: HashMap::new(),
                 strip: None,
@@ -407,6 +409,11 @@ pub fn is_sliding(path: &str) -> bool {
     with(|s| s.fly.as_ref().is_some_and(|f| f.show.contains(&app))).unwrap_or(false)
 }
 
+/// Queue card turn (degrees) from core, honouring the 3D depth setting.
+fn tilt() -> f32 {
+    azr_core::stage::card_turn(prefs::get().stage_tilt)
+}
+
 pub fn bring_app(path: &str) {
     log::line("stage", &format!("bring {path}"));
     with(|s| s.focus_app(&key_of(path), 0));
@@ -426,7 +433,8 @@ fn sync() {
                 p.stage_size,
                 p.stage_gap,
                 p.stage_count,
-                p.stage_titles as u8,
+                // Titles and 3D tilt both redraw the strip.
+                p.stage_titles as u8 | (p.stage_tilt as u8) << 1,
                 p.stage_screen_apps,
             );
             if cfg != s.cfg {
@@ -506,7 +514,7 @@ impl St {
             p.stage_size,
             p.stage_gap,
             p.stage_count,
-            p.stage_titles as u8,
+            p.stage_titles as u8 | (p.stage_tilt as u8) << 1,
             p.stage_screen_apps,
         );
         log::line("stage", "aktif");
@@ -576,7 +584,9 @@ impl St {
     }
 
     fn refresh(&mut self) {
-        if crate::fullscreen::on_selected() {
+        if crate::fullscreen::on_selected() || crate::fullscreen::display_guard::busy() {
+            // Game up or display mode still settling: its foreground/work-area
+            // churn must not bring, park or unpark anything.
             self.closed_foreground = None;
             return;
         }
@@ -747,6 +757,7 @@ impl St {
         self.busy_until = std::time::Instant::now()
             + std::time::Duration::from_millis(fx_flight::total_ms(2, true) as u64 + 350);
         let mut items: Vec<(Bitmap, Rect, Rect)> = Vec::new();
+        let mut captured = 0;
 
         let show_from: Option<(String, Rect)> = ch
             .show
@@ -788,6 +799,21 @@ impl St {
                     || self.parked.iter().any(|(p, _)| p.hwnd == w.hwnd)
                 {
                     continue;
+                }
+                // Chromium/Electron apps (Claude, Discord...) stop painting once off
+                // screen, so a later capture is black: take the card image now.
+                // At most 2 per switch so the slide never waits, never the same blank window twice.
+                if !self.shots.contains_key(app) && captured < 2 && !self.no_shot.contains(&w.hwnd)
+                {
+                    captured += 1;
+                    match snapshot::capture(w.hwnd, 3).map(|shot| shot.bmp) {
+                        Some(b) if !blank(&b) => {
+                            self.shots.insert(app.clone(), b);
+                        }
+                        _ => {
+                            self.no_shot.insert(w.hwnd);
+                        }
+                    }
                 }
                 if self.shots.contains_key(app)
                     && outs.len() < 4
@@ -936,9 +962,9 @@ impl St {
                     Z: 0.0,
                 })?;
                 let tilt = if from.2 > to.2 {
-                    (0.0, sign * TILT)
+                    (0.0, sign * tilt())
                 } else {
-                    (sign * TILT, 0.0)
+                    (sign * tilt(), 0.0)
                 };
                 let v3 = |x, y| Vector3 { X: x, Y: y, Z: 1.0 };
                 fx_flight::animate(
@@ -1164,7 +1190,11 @@ impl St {
                     Y: slot_h / 2.0,
                     Z: 0.0,
                 })?;
-                cont.SetTransformMatrix(perspective(tw / 2.0, slot_h / 2.0, 600.0 * dpi))?;
+                cont.SetTransformMatrix(perspective(
+                    tw / 2.0,
+                    slot_h / 2.0,
+                    azr_core::stage::card_depth(prefs::get().stage_tilt) * dpi,
+                ))?;
                 let mut cards = Vec::new();
                 let mut brushes: Vec<(String, CompositionSurfaceBrush)> = Vec::new();
                 let mut front: Rect = (card_x, sy, tw, slot_h);
@@ -1198,7 +1228,7 @@ impl St {
                         Y: 1.0,
                         Z: 0.0,
                     })?;
-                    v.SetRotationAngleInDegrees(sign * TILT)?;
+                    v.SetRotationAngleInDegrees(sign * tilt())?;
                     if j > 0 {
                         v.SetOpacity(0.78)?;
                     }
@@ -1211,7 +1241,8 @@ impl St {
                             windows_core::Interface::cast::<CompositionBrush>(&br)?
                         }
                         None => {
-                            let surf = gfx.surface_from_bgra(1, 1, &[34, 29, 26, 170])?;
+                            // No screenshot yet: an opaque card so its 3D turn still reads.
+                            let surf = gfx.surface_from_bgra(1, 1, &[52, 46, 42, 236])?;
                             let br = comp.CreateSurfaceBrushWithSurface(&surf)?;
                             br.SetStretch(CompositionStretch::Fill)?;
                             brushes.push((app.clone(), br.clone()));
@@ -1609,9 +1640,9 @@ impl St {
         let ms = motion::stage_ms(motion::CARD_HOVER_MS);
         let tilt = |sl: &Slot, on: bool| {
             let (a, b, sc) = if on {
-                (sign * TILT, sign * TILT_HOVER, 1.06)
+                (sign * tilt(), sign * TILT_HOVER, 1.06)
             } else {
-                (sign * TILT_HOVER, sign * TILT, 1.0)
+                (sign * TILT_HOVER, sign * tilt(), 1.0)
             };
             for c in &sl.cards {
                 let _ = motion::scalar(&comp, c, "RotationAngleInDegrees", a, b, ms);

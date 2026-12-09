@@ -4,10 +4,13 @@
 //! `LowLevelHooksTimeout`. The UI thread is often busy (animations, window enumeration),
 //! so the hooks live on a dedicated high-priority thread with its own message loop.
 //! Hook procs only do fast work: atomics, tap state, `SendInput`, `PostMessageW`.
-use crate::{launchpad, switcher};
-use std::sync::atomic::{AtomicU32, Ordering};
+use crate::launchpad::{self, KEY_MASK_TAG};
+use crate::switcher;
+use azr_core::hud::keys::{self, Combo, ComboCfg, KeyAction, Mods};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -19,6 +22,13 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const WIN_TAP: u32 = 1;
 pub const ALT_TAB: u32 = 2;
+/// Volume keys handled by Azr's own popup (only while `hud_custom` is on).
+pub const VOLUME_KEYS: u32 = 4;
+/// Win+A / Win+V / Ctrl+Win+V open Azr's panels (while `win_a_cc` / `win_v_azr` is on).
+pub const WIN_A: u32 = 8;
+
+const VK_LWIN: u32 = 0x5B;
+const VK_RWIN: u32 = 0x5C;
 
 const WM_SYNC: u32 = WM_APP + 190;
 const CHECK_MS: u32 = 30_000;
@@ -26,6 +36,27 @@ const REINSTALL_EVERY: Duration = Duration::from_secs(120);
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5);
 
 static WANTED: AtomicU32 = AtomicU32::new(0);
+/// Settings mirrored for the hook thread (it must not take locks or copy Settings per key).
+static HUD_CUSTOM: AtomicBool = AtomicBool::new(false);
+static WIN_A_CC: AtomicBool = AtomicBool::new(false);
+static WIN_V_AZR: AtomicBool = AtomicBool::new(false);
+/// Bit per volume key (up, down, mute) whose key-down was swallowed: its key-up must be too.
+static VOL_SWALLOWED: AtomicU32 = AtomicU32::new(0);
+/// Set by the hook when it takes a volume key; read (and logged) by the HUD.
+pub static VOL_KEY_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Bit per combo key (A, V) whose key-down was swallowed: its key-up must be too.
+static COMBO_SWALLOWED: AtomicU32 = AtomicU32::new(0);
+/// Last volume this hook asked for (f32 bits) and when (ms since `epoch()`): the audio thread
+/// applies it asynchronously, so a held key must build on this instead of `audio::latest()`.
+static LAST_LEVEL: AtomicU32 = AtomicU32::new(0);
+static LAST_LEVEL_AT: AtomicU32 = AtomicU32::new(0);
+const LEVEL_FRESH_MS: u32 = 150;
+
+fn epoch_ms() -> u32 {
+    static T0: OnceLock<Instant> = OnceLock::new();
+    // +1 so "0" can mean "never set".
+    T0.get_or_init(Instant::now).elapsed().as_millis() as u32 + 1
+}
 
 struct Worker {
     thread_id: u32,
@@ -46,7 +77,21 @@ pub fn reinstall_due(since_install: Duration, install_failed: bool) -> bool {
 
 /// The hook thread is needed exactly while someone wants a hook.
 pub fn thread_needed(wanted: u32) -> bool {
-    wanted & (WIN_TAP | ALT_TAB) != 0
+    wanted & (WIN_TAP | ALT_TAB | VOLUME_KEYS | WIN_A) != 0
+}
+
+/// Turn the volume-key and Win+A hooks on or off to match the settings.
+pub fn sync_prefs(hud_custom: bool, win_a_cc: bool, win_v_azr: bool) {
+    HUD_CUSTOM.store(hud_custom, Ordering::Relaxed);
+    WIN_A_CC.store(win_a_cc, Ordering::Relaxed);
+    WIN_V_AZR.store(win_v_azr, Ordering::Relaxed);
+    for (kind, on) in [(VOLUME_KEYS, hud_custom), (WIN_A, win_a_cc || win_v_azr)] {
+        if on {
+            enable(kind);
+        } else if WANTED.load(Ordering::Relaxed) & kind != 0 {
+            disable(kind);
+        }
+    }
 }
 
 pub fn enable(kind: u32) {
@@ -147,6 +192,115 @@ fn run(ready: mpsc::Sender<u32>) {
     }
 }
 
+fn is_up(wp: WPARAM) -> bool {
+    matches!(wp.0 as u32, WM_KEYUP | WM_SYSKEYUP)
+}
+
+fn vol_bit(vk: u32) -> u32 {
+    match vk {
+        keys::VK_VOLUME_UP => 1,
+        keys::VK_VOLUME_DOWN => 2,
+        _ => 4,
+    }
+}
+
+/// Runs on the hook thread. Swallows a volume key and changes the volume ourselves, so
+/// Windows never sees the key and never shows its own flyout. No other process is touched.
+unsafe fn on_volume_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
+    // Only Azr's own tagged keys are skipped. Laptop hotkey tools (e.g. Lenovo
+    // FnHotkeyUtility) re-inject volume keys, so injected keys must be handled too,
+    // otherwise Windows still shows its own flyout.
+    if key.dwExtraInfo == KEY_MASK_TAG {
+        return false;
+    }
+    let bit = vol_bit(key.vkCode);
+    if is_up(wp) {
+        // Only a key-up whose key-down we swallowed (Windows never saw the down).
+        return VOL_SWALLOWED.fetch_and(!bit, Ordering::Relaxed) & bit != 0;
+    }
+    // `active()` is a plain atomic read, safe and fast on the hook thread.
+    let game = crate::fullscreen::active();
+    let action = keys::volume_key_action(key.vkCode, HUD_CUSTOM.load(Ordering::Relaxed), game);
+    if action == KeyAction::PassThrough {
+        VOL_SWALLOWED.fetch_and(!bit, Ordering::Relaxed); // stale bit from a lost key-up
+        return false;
+    }
+    if VOL_SWALLOWED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        // First press only: the HUD logs it on the UI thread (no file IO on the hook).
+        VOL_KEY_SEEN.store(true, Ordering::Relaxed);
+    }
+    match action {
+        KeyAction::Step(n) => {
+            let now = epoch_ms();
+            let at = LAST_LEVEL_AT.load(Ordering::Relaxed);
+            let base = if at != 0 && now.wrapping_sub(at) < LEVEL_FRESH_MS {
+                f32::from_bits(LAST_LEVEL.load(Ordering::Relaxed))
+            } else {
+                azr_platform::audio::latest().level
+            };
+            let next = keys::stepped_level(base, n);
+            LAST_LEVEL.store(next.to_bits(), Ordering::Relaxed);
+            LAST_LEVEL_AT.store(now, Ordering::Relaxed);
+            crate::services::set_volume(next);
+        }
+        KeyAction::ToggleMute => crate::services::toggle_mute(),
+        KeyAction::PassThrough => {}
+    }
+    crate::hud::poke_volume();
+    true
+}
+
+fn key_down(vk: i32) -> bool {
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        GetAsyncKeyState(vk) < 0
+    }
+}
+
+fn win_down() -> bool {
+    key_down(VK_LWIN as i32) || key_down(VK_RWIN as i32)
+}
+
+/// Runs on the hook thread. Win+A / Win+V / Ctrl+Win+V: swallow the key, ask the UI thread
+/// to open Azr's panel, and mask the Win release so Start does not open.
+unsafe fn on_win_combo(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
+    if key.dwExtraInfo == KEY_MASK_TAG || key.flags.contains(LLKHF_INJECTED) {
+        return false;
+    }
+    let bit = match key.vkCode {
+        keys::VK_A => 1,
+        keys::VK_V => 2,
+        _ => return false,
+    };
+    if is_up(wp) {
+        return COMBO_SWALLOWED.fetch_and(!bit, Ordering::Relaxed) & bit != 0;
+    }
+    let combo = keys::win_combo_action(
+        key.vkCode,
+        win_down(),
+        Mods {
+            ctrl: key_down(0x11),
+            alt: key_down(0x12),
+            shift: key_down(0x10),
+        },
+        ComboCfg {
+            win_a_cc: WIN_A_CC.load(Ordering::Relaxed),
+            win_v_azr: WIN_V_AZR.load(Ordering::Relaxed),
+        },
+        crate::fullscreen::active(),
+    );
+    if combo == Combo::None {
+        COMBO_SWALLOWED.fetch_and(!bit, Ordering::Relaxed); // stale bit from a lost key-up
+        return false;
+    }
+    if COMBO_SWALLOWED.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+        return true; // auto-repeat: keep swallowing, open only once
+    }
+    launchpad::mask_key();
+    crate::hud::post_combo(combo);
+    true
+}
+
 unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 {
         let key = &*(lp.0 as *const KBDLLHOOKSTRUCT);
@@ -155,6 +309,12 @@ unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
             return LRESULT(1);
         }
         if wanted & ALT_TAB != 0 && switcher::on_key(key, wp) {
+            return LRESULT(1);
+        }
+        if wanted & VOLUME_KEYS != 0 && on_volume_key(key, wp) {
+            return LRESULT(1);
+        }
+        if wanted & WIN_A != 0 && on_win_combo(key, wp) {
             return LRESULT(1);
         }
     }

@@ -1,3 +1,59 @@
+/// How long the display mode must stay unchanged after a fullscreen game
+/// before Azr re-lays its surfaces out (games flip 2560x1440 <-> 1680x1050
+/// several times while loading or alt-tabbing).
+pub const DISPLAY_SETTLE_MS: u64 = 800;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reconfig {
+    Defer,
+    Apply,
+}
+
+/// Decide whether Azr windows may be rebuilt/moved after a display change.
+/// `deferred` = a change was swallowed earlier and is still owed one
+/// reconfigure; `ms_since_last_change` = time since the last display change.
+pub fn reconfigure_now(game_active: bool, deferred: bool, ms_since_last_change: u64) -> Reconfig {
+    if game_active || (deferred && ms_since_last_change < DISPLAY_SETTLE_MS) {
+        Reconfig::Defer
+    } else {
+        Reconfig::Apply
+    }
+}
+
+#[cfg(test)]
+mod reconfig_tests {
+    use super::*;
+
+    #[test]
+    fn display_change_during_game_is_deferred() {
+        assert_eq!(reconfigure_now(true, false, 0), Reconfig::Defer);
+        assert_eq!(reconfigure_now(true, true, 60_000), Reconfig::Defer);
+    }
+
+    #[test]
+    fn one_reconfigure_after_game_ends_and_display_settles() {
+        assert_eq!(reconfigure_now(false, true, 100), Reconfig::Defer);
+        assert_eq!(
+            reconfigure_now(false, true, DISPLAY_SETTLE_MS),
+            Reconfig::Apply
+        );
+    }
+
+    #[test]
+    fn normal_display_change_without_game_applies() {
+        assert_eq!(reconfigure_now(false, false, 0), Reconfig::Apply);
+    }
+
+    #[test]
+    fn repeated_display_changes_collapse_into_one() {
+        // each flip restarts the settle clock: never applies mid-burst
+        for _ in 0..5 {
+            assert_eq!(reconfigure_now(false, true, 0), Reconfig::Defer);
+        }
+        assert_eq!(reconfigure_now(false, true, 900), Reconfig::Apply);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Always,

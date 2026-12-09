@@ -2,6 +2,7 @@ use crate::motion;
 use crate::popup::Popup;
 use crate::services::{self, WM_BRIGHT, WM_VOLUME};
 use crate::strip::Strip;
+use azr_core::hud::keys::Combo;
 use azr_core::hud::slider;
 use azr_core::hud::timeline::Timeline;
 use azr_platform::icons::Bitmap;
@@ -38,12 +39,42 @@ const K_UP: usize = 2;
 const K_ENTER: usize = 3;
 const K_LEAVE: usize = 4;
 
+const HUD_WIN_A: u32 = WM_APP + 35;
 const T_HIDE0: usize = 1;
 const T_DWELL0: usize = 3;
 const T_RECONF: usize = 5;
 const T_FIN0: usize = 6;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Hook thread -> UI thread: show the volume popup (the key was handled by Azr itself).
+pub fn poke_volume() {
+    post_ctl(WM_VOLUME);
+}
+
+/// Hook thread -> UI thread: a Win-key combo was pressed, open the matching Azr panel.
+pub fn post_combo(combo: Combo) {
+    let code = match combo {
+        Combo::None => return,
+        Combo::ControlCenter => 1,
+        Combo::Clipboard => 2,
+        Combo::Sound => 3,
+    };
+    post_ctl_with(HUD_WIN_A, code);
+}
+
+fn post_ctl(msg: u32) {
+    post_ctl_with(msg, 0);
+}
+
+fn post_ctl_with(msg: u32, code: usize) {
+    let ctl = CTL.load(Ordering::Relaxed);
+    if ctl != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(ctl as *mut _)), msg, WPARAM(code), LPARAM(0));
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -145,6 +176,7 @@ impl Hud {
                     | STRIP_R_ENTER
                     | STRIP_R_LEAVE
                     | WM_DISPLAYCHANGE
+                    | HUD_WIN_A
                     | crate::fullscreen::WM_FULLSCREEN
                     | crate::prefs::WM_PREFS => {
                         let p = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut Hud;
@@ -357,6 +389,8 @@ impl Hud {
             SetWindowLongPtrW(ctl, GWLP_USERDATA, Box::into_raw(hud) as isize);
             services::register_hud(ctl);
             crate::prefs::listen(ctl);
+            let st = crate::prefs::get();
+            crate::keyhook::sync_prefs(st.hud_custom, st.win_a_cc, st.win_v_azr);
             log::line("hud", &format!("dibuat tier={tier:?} dpi={dpi}"));
             Ok(ctl)
         }
@@ -389,6 +423,34 @@ impl Hud {
         let cl = c.CreateGeometricClip()?;
         cl.SetGeometry(&g)?;
         cl.cast()
+    }
+
+    /// Popup rectangle origin: top-centre under the island when the custom popup is on,
+    /// otherwise the original top-right corner.
+    /// Bottom of the menu bar or the Dynamic Island, whichever is lower.
+    fn top_bar_bottom(&self) -> i32 {
+        let bar = (34.0 * self.dpi) as i32;
+        services::notch().map_or(bar, |n| n.2.max(bar))
+    }
+
+    fn origin(&self, custom: bool) -> (i32, i32) {
+        let d = self.dpi;
+        let bw = Self::box_w(d) as i32;
+        if custom {
+            azr_core::hud::keys::hud_top_center(self.screen.0, bw, self.top_bar_bottom(), d)
+        } else {
+            (self.screen.0 - bw - (12.0 * d) as i32, (34.0 * d) as i32)
+        }
+    }
+
+    /// Scale origin of the pop animation (box centre when centred, right side otherwise).
+    fn pop_center(&self, custom: bool) -> Vector3 {
+        let w = Self::box_w(self.dpi);
+        Vector3 {
+            X: if custom { w / 2.0 } else { w - 28.0 * self.dpi },
+            Y: 0.0,
+            Z: 0.0,
+        }
     }
 
     fn now(&self) -> i64 {
@@ -499,15 +561,14 @@ impl Hud {
         self.bars[i].time.poke(now);
         if !self.bars[i].shown {
             self.bars[i].shown = true;
+            let (x, y) = self.origin(crate::prefs::get().hud_custom);
+            let (bw, bh) = (Self::box_w(self.dpi) as i32, Self::box_h(self.dpi) as i32);
+            let _ = self.bars[i].popup.set_rect(x, y, bw, bh);
             self.bars[i].popup.show();
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), T_FIN0 + i);
             }
-            let center = Vector3 {
-                X: Self::box_w(self.dpi) - 28.0 * self.dpi,
-                Y: 0.0,
-                Z: 0.0,
-            };
+            let center = self.pop_center(crate::prefs::get().hud_custom);
             let _ = motion::pop_in(
                 &self.comp,
                 self.bars[i].popup.root(),
@@ -533,11 +594,7 @@ impl Hud {
         let now = self.now();
         if self.bars[i].shown && !self.bars[i].time.visible(now) {
             self.bars[i].shown = false;
-            let center = Vector3 {
-                X: Self::box_w(self.dpi) - 28.0 * self.dpi,
-                Y: 0.0,
-                Z: 0.0,
-            };
+            let center = self.pop_center(crate::prefs::get().hud_custom);
             let _ = motion::pop_out(
                 &self.comp,
                 self.bars[i].popup.root(),
@@ -587,14 +644,19 @@ impl Hud {
             }
             WM_VOLUME | WM_BRIGHT if crate::fullscreen::on_selected() => {}
             WM_VOLUME => {
-                if ENABLED.load(Ordering::Relaxed) {
+                if crate::keyhook::VOL_KEY_SEEN.swap(false, Ordering::Relaxed) {
+                    azr_platform::log::line("keyhook", "volume key handled by Azr");
+                }
+                // Custom popup on: never touch Explorer's windows (anti-cheat safety).
+                if ENABLED.load(Ordering::Relaxed) && !crate::prefs::get().hud_custom {
                     osd::hide_native();
                 }
                 self.update_values(true);
                 self.show(0);
             }
             WM_BRIGHT => {
-                if ENABLED.load(Ordering::Relaxed) {
+                // Custom popup on: never touch Explorer's windows (anti-cheat safety).
+                if ENABLED.load(Ordering::Relaxed) && !crate::prefs::get().hud_custom {
                     osd::hide_native();
                 }
                 self.update_values(true);
@@ -681,7 +743,20 @@ impl Hud {
                 }
             }
             WM_DISPLAYCHANGE => {}
+            HUD_WIN_A => {
+                if !crate::fullscreen::on_pointer() {
+                    let top = self.top_bar_bottom();
+                    match w.0 {
+                        1 => crate::controlcenter::toggle(top),
+                        2 => crate::spotlight::open_clipboard(),
+                        3 => crate::controlcenter::open_sound(top),
+                        _ => {}
+                    }
+                }
+            }
             crate::prefs::WM_PREFS => {
+                let st = crate::prefs::get();
+                crate::keyhook::sync_prefs(st.hud_custom, st.win_a_cc, st.win_v_azr);
                 let p =
                     crate::prefs::glass((10.0, 10.0), 22.0 * self.dpi, crate::prefs::Role::Dark);
                 for b in self.bars.iter_mut() {

@@ -314,6 +314,9 @@ fn main() {
     if pref.autostart {
         mainwin::apply_autostart();
     }
+    if pref.hide_snap_bar {
+        azr_platform::sys::set_snap_bar(false);
+    }
     if args.hide_taskbar
         || (pref.takeover && pref.dock_enabled && !args.no_dock && !args.keep_taskbar)
     {

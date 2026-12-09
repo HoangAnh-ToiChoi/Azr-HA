@@ -319,3 +319,35 @@ mod battery_tests {
         assert!(state(255, 128, 0).is_none());
     }
 }
+
+/// Shows or hides Windows 11's snap-layouts bar that drops down when a window is
+/// dragged to the top of the screen (Settings > System > Multitasking does the same).
+pub fn set_snap_bar(show: bool) -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::Registry::{RegSetKeyValueW, REG_DWORD};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    };
+    let v: u32 = show as u32;
+    unsafe {
+        let ok = RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"),
+            w!("EnableSnapBar"),
+            REG_DWORD.0,
+            Some(&v as *const u32 as *const _),
+            4,
+        )
+        .is_ok();
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            200,
+            None,
+        );
+        ok
+    }
+}

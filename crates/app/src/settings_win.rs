@@ -227,6 +227,12 @@ enum Action {
     StageOverflowDock(bool),
     GlanceMedia(bool),
     StageSequential(bool),
+    HudCustom,
+    WinACc,
+    WinVAzr,
+    HideSnapBar,
+    CcStyle(u8),
+    StageTilt,
     LaunchpadIcon(u8),
     MenuLogoMode(u8),
     MenuLogoReset,
@@ -2161,6 +2167,36 @@ impl Win {
                                 s.menubar_tray,
                                 Action::TrayButton,
                             ),
+                            RowDef::Toggle(
+                                prefs::tr("Azr volume & brightness popup"),
+                                s.hud_custom,
+                                Action::HudCustom,
+                            ),
+                            RowDef::Toggle(
+                                prefs::tr("Win+A opens Control Center"),
+                                s.win_a_cc,
+                                Action::WinACc,
+                            ),
+                            RowDef::Toggle(
+                                prefs::tr("Win+V and Ctrl+Win+V open Azr panels"),
+                                s.win_v_azr,
+                                Action::WinVAzr,
+                            ),
+                            RowDef::Toggle(
+                                prefs::tr("Hide snap layouts when dragging to the top"),
+                                s.hide_snap_bar,
+                                Action::HideSnapBar,
+                            ),
+                            RowDef::Segments(
+                                prefs::tr("Control Center background"),
+                                vec![
+                                    (prefs::tr("Classic"), Action::CcStyle(0)),
+                                    (prefs::tr("Dark glass"), Action::CcStyle(1)),
+                                    (prefs::tr("Solid dark"), Action::CcStyle(2)),
+                                    (prefs::tr("Light"), Action::CcStyle(3)),
+                                ],
+                                s.cc_style as usize,
+                            ),
                             RowDef::Segments(
                                 prefs::tr("Battery percentage"),
                                 vec![
@@ -2448,6 +2484,11 @@ impl Win {
                             prefs::tr("Show window title on hover"),
                             s.stage_titles,
                             Action::StageFlag(3),
+                        ),
+                        RowDef::Toggle(
+                            prefs::tr("Tilt queue cards in 3D"),
+                            s.stage_tilt,
+                            Action::StageTilt,
                         ),
                         RowDef::Toggle(
                             prefs::tr("Pause media of background apps"),
@@ -3717,6 +3758,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 Some(Action::GlanceMedia(b)) => prefs::update(|s| s.notch_glance_media = b),
                 Some(Action::StageSequential(b)) => prefs::update(|s| s.stage_sequential = b),
+                Some(Action::HudCustom) => prefs::update(|s| s.hud_custom = !s.hud_custom),
+                Some(Action::WinACc) => prefs::update(|s| s.win_a_cc = !s.win_a_cc),
+                Some(Action::HideSnapBar) => {
+                    prefs::update(|s| s.hide_snap_bar = !s.hide_snap_bar);
+                    azr_platform::sys::set_snap_bar(!prefs::get().hide_snap_bar);
+                }
+                Some(Action::WinVAzr) => prefs::update(|s| {
+                    s.win_v_azr = !s.win_v_azr;
+                    // Win+V shows Azr's clipboard history, so keep history on with it.
+                    s.clipboard_history |= s.win_v_azr;
+                }),
+                Some(Action::CcStyle(v)) => prefs::update(|s| s.cc_style = v),
+                Some(Action::StageTilt) => prefs::update(|s| s.stage_tilt = !s.stage_tilt),
                 Some(Action::StageIcons(m)) => prefs::update(|s| s.stage_icons = m),
                 Some(Action::MacKeys) => prefs::update(|s| s.mac_shortcuts = !s.mac_shortcuts),
                 Some(Action::Accent(i)) => prefs::update(|s| s.accent = i),

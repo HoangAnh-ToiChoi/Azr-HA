@@ -562,8 +562,9 @@ impl Menu {
             [24, 24, 28]
         };
         let pad = card.map_or(6.0, |c| c.pad) * d;
+        let tray = azr_core::menubar::tray_menu_metrics();
         let (row_h, sep_h, text_px) = if compact {
-            (20.0 * d, 8.0 * d, (12.0 * d).round() as i32)
+            (tray.row_h * d, 8.0 * d, (12.0 * d).round() as i32)
         } else {
             (24.0 * d, 11.0 * d, (14.0 * d).round() as i32)
         };
@@ -583,7 +584,11 @@ impl Menu {
             },
         };
         let has_sym = items.iter().any(|i| i.sym.is_some() || i.icon.is_some());
-        let sym_w = if has_sym { 24.0 * d } else { 0.0 };
+        let sym_w = match (has_sym, compact) {
+            (false, _) => 0.0,
+            (true, false) => 24.0 * d,
+            (true, true) => (18.0 + tray.icon_gap) * d,
+        };
         let lead_d = 26.0 * d;
         let sw = (32.0 * d, 19.0 * d);
         let trail_px = 14.0 * d;

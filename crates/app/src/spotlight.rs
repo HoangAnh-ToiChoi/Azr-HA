@@ -33,6 +33,9 @@ use windows::UI::Composition::{
 use windows_core::{Interface, HSTRING};
 use windows_numerics::{Vector2, Vector3};
 
+#[path = "clip_panel.rs"]
+mod clip_panel;
+
 const WM_APPS: u32 = WM_APP + 80;
 const WM_CLOSE_SPOT: u32 = WM_APP + 81;
 const WM_FILES: u32 = WM_APP + 84;
@@ -130,6 +133,7 @@ enum HitKind {
     Cell(usize),
     More,
     MoreItem,
+    Close,
     CopyRow(usize),
     FType(usize),
 }
@@ -226,6 +230,8 @@ struct Spot {
     recents_requested: bool,
     morphing: bool,
     ftype: Option<usize>,
+    /// Win+V compact, draggable clipboard panel (see `clip_panel.rs`).
+    clip_panel: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -444,6 +450,11 @@ pub fn toggle() {
     toggle_mode(Mode::Search)
 }
 
+/// Win+V: Quick Search straight in clipboard history (shows its empty text when history is off).
+pub fn open_clipboard() {
+    toggle_mode(Mode::Clipboard);
+}
+
 pub fn toggle_mode(mode: Mode) {
     toggle_mode_with_fullscreen(mode, false);
 }
@@ -464,6 +475,7 @@ fn toggle_mode_with_fullscreen(mode: Mode, allow_fullscreen: bool) {
             close();
             return;
         }
+        Some(_) if with_spot(|s| s.clip_panel) == Some(true) => close(),
         Some(_) => {
             with_spot(|s| s.set_mode(mode));
             return;
@@ -472,7 +484,7 @@ fn toggle_mode_with_fullscreen(mode: Mode, allow_fullscreen: bool) {
     }
     let comp = CTL.with(|c| c.borrow().as_ref().map(|c| c.comp.clone()));
     let Some(comp) = comp else { return };
-    match create(&comp) {
+    match create(&comp, mode == Mode::Clipboard) {
         Ok(s) => {
             let prepared = started.elapsed();
             SPOT.with(|c| *c.borrow_mut() = Some(s));
@@ -595,7 +607,7 @@ fn sample_backdrop(g: Geo) -> Option<f32> {
     sys::screen_luma(&points)
 }
 
-fn create(comp: &Compositor) -> windows_core::Result<Box<Spot>> {
+fn create(comp: &Compositor, compact: bool) -> windows_core::Result<Box<Spot>> {
     let work = crate::popup::pointer_work_area();
     let screen = (work.right - work.left, work.bottom - work.top);
     let (mut look, tier) = appearance();
@@ -614,7 +626,11 @@ fn create(comp: &Compositor) -> windows_core::Result<Box<Spot>> {
         screen,
     );
     let _ = popup.panel.set_tier(tier);
-    let mut g = geo(dpi, screen);
+    let mut g = if compact {
+        clip_panel::geo(dpi, work)
+    } else {
+        geo(dpi, screen)
+    };
     g.win.0 += work.left;
     g.win.1 += work.top;
     // Sample behind the hidden popup so the palette remains stable while typing or scrolling.
@@ -706,6 +722,7 @@ fn create(comp: &Compositor) -> windows_core::Result<Box<Spot>> {
         recents_requested: false,
         morphing: false,
         ftype: None,
+        clip_panel: compact,
     });
     s.set_region(idle);
     Ok(s)
@@ -902,6 +919,9 @@ impl Spot {
     }
 
     fn set_mode(&mut self, mode: Mode) {
+        if self.clip_panel {
+            return;
+        }
         if self.compact() && mode != Mode::Search {
             self.begin_morph(mode);
             return;
@@ -1212,26 +1232,7 @@ impl Spot {
                     }
                 }
             }
-            Mode::Clipboard => {
-                let ql = q.to_lowercase();
-                for e in clipboard::history() {
-                    if ql.is_empty() || e.text.to_lowercase().contains(&ql) {
-                        let first = e.text.lines().next().unwrap_or("").trim().to_string();
-                        let sub = format!(
-                            "{} \u{00B7} {} {}",
-                            prefs::tr("text"),
-                            prefs::tr("Copied"),
-                            clip_time(e.at)
-                        );
-                        self.rows.push(Row {
-                            kind: RKind::Clip,
-                            title: first,
-                            sub,
-                            path: e.text.clone(),
-                        });
-                    }
-                }
-            }
+            Mode::Clipboard => clip_panel::fill(self, &q),
         }
     }
 
@@ -2034,6 +2035,9 @@ impl Spot {
             );
             self.glyph(&body, "\u{E712}", r.0 + 14.0 * d, cy, 13.0 * d, fg, 0.85);
             self.hits.push((r, HitKind::More));
+            if self.clip_panel {
+                clip_panel::close_button(self, &body, w, cy, d, fg);
+            }
         }
         if !(self.mode == Mode::Search && self.rows.is_empty()) {
             self.rect(
@@ -2506,7 +2510,10 @@ impl Spot {
         let n = self.rows.len();
         let headers = self.headers.clone();
         let hdr_n = headers.iter().filter(|(at, _)| *at < n).count();
-        let content_h = 4.0 * d + n as f32 * row_h + hdr_n as f32 * 30.0 * d + 12.0 * d;
+        let rows_h: f32 = (self.rows.iter())
+            .map(|r| clip_panel::row_h(r, d, row_h))
+            .sum();
+        let content_h = 4.0 * d + rows_h + hdr_n as f32 * 30.0 * d + 12.0 * d;
         self.content_h = content_h;
         let max_scroll = (content_h - (bottom - top)).max(0.0);
         self.pscroll = self.pscroll.clamp(0.0, max_scroll);
@@ -2529,13 +2536,19 @@ impl Spot {
                 }
                 y += 30.0 * d;
             }
+            let row_h = clip_panel::row_h(&self.rows[i], d, row_h);
             let ry = y - self.pscroll;
             self.cell_y.push((i, y, row_h));
             if ry + row_h <= top || ry >= bottom {
                 y += row_h;
                 continue;
             }
-            let row = self.rows[i].clone();
+            let mut row = self.rows[i].clone();
+            // Clipboard rows draw themselves (see `clip_panel::draw_row`); keep the generic text off.
+            let clip_meta = (row.kind == RKind::Clip).then(|| {
+                row.title.clear();
+                std::mem::take(&mut row.sub)
+            });
             let sel_c;
             let area = if i == self.sel {
                 sel_c = self.sel_box(
@@ -2615,18 +2628,8 @@ impl Spot {
                     self.glyph(area, g, icx, icy, 17.0 * d, [255, 255, 255], 1.0);
                 }
                 RKind::Clip => {
-                    self.rect(
-                        area,
-                        (icx - ic * 0.36, icy - ic / 2.0, ic * 0.72, ic),
-                        4.0 * d,
-                        Color {
-                            A: 240,
-                            R: 250,
-                            G: 250,
-                            B: 252,
-                        },
-                    );
-                    self.glyph(area, "\u{E8A5}", icx, icy, 14.0 * d, [120, 120, 128], 1.0);
+                    let meta = clip_meta.as_deref().unwrap_or_default();
+                    clip_panel::draw_row(self, area, &row, meta, (w, ry), fg);
                 }
             }
             let tx = 22.0 * d + ic + 14.0 * d;
@@ -3089,9 +3092,7 @@ fn perform(r: Run) {
         Run::Reveal(path) => launch::run("explorer.exe", &format!(r#"/select,"{path}""#)),
         Run::Properties(path) => launch::file_properties(&path),
         Run::Native(menu, id) => menu.invoke(id),
-        Run::Copy(t) => {
-            clipboard::copy_text(&t);
-        }
+        Run::Copy(t) => clip_panel::copy(&t),
     }
 }
 
@@ -3271,7 +3272,7 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         s.select_app_grid(None);
                         return true;
                     }
-                    if !matches!(s.mode, Mode::Search | Mode::Apps) {
+                    if !s.clip_panel && !matches!(s.mode, Mode::Search | Mode::Apps) {
                         s.set_mode(Mode::Search);
                         return true;
                     }
@@ -3493,6 +3494,11 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         s.render();
                         Run::Nothing
                     }
+                    HitKind::Close => {
+                        let _ =
+                            PostMessageW(Some(s.popup.hwnd), WM_CLOSE_SPOT, WPARAM(0), LPARAM(0));
+                        Run::Nothing
+                    }
                     HitKind::MoreItem => {
                         s.more_open = false;
                         match s.mode {
@@ -3564,8 +3570,17 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
+        // The compact clipboard panel stays open while the user works in another window.
+        WM_NCHITTEST => with_spot(|s| clip_panel::nc_hit(s, hwnd, lp))
+            .flatten()
+            .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp)),
+        WM_EXITSIZEMOVE => {
+            clip_panel::remember(hwnd);
+            LRESULT(0)
+        }
         WM_ACTIVATE => {
-            if (wp.0 & 0xFFFF) == 0 {
+            let keep = with_spot(|s| s.clip_panel) == Some(true);
+            if (wp.0 & 0xFFFF) == 0 && !keep {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE_SPOT, WPARAM(0), LPARAM(0));
             }
             LRESULT(0)

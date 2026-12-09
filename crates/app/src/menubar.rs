@@ -58,11 +58,13 @@ const TRAY_CMD: usize = 90_000;
 const TRAY_CONTEXT: usize = 91_000;
 const TRAY_CONTEXT_OPEN: usize = 92_000;
 const TRAY_CONTEXT_CLOSE: usize = 92_001;
-const TRAY_CARD: Card = Card {
-    radius: 10.0,
-    pad: 8.0,
-    min_w: 150.0,
-};
+fn tray_card() -> Card {
+    Card {
+        radius: 10.0,
+        pad: lay::tray_menu_metrics().pad_y,
+        min_w: 150.0,
+    }
+}
 const TRAY_MENU_GAP: f32 = 8.0;
 const NATIVE0: u32 = 50;
 const NATIVE_CMD: usize = 100_000;
@@ -240,6 +242,18 @@ pub fn refresh_battery() {
 }
 
 fn apply_prefs() {
+    // A re-entrant WM_PREFS (sent while a `with_bar` closure runs) must not hit
+    // the `borrow_mut()` calls below: a panic in a window proc aborts Azr.
+    if BAR.with(|c| c.try_borrow_mut().is_err()) {
+        CTL.with(|c| {
+            if let Some(ctl) = c.borrow().as_ref() {
+                unsafe {
+                    let _ = PostMessageW(Some(ctl.hwnd), prefs::WM_PREFS, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
+        return;
+    }
     let want = prefs::get().menubar;
     let have = BAR.with(|c| c.borrow().is_some());
     if want && !have {
@@ -281,14 +295,15 @@ fn apply_prefs() {
         log::line("menubar", "dihancurkan");
         services::post_island(crate::prefs::WM_PREFS);
     } else if want {
-        let rescale = with_bar(|b| {
-            let display = crate::display::selected();
-            let want_dpi = display.dpi() * prefs::ui_scale();
-            (want_dpi - b.dpi).abs() > 0.01
-                || b.screen != display.size()
-                || (b.popup.rect.0, b.popup.rect.1) != display.origin()
-        })
-        .unwrap_or(false);
+        let rescale = !crate::fullscreen::display_guard::hold()
+            && with_bar(|b| {
+                let display = crate::display::selected();
+                let want_dpi = display.dpi() * prefs::ui_scale();
+                (want_dpi - b.dpi).abs() > 0.01
+                    || b.screen != display.size()
+                    || (b.popup.rect.0, b.popup.rect.1) != display.origin()
+            })
+            .unwrap_or(false);
         if rescale {
             let b = BAR.with(|c| c.borrow_mut().take());
             if let Some(b) = b {
@@ -1775,7 +1790,7 @@ impl Bar {
                 items,
                 self.popup.rect.0 + x as i32,
                 top + (TRAY_MENU_GAP * self.dpi).round() as i32,
-                TRAY_CARD,
+                tray_card(),
             )
         } else {
             self.menu
@@ -2051,7 +2066,7 @@ impl Bar {
         let (comp, gfx) = (self.comp.clone(), &self.gfx);
         if self
             .menu
-            .show_compact_below(&comp, gfx, items, point.x, point.y, TRAY_CARD)
+            .show_compact_below(&comp, gfx, items, point.x, point.y, tray_card())
             .is_ok()
         {
             self.tray_context = Some(index);
@@ -2375,6 +2390,7 @@ mod tests {
 unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_DISPLAYCHANGE => {
+            crate::fullscreen::display_guard::note_change();
             CTL.with(|c| {
                 if let Some(ctl) = c.borrow().as_ref() {
                     let _ = PostMessageW(Some(ctl.hwnd), prefs::WM_PREFS, WPARAM(0), LPARAM(0));

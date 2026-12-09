@@ -183,7 +183,11 @@ pub fn foreground_for_overlap() -> isize {
     }
 }
 
+#[path = "display_guard.rs"]
+pub mod display_guard;
+
 pub fn poll() {
+    display_guard::tick();
     let candidate = focus::foreground();
     let geometry = overlap::foreground_fullscreen(candidate);
     let exclusive_signal = unsafe { SHQueryUserNotificationState() }

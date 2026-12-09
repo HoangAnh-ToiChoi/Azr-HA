@@ -1,5 +1,6 @@
 pub mod appcat;
 pub mod cache;
+pub mod clip_panel;
 pub mod controls;
 pub mod dock;
 pub mod genie;

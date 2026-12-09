@@ -124,12 +124,21 @@ pub fn centered_row(x0: f32, w: f32, pad: f32, icon_w: f32, gap: f32, text_w: f3
     }
 }
 
-/// Extra right padding (dp) so content never touches the mic/camera dots
-/// drawn at the island's right edge (dots 6 wide, 9 apart, 7 from the edge).
-pub fn privacy_inset(mic: bool, cam: bool) -> f32 {
+/// Left/right padding (dp) between island content and its rounded edge.
+pub const EDGE_PAD: f32 = 16.0;
+/// Distance (dp) from the right edge to the first mic/camera dot centre.
+pub const DOT_EDGE: f32 = 14.0;
+/// Distance between dot centres, dot radius, and the gap before other content.
+const DOT_STEP: f32 = 9.0;
+const DOT_R: f32 = 3.0;
+const DOT_GAP: f32 = 12.0;
+
+/// How far (dp) from the right edge right-side content must end, so it never
+/// touches the rounded edge or the mic/camera dots.
+pub fn right_reserve(mic: bool, cam: bool) -> f32 {
     match (mic as u8) + (cam as u8) {
-        0 => 0.0,
-        n => 6.0 + 9.0 * n as f32,
+        0 => EDGE_PAD + 2.0,
+        n => DOT_EDGE + DOT_STEP * (n - 1) as f32 + DOT_R + DOT_GAP,
     }
 }
 
@@ -149,10 +158,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mic_and_camera_dots_get_their_own_room_beside_the_pause_button() {
-        assert_eq!(privacy_inset(false, false), 0.0);
-        assert_eq!(privacy_inset(true, false), 15.0);
-        assert_eq!(privacy_inset(true, true), 24.0);
+    fn content_keeps_clear_of_the_rounded_edge_and_the_mic_camera_dots() {
+        // Nothing within 18dp of the right edge; dots sit 14dp in, 12dp gap before content.
+        assert_eq!(right_reserve(false, false), 18.0);
+        assert_eq!(right_reserve(true, false), 14.0 + 3.0 + 12.0);
+        assert_eq!(right_reserve(true, true), 14.0 + 9.0 + 3.0 + 12.0);
+        assert!(EDGE_PAD >= 16.0);
     }
 
     #[test]

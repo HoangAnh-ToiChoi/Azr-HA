@@ -658,6 +658,9 @@ impl Dock {
     }
 
     fn on_reconfigure(&mut self) {
+        if crate::fullscreen::display_guard::hold() {
+            return;
+        }
         let display = crate::display::selected();
         let screen = display.size();
         let dpi = display.dpi() * crate::prefs::ui_scale();
@@ -2865,6 +2868,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            crate::fullscreen::display_guard::note_change();
             timer(hwnd, TIMER_RECONF, 500);
             DefWindowProcW(hwnd, msg, wp, lp)
         }

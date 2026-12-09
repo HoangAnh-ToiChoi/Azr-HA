@@ -376,6 +376,18 @@ pub struct Settings {
     pub notch_glance_media: bool,
     /// Stage swap: the leaving app slides to the queue first, then the chosen one slides in.
     pub stage_sequential: bool,
+    /// Azr's own volume/brightness popup (top center) replaces Windows' one.
+    pub hud_custom: bool,
+    /// Win+A opens Azr's Control Center instead of Windows Quick Settings.
+    pub win_a_cc: bool,
+    /// Control Center background: 0 today's look, 1 dark glass, 2 solid dark, 3 light.
+    pub cc_style: u8,
+    /// Stage queue cards tilted in perspective (left edge higher and nearer).
+    pub stage_tilt: bool,
+    /// Win+V opens Azr's clipboard history, Ctrl+Win+V Azr's Sound panel.
+    pub win_v_azr: bool,
+    /// Hide Windows' snap-layouts bar that drops down when dragging a window to the top.
+    pub hide_snap_bar: bool,
 }
 
 impl Default for Settings {
@@ -465,6 +477,12 @@ impl Default for Settings {
             stage_overflow_to_dock: false,
             notch_glance_media: false,
             stage_sequential: false,
+            hud_custom: false,
+            win_a_cc: false,
+            cc_style: 0,
+            stage_tilt: false,
+            win_v_azr: false,
+            hide_snap_bar: false,
         }
     }
 }
@@ -506,6 +524,12 @@ impl Settings {
             widget_style: 1,
             overview_alt_tab: true,
             launchpad_icon: 3,
+            hud_custom: true,
+            win_a_cc: true,
+            cc_style: 1,
+            win_v_azr: true,
+            hide_snap_bar: true,
+            clipboard_history: true,
             ..Self::default()
         }
     }
@@ -541,6 +565,22 @@ impl Settings {
                 "stage_overflow_to_dock" => {
                     if let Some(b) = parse_bool(v) {
                         s.stage_overflow_to_dock = b;
+                    }
+                }
+                "hud_custom" | "win_a_cc" | "stage_tilt" | "win_v_azr" | "hide_snap_bar" => {
+                    if let Some(b) = parse_bool(v) {
+                        match k {
+                            "hide_snap_bar" => s.hide_snap_bar = b,
+                            "hud_custom" => s.hud_custom = b,
+                            "win_a_cc" => s.win_a_cc = b,
+                            "win_v_azr" => s.win_v_azr = b,
+                            _ => s.stage_tilt = b,
+                        }
+                    }
+                }
+                "cc_style" => {
+                    if let Ok(n) = v.parse::<u8>() {
+                        s.cc_style = n.min(3);
                     }
                 }
                 "stage_sequential" => {
@@ -1028,6 +1068,21 @@ stage_sequential={}
             self.stage_overflow_to_dock,
             self.notch_glance_media,
             self.stage_sequential
+        ));
+        text.push_str(&format!(
+            "hud_custom={}
+win_a_cc={}
+cc_style={}
+stage_tilt={}
+win_v_azr={}
+hide_snap_bar={}
+",
+            self.hud_custom,
+            self.win_a_cc,
+            self.cc_style,
+            self.stage_tilt,
+            self.win_v_azr,
+            self.hide_snap_bar
         ));
         text.push_str(&format!(
             "launchpad_key={}\nlaunchpad_icon={}\n",
@@ -1617,6 +1672,37 @@ mod operation_option_tests {
         assert!(!s.downloads_stack && s.menubar_tray && s.notch_glance_media);
         assert_eq!((s.menu_logo, s.launchpad_key, s.launchpad_icon), (2, 1, 3));
         assert_eq!(s.shortcuts[0], crate::shortcuts::Chord::parse("2,32"));
+    }
+
+    #[test]
+    fn new_install_gets_azr_volume_popup_win_a_and_glass_control_center() {
+        let s = Settings::first_launch();
+        assert!(s.hud_custom && s.win_a_cc && s.win_v_azr && s.clipboard_history);
+        assert!(
+            s.hide_snap_bar,
+            "drag-to-top snap bar hidden for new installs"
+        );
+        assert!(
+            !Settings::parse("").hide_snap_bar,
+            "existing users keep Windows' bar"
+        );
+        assert!(Settings::parse(&s.serialize()).hide_snap_bar);
+        assert_eq!(s.cc_style, 1);
+        assert!(!s.stage_tilt, "Window manager page stays upstream");
+        let old = Settings::parse("");
+        assert!(!old.hud_custom && !old.win_a_cc && !old.stage_tilt && !old.win_v_azr);
+        assert_eq!(old.cc_style, 0, "existing users keep today's look");
+        let t = Settings::parse(
+            "hud_custom=true
+win_a_cc=true
+cc_style=3
+stage_tilt=true
+",
+        );
+        assert!(t.hud_custom && t.win_a_cc && t.stage_tilt);
+        assert_eq!(t.cc_style, 3);
+        assert_eq!(Settings::parse("cc_style=9").cc_style, 3, "clamped");
+        assert_eq!(Settings::parse(&t.serialize()), t);
     }
 
     #[test]

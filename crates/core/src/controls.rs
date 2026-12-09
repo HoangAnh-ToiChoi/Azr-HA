@@ -344,9 +344,69 @@ pub fn from_text_sized(s: &str) -> (Vec<Kind>, std::collections::HashMap<Kind, S
     (kinds, sizes)
 }
 
+/// Look of the Control Center panel for a `cc_style` setting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CcLook {
+    /// Draw one rounded container behind all tiles.
+    pub panel: bool,
+    /// Factor applied to tile sizes and spacing.
+    pub scale: f32,
+    /// Container fill, `[a, r, g, b]` (ignored when the container is glass).
+    pub bg: [u8; 4],
+    /// Container 1px border, `[a, r, g, b]`.
+    pub border: [u8; 4],
+    /// Text and icons are dark (light panel).
+    pub light_text: bool,
+}
+
+/// 0 = classic (unchanged), 1 = dark glass, 2 = solid dark, 3 = light.
+pub fn cc_look(style: u8) -> CcLook {
+    let dark = |bg| CcLook {
+        panel: true,
+        scale: 0.85,
+        bg,
+        border: [26, 255, 255, 255],
+        light_text: false,
+    };
+    match style {
+        1 => dark([0, 0, 0, 0]),
+        2 => dark([255, 31, 31, 31]),
+        3 => CcLook {
+            bg: [255, 243, 243, 243],
+            border: [20, 0, 0, 0],
+            light_text: true,
+            ..dark([0; 4])
+        },
+        _ => CcLook {
+            panel: false,
+            scale: 1.0,
+            bg: [0; 4],
+            border: [0; 4],
+            light_text: false,
+        },
+    }
+}
+
+/// Colour for text/icons on the Control Center: near-white becomes dark ink on the light
+/// panel, except on accent-coloured active tiles where white must stay white.
+pub fn cc_ink(light_text: bool, rgb: [u8; 3], on_accent: bool) -> [u8; 3] {
+    if light_text && !on_accent && rgb.iter().all(|&c| c >= 200) {
+        [28, 28, 30]
+    } else {
+        rgb
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn light_style_ink_keeps_white_on_accent_tiles() {
+        assert_eq!(cc_ink(true, [255, 255, 255], false), [28, 28, 30]);
+        assert_eq!(cc_ink(true, [255, 255, 255], true), [255, 255, 255]);
+        assert_eq!(cc_ink(false, [255, 255, 255], false), [255, 255, 255]);
+        assert_eq!(cc_ink(true, [10, 132, 255], false), [10, 132, 255]);
+    }
 
     #[test]
     fn default_layout_matches_reference_rows() {
@@ -420,5 +480,34 @@ mod tests {
             from_text("wifi,wifi,nope,sound"),
             vec![Kind::Wifi, Kind::Sound]
         );
+    }
+
+    #[test]
+    fn classic_style_keeps_todays_look() {
+        let l = cc_look(0);
+        assert!(!l.panel);
+        assert_eq!(l.scale, 1.0);
+        assert!(!l.light_text);
+    }
+
+    #[test]
+    fn dark_glass_has_a_container_and_is_more_compact() {
+        let l = cc_look(1);
+        assert!(l.panel && l.scale < 1.0 && l.scale > 0.8);
+        assert!(!l.light_text);
+        assert_eq!(l.border[0], 26);
+        assert_eq!(cc_look(2).bg, [255, 31, 31, 31]);
+    }
+
+    #[test]
+    fn light_style_uses_dark_text() {
+        let l = cc_look(3);
+        assert!(l.panel && l.light_text);
+        assert_eq!(l.bg, [255, 243, 243, 243]);
+    }
+
+    #[test]
+    fn unknown_style_falls_back_to_classic() {
+        assert_eq!(cc_look(9), cc_look(0));
     }
 }

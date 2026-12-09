@@ -3,8 +3,8 @@
 //! the window-position maths used when a window leaves and re-enters the screen.
 
 use azr_core::stage::{
-    dock_click, is_double_click, minimize_route, minimizes_to_park, needs_dock_snapshot, DockClick,
-    MinimizeRoute, MinimizeSource, Stage,
+    card_depth, card_turn, dock_click, is_double_click, minimize_route, minimizes_to_park,
+    needs_dock_snapshot, DockClick, MinimizeRoute, MinimizeSource, Stage,
 };
 
 #[test]
@@ -30,6 +30,23 @@ fn dock_click_after_minimize_puts_the_app_back_on_screen() {
     let ch = st.focus("chrome", &running);
     assert!(ch.show.contains(&"chrome".to_string()));
     assert_eq!(st.current, s(&["chrome"]));
+}
+
+#[test]
+fn queue_cards_keep_todays_turn_when_tilt_is_off() {
+    assert_eq!(card_turn(false), 22.0);
+}
+
+#[test]
+fn tilted_queue_cards_turn_deeper_without_leaning() {
+    // Turned further around the vertical axis only: the inner edge recedes
+    // (depth), the card is not slanted up or down.
+    let t = card_turn(true);
+    assert!(t >= 45.0 && t < 60.0, "clearly deeper than today's 22°");
+    assert!(
+        card_depth(true) < card_depth(false),
+        "stronger perspective when tilted"
+    );
 }
 
 #[test]

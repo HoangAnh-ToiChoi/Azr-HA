@@ -66,9 +66,31 @@ pub fn bar_height(dpi: f32, notch_height_dp: Option<f32>) -> f32 {
     (notch_height_dp.unwrap_or(26.0) * dpi).round()
 }
 
+/// Spacing of the tray dropdown (dp).
+#[derive(Clone, Copy, Debug)]
+pub struct TrayMenu {
+    pub row_h: f32,
+    pub icon_gap: f32,
+    pub pad_y: f32,
+}
+
+pub fn tray_menu_metrics() -> TrayMenu {
+    TrayMenu {
+        row_h: 34.0,
+        icon_gap: 10.0,
+        pad_y: 10.0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_menu_rows_have_room_to_breathe() {
+        let m = tray_menu_metrics();
+        assert!(m.row_h >= 34.0 && m.icon_gap >= 10.0 && m.pad_y >= 8.0);
+    }
 
     fn items(ws: &[f32]) -> Vec<Item> {
         ws.iter()

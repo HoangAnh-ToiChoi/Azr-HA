@@ -9,7 +9,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Composition::Compositor;
 
-const KEY_MASK_TAG: usize = 0x415A_5257;
+/// Tag on keys we inject ourselves, so the hooks ignore them.
+pub(crate) const KEY_MASK_TAG: usize = 0x415A_5257;
 
 pub const WM_WINDOWS_TAP: u32 = WM_APP + 167;
 
@@ -178,6 +179,15 @@ fn input(vk: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
             },
         },
     }
+}
+
+/// Types an unassigned key (0xE8) so a Win key released afterwards never opens Start.
+pub(crate) unsafe fn mask_key() -> bool {
+    let events = [
+        input(0xE8, KEYBD_EVENT_FLAGS(0)),
+        input(0xE8, KEYEVENTF_KEYUP),
+    ];
+    SendInput(&events, size_of::<INPUT>() as i32) == events.len() as u32
 }
 
 /// Runs on the hook thread: true when the key was a lone Win tap and must be swallowed.

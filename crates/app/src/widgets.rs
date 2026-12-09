@@ -503,6 +503,9 @@ impl Mgr {
     }
 
     fn rebuild_all(&mut self) -> bool {
+        if crate::fullscreen::display_guard::hold() {
+            return false;
+        }
         let display = crate::display::selected();
         let origin = display.origin();
         let size = display.size();

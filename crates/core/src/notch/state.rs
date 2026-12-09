@@ -170,17 +170,18 @@ pub struct Size {
     pub radius: f32,
 }
 
-pub const PEEK_GROW: (f32, f32) = (16.0, 4.0);
+/// Hover only widens the island, so it never pokes below the menu bar.
+pub const PEEK_GROW: (f32, f32) = (16.0, 0.0);
 
 pub fn size(l: Look, dpi: f32) -> Size {
     let (mut w, mut h, mut r): (f32, f32, f32) = match l.view {
         View::Rest => (184.0, 30.0, 15.0),
-        View::Compact(Activity::Lyrics) => (420.0, 38.0, 19.0),
+        // Collapsed views stay as tall as the menu bar (30); they only widen.
+        View::Compact(Activity::Lyrics) => (440.0, 30.0, 15.0),
         View::Compact(Activity::Glance) => (220.0, 30.0, 15.0),
-        // Media gets a taller island so the video/cover thumbnail is readable.
-        View::Compact(Activity::GlanceMedia) => (330.0, 38.0, 19.0),
-        View::Compact(Activity::Music) => (292.0, 38.0, 19.0),
-        View::Compact(Activity::Download) => (300.0, 36.0, 18.0),
+        View::Compact(Activity::GlanceMedia) => (340.0, 30.0, 15.0),
+        View::Compact(Activity::Music) => (300.0, 30.0, 15.0),
+        View::Compact(Activity::Download) => (300.0, 30.0, 15.0),
         View::Compact(Activity::Player) => (540.0, 100.0, 30.0),
         View::Compact(_) => (292.0, 30.0, 15.0),
         View::Open(Tab::Play) => (600.0, 214.0, 28.0),
@@ -234,25 +235,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn playing_media_makes_the_island_tall_enough_for_a_big_thumbnail() {
-        for act in [Activity::Music, Activity::GlanceMedia] {
-            let s = size(
-                Look {
-                    view: View::Compact(act),
-                    peek: false,
-                },
-                1.0,
-            );
-            assert!(s.h >= 38.0, "{act:?} is only {} tall", s.h);
+    fn collapsed_island_is_always_as_tall_as_the_menu_bar() {
+        let rest = size(look(Mode::Rest, None), 1.0);
+        for act in [
+            Activity::Glance,
+            Activity::GlanceMedia,
+            Activity::Music,
+            Activity::Lyrics,
+            Activity::Download,
+            Activity::Charging,
+        ] {
+            for mode in [Mode::Rest, Mode::Peek] {
+                let s = size(look(mode, Some(act)), 1.0);
+                assert_eq!(s.h, rest.h, "{act:?} {mode:?} must not change height");
+            }
         }
-        let glance = size(
-            Look {
-                view: View::Compact(Activity::Glance),
-                peek: false,
-            },
-            1.0,
+        assert_eq!(
+            size(look(Mode::Peek, None), 1.0).h,
+            rest.h,
+            "hover only widens"
         );
-        assert_eq!(glance.h, 30.0);
     }
 
     #[test]
@@ -489,7 +491,7 @@ mod tests {
         for peek in [Mode::Rest, Mode::Peek] {
             let g = size(look(peek, Some(Activity::Glance)), 1.5);
             let m = size(look(peek, Some(Activity::GlanceMedia)), 1.5);
-            assert!(m.h > g.h && m.w >= g.w);
+            assert!(m.h == g.h && m.w > g.w, "wider, never taller");
         }
     }
 
@@ -595,12 +597,12 @@ mod tests {
         );
         let dl = size(look(Mode::Rest, Some(Activity::Download)), 1.0);
         assert!(
-            dl.h > rest.h && dl.h <= 40.0,
+            dl.h == rest.h && dl.w > rest.w,
             "unduhan sedikit lebih tinggi untuk busur + angka"
         );
         let music = size(look(Mode::Rest, Some(Activity::Music)), 1.0);
         let lyr = size(look(Mode::Rest, Some(Activity::Lyrics)), 1.0);
-        assert!(music.w > rest.w && music.h > rest.h);
+        assert!(music.w > rest.w && music.h == rest.h);
         assert!(
             lyr.w > music.w && lyr.h >= music.h && lyr.h < 40.0,
             "lirik ringkas: satu baris yang lebih lebar"

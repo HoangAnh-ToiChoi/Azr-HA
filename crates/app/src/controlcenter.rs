@@ -1,13 +1,15 @@
 use crate::dock::menu::{Item as MItem, Menu, MENU_CLOSE, MENU_PICK};
 use crate::popup::{pointer_work_area, Popup};
 use crate::{motion, paths, prefs, services};
-use azr_core::controls::{self, Category, Kind, Placed, Size};
+use azr_core::controls::{self, Category, CcLook, Kind, Placed, Size};
 use azr_core::symbols::{self, Sym};
 use azr_platform::icons::Bitmap;
 use azr_platform::media::{self, ArtUpdate, Command};
 use azr_platform::radio::{self, Cmd as RadioCmd, Kind as RK};
 use azr_platform::text::{measure, render, render_icon, Style};
 use azr_platform::{audio, brightness, keys, launch};
+#[path = "cc_look.rs"]
+mod cc_look;
 use azr_ui::gfx::Gfx;
 use azr_ui::glass::{GlassPanel, GlassParams, Tier};
 use std::cell::RefCell;
@@ -285,6 +287,24 @@ pub fn toggle(top: i32) {
     }
 }
 
+/// Ctrl+Win+V: open the Sound page (output device + volume mixer) from the menubar's spot.
+pub fn open_sound(top: i32) {
+    if is_open() {
+        close();
+    }
+    with(|c| {
+        c.finish_close();
+        c.open(top);
+        let Some(dpi) = c.panel.as_ref().map(|p| p.dpi) else {
+            return;
+        };
+        let (comp, work, top) = (c.comp.clone(), c.work, c.top);
+        if crate::soundmenu::show(&comp, work, top, dpi) {
+            c.finish_close();
+        }
+    });
+}
+
 pub fn is_open() -> bool {
     with(|c| c.panel.is_some() && !c.closing).unwrap_or(false)
 }
@@ -340,6 +360,7 @@ pub fn refresh_radios() {
 }
 
 fn recolor(b: &Bitmap, rgb: [u8; 3]) -> Vec<u8> {
+    let rgb = cc_look::ink(rgb);
     let mut out = b.bgra.clone();
     for px in out.chunks_exact_mut(4) {
         let a = px[3] as u32;
@@ -545,7 +566,7 @@ impl Cc {
         rgb: [u8; 3],
         maxw: i32,
     ) -> Option<(CompositionDrawingSurface, i32, i32)> {
-        let key = format!("t|{px}|{weight}|{rgb:?}|{maxw}|{text}");
+        let key = format!("t|{px}|{weight}|{:?}|{maxw}|{text}", cc_look::ink(rgb));
         if let Some(v) = self.cache.get(&key) {
             return Some(v.clone());
         }
@@ -569,7 +590,7 @@ impl Cc {
         px: i32,
         rgb: [u8; 3],
     ) -> Option<(CompositionDrawingSurface, i32, i32)> {
-        let key = format!("g|{px}|{rgb:?}|{g}");
+        let key = format!("g|{px}|{:?}|{g}", cc_look::ink(rgb));
         if let Some(v) = self.cache.get(&key) {
             return Some(v.clone());
         }
@@ -762,7 +783,8 @@ impl Cc {
     }
 
     fn glass(&self, parent: &ContainerVisual, r: Rect, radius: f32) -> Option<GlassPanel> {
-        let look = prefs::look(prefs::Role::Dark);
+        let mut look = prefs::look(prefs::Role::Dark);
+        cc_look::tile_look(&mut look, prefs::get().cc_style);
         let base = GlassParams::dark((r.2, r.3), radius);
         let p = GlassPanel::new(&self.comp, parent, prefs::apply(base, &look)).ok()?;
         let _ = p.set_rect(r.0, r.1, r.2, r.3);
@@ -817,8 +839,38 @@ impl Cc {
         }
     }
 
+    /// One rounded container (1px border, then fill) behind all tiles; `r` is in content space.
+    fn backdrop(
+        &self,
+        parent: &ContainerVisual,
+        r: Rect,
+        radius: f32,
+        dpi: f32,
+        cl: &CcLook,
+    ) -> Option<GlassPanel> {
+        let c = |a: [u8; 4]| Color {
+            A: a[0],
+            R: a[1],
+            G: a[2],
+            B: a[3],
+        };
+        let _ = self.rrect(parent, r, radius, c(cl.border));
+        let i = dpi.max(1.0);
+        let inner = (r.0 + i, r.1 + i, r.2 - 2.0 * i, r.3 - 2.0 * i);
+        if cl.bg[0] == 0 {
+            return self.glass(parent, inner, radius - i);
+        }
+        let _ = self.rrect(parent, inner, radius - i, c(cl.bg));
+        None
+    }
+
     fn build(&mut self) {
         let work = self.work;
+        let style = prefs::get().cc_style;
+        let cl = cc_look::current();
+        if cc_look::activate(style) {
+            self.cache.clear();
+        }
         let mut popup = match self.panel.take() {
             Some(p) => {
                 if let Ok(children) = p.popup.content.Children() {
@@ -853,7 +905,7 @@ impl Cc {
             *sizes.get(&k).unwrap_or(&k.default_size())
         });
         let rows = if self.edit { rows + 2 } else { rows };
-        let dpi = panel_scale(scale, work, self.top, rows);
+        let dpi = panel_scale(scale, work, self.top, rows) * cl.scale;
         let dpi = if self.edit {
             dpi.min((work.right - work.left).max(1) as f32 / (GALLERY_WIDTH + 414.0))
         } else {
@@ -873,19 +925,28 @@ impl Cc {
         let top = if inuse.is_empty() { 0.0 } else { 36.0 * dpi };
         let (pw, ph) = (gw, top + gh + 14.0 * dpi + btn_h + 4.0 * dpi);
         let m = (8.0 * dpi).round();
-        PAD.store(m.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        let width = (pw + 2.0 * m).ceil() as i32;
-        let height = (ph + 2.0 * m).ceil() as i32;
+        let cp = if cl.panel { (14.0 * dpi).round() } else { 0.0 };
+        PAD.store((m + cp).to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let width = (pw + 2.0 * (m + cp)).ceil() as i32;
+        let height = (ph + 2.0 * (m + cp)).ceil() as i32;
         let x = (work.right - width - (2.0 * dpi).ceil() as i32).max(work.left);
         let y = (work.top + self.top + (6.0 * dpi - m).round() as i32)
             .clamp(work.top, (work.bottom - height).max(work.top));
         let _ = popup.set_rect(x, y, width, height);
         let _ = popup.panel.set_rect(0.0, 0.0, 0.0, 0.0);
-        let _ = popup.content.SetOffset(Vector3 { X: m, Y: m, Z: 0.0 });
+        let _ = popup.content.SetOffset(Vector3 {
+            X: m + cp,
+            Y: m + cp,
+            Z: 0.0,
+        });
         let content = popup.content.clone();
 
         let mut mods = Vec::new();
         let mut panels = Vec::new();
+        if cl.panel {
+            let r = (-cp, -cp, pw + 2.0 * cp, ph + 2.0 * cp);
+            panels.extend(self.backdrop(&content, r, 22.0 * dpi, dpi, &cl));
+        }
         let mut groups: Vec<(ContainerVisual, Rect)> = Vec::new();
         let mut occupied: Vec<(usize, usize)> = Vec::new();
         for p in &placed {
@@ -1663,7 +1724,10 @@ impl Cc {
                     let _ = self.rrect(c, r, r.2 / 2.0, active);
                 }
                 let ink = if on && energy { [46, 29, 0] } else { WHITE };
-                self.control_icon(c, k, px(20.0), ink, r.0 + r.2 / 2.0, r.1 + r.3 / 2.0, 1.0);
+                let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+                cc_look::on_accent(on && !energy, || {
+                    self.control_icon(c, k, px(20.0), ink, cx, cy, 1.0)
+                });
             }
             _ => {
                 let d = r.3 * 0.58;
