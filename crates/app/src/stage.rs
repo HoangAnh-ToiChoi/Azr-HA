@@ -33,6 +33,7 @@ const WM_EDGE_IN: u32 = WM_APP + 112;
 const WM_EDGE_OUT: u32 = WM_APP + 113;
 const WM_SHOT_READY: u32 = WM_APP + 114;
 const WM_MIN: u32 = WM_APP + 115;
+const WM_CLOSED_FOREGROUND: u32 = WM_APP + 116;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const T_FG: usize = 1;
 const T_FLY: usize = 2;
@@ -123,6 +124,7 @@ struct St {
     shots: HashMap<String, Bitmap>,
     shot_worker: Option<ShotWorker>,
     shot_pending: HashMap<String, isize>,
+    shot_rebuild_pending: bool,
     icons: HashMap<String, Option<Bitmap>>,
     strip: Option<StripUi>,
     edge: Option<crate::strip::Strip>,
@@ -132,9 +134,11 @@ struct St {
     sig: String,
     peek: bool,
     want_fg: isize,
+    want_fg_until: std::time::Instant,
+    closed_foreground: Option<isize>,
     refused: Vec<String>,
     busy_until: std::time::Instant,
-    cfg: (bool, u8, u8, u8, u8),
+    cfg: (bool, u8, u8, u8, u8, u8),
     min: minimize::MinState,
 }
 
@@ -180,6 +184,45 @@ fn with<R>(f: impl FnOnce(&mut St) -> R) -> Option<R> {
     ST.with(|c| c.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
 }
 
+#[derive(Default)]
+struct ForegroundHistory {
+    current: isize,
+    previous: isize,
+    changed_at_ms: u64,
+}
+
+impl ForegroundHistory {
+    fn set_current(&mut self, hwnd: isize, now_ms: u64) {
+        if hwnd != 0 && hwnd != self.current {
+            self.previous = self.current;
+            self.current = hwnd;
+            self.changed_at_ms = now_ms;
+        }
+    }
+
+    fn was_just_closed(&self, hwnd: isize, now_ms: u64) -> bool {
+        const TRANSITION_WINDOW_MS: u64 = 1_500;
+        hwnd != 0
+            && (hwnd == self.current
+                || (hwnd == self.previous
+                    && now_ms.saturating_sub(self.changed_at_ms) <= TRANSITION_WINDOW_MS))
+    }
+}
+
+static FOREGROUND_HISTORY: std::sync::Mutex<ForegroundHistory> =
+    std::sync::Mutex::new(ForegroundHistory {
+        current: 0,
+        previous: 0,
+        changed_at_ms: 0,
+    });
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 fn hook(ev: u32, hwnd: isize) {
     let target = ST.with(|c| {
         c.try_borrow()
@@ -189,7 +232,24 @@ fn hook(ev: u32, hwnd: isize) {
     let Some((ctl, true)) = target else { return };
     unsafe {
         if ev == tracker::EV_FOREGROUND {
+            FOREGROUND_HISTORY
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .set_current(hwnd, now_ms());
             let _ = PostMessageW(Some(ctl), WM_FG, WPARAM(0), LPARAM(0));
+        } else if ev == tracker::EV_DESTROY {
+            let just_closed = FOREGROUND_HISTORY
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .was_just_closed(hwnd, now_ms());
+            if just_closed {
+                let _ = PostMessageW(
+                    Some(ctl),
+                    WM_CLOSED_FOREGROUND,
+                    WPARAM(hwnd as usize),
+                    LPARAM(0),
+                );
+            }
         } else if ev == tracker::EV_MINIMIZE_START {
             let _ = PostMessageW(Some(ctl), WM_MIN, WPARAM(hwnd as usize), LPARAM(0));
         } else if ev == tracker::EV_LOCATION || ev == tracker::EV_MOVESIZE_END {
@@ -242,6 +302,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 shots: HashMap::new(),
                 shot_worker: None,
                 shot_pending: HashMap::new(),
+                shot_rebuild_pending: false,
                 icons: HashMap::new(),
                 strip: None,
                 edge: None,
@@ -251,9 +312,11 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 sig: String::new(),
                 peek: false,
                 want_fg: 0,
+                want_fg_until: std::time::Instant::now(),
+                closed_foreground: None,
                 refused: Vec::new(),
                 busy_until: std::time::Instant::now(),
-                cfg: (false, 0, 0, 0, 0),
+                cfg: (false, 0, 0, 0, 0, 0),
                 min: Default::default(),
             })
         });
@@ -357,10 +420,12 @@ fn sync() {
                 p.stage_gap,
                 p.stage_count,
                 p.stage_titles as u8,
+                p.stage_screen_apps,
             );
             if cfg != s.cfg {
                 s.cfg = cfg;
                 s.model.max = p.stage_count as usize;
+                s.model.set_screen_apps(p.stage_screen_apps as usize);
                 s.edge = None;
                 s.destroy_strip();
                 s.rebuild();
@@ -416,17 +481,26 @@ fn perspective(cx: f32, cy: f32, d: f32) -> Matrix4x4 {
 impl St {
     fn activate(&mut self) {
         self.active = true;
+        *FOREGROUND_HISTORY
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = ForegroundHistory {
+            current: tracker::external_foreground(),
+            previous: 0,
+            changed_at_ms: now_ms(),
+        };
         let p = prefs::get();
         self.model = Stage {
             max: p.stage_count as usize,
             ..Default::default()
         };
+        self.model.set_screen_apps(p.stage_screen_apps as usize);
         self.cfg = (
             p.stage_right,
             p.stage_size,
             p.stage_gap,
             p.stage_count,
             p.stage_titles as u8,
+            p.stage_screen_apps,
         );
         log::line("stage", "aktif");
         self.refresh();
@@ -463,6 +537,10 @@ impl St {
         let _ = std::fs::remove_file(parked_file());
         self.destroy_strip();
         self.shots.clear();
+        self.min.pending.clear();
+        self.min.capture_pending.clear();
+        self.min.pre_shots.clear();
+        self.min.outs.clear();
         self.model = Stage::default();
         log::line("stage", "nonaktif");
     }
@@ -492,10 +570,17 @@ impl St {
 
     fn refresh(&mut self) {
         if crate::fullscreen::on_selected() {
+            self.closed_foreground = None;
             return;
         }
         let now = std::time::Instant::now();
         if self.fly.is_some() || now < self.busy_until {
+            if self.closed_foreground.is_some() {
+                self.want_fg = 0;
+                if let Some(fly) = self.fly.as_mut() {
+                    fly.activate = 0;
+                }
+            }
             let wait = self.busy_until.saturating_duration_since(now).as_millis() as u32 + 60;
             unsafe {
                 SetTimer(Some(self.ctl), T_FG, wait.max(80), None);
@@ -503,19 +588,41 @@ impl St {
             return;
         }
         let fg = focus::foreground();
-        if fg == 0 || is_own(fg) || self.ignore_just_minimized(fg) {
+        if self
+            .closed_foreground
+            .take()
+            .is_some_and(|closed| fg != closed)
+        {
+            self.refresh_after_foreground_close();
+            return;
+        }
+        if crate::fullscreen::is_game_window(fg) {
             return;
         }
         if self.want_fg != 0 {
-            let w = std::mem::take(&mut self.want_fg);
-            if fg != w && unsafe { IsWindow(Some(HWND(w as *mut _))).as_bool() } {
-                focus::force_foreground(w);
-                self.busy_until = std::time::Instant::now() + std::time::Duration::from_millis(350);
+            let target = self.want_fg;
+            if fg == target {
+                self.want_fg = 0;
+            } else if std::time::Instant::now() < self.want_fg_until
+                && unsafe { IsWindow(Some(HWND(target as *mut _))).as_bool() }
+            {
+                focus::force_foreground(target);
+                if focus::foreground() == target {
+                    self.want_fg = 0;
+                } else {
+                    self.busy_until =
+                        std::time::Instant::now() + std::time::Duration::from_millis(100);
+                }
                 unsafe {
-                    SetTimer(Some(self.ctl), T_FG, 420, None);
+                    SetTimer(Some(self.ctl), T_FG, 140, None);
                 }
                 return;
+            } else {
+                self.want_fg = 0;
             }
+        }
+        if fg == 0 || is_own(fg) || self.ignore_just_minimized(fg) {
+            return;
         }
         let wins = enumerate::list(std::process::id());
         fx_flight::manage(wins.iter().map(|w| (w.hwnd, !excluded(&key_of(&w.path)))));
@@ -537,6 +644,36 @@ impl St {
             self.focus_model(&app, &running, fg)
         };
         self.apply(ch, &wins, 0);
+    }
+
+    /// A foreground app was destroyed. Windows may activate an underlying
+    /// window as a side effect; don't treat that event as the user's request
+    /// to switch apps and pull another queued Stage app onto the screen.
+    fn refresh_after_foreground_close(&mut self) {
+        self.want_fg = 0;
+        if let Some(fly) = self.fly.as_mut() {
+            fly.activate = 0;
+        }
+        let wins = enumerate::list(std::process::id());
+        let running = running_apps(&wins, &self.refused);
+        self.model.prune(&running);
+        self.parked
+            .retain(|(parked, _)| focus::is_alive(parked.hwnd));
+        self.shots.retain(|app, _| running.contains(app));
+        self.shot_pending.retain(|_, hwnd| focus::is_alive(*hwnd));
+        self.min.pending.retain(|(hwnd, _)| focus::is_alive(*hwnd));
+        self.min
+            .capture_pending
+            .retain(|hwnd, _| focus::is_alive(*hwnd));
+        self.min.pre_shots.retain(|hwnd, _| focus::is_alive(*hwnd));
+        self.save();
+        self.rebuild();
+        self.apply_icons();
+        self.check_overlap();
+        log::line(
+            "stage",
+            "foreground app closed; skipped automatic Stage switch",
+        );
     }
 
     fn focus_app(&mut self, app: &str, _from: isize) {
@@ -590,6 +727,7 @@ impl St {
         self.finish_fly();
         if activate != 0 {
             self.want_fg = activate;
+            self.want_fg_until = std::time::Instant::now() + std::time::Duration::from_secs(2);
         }
         self.busy_until = std::time::Instant::now()
             + std::time::Duration::from_millis(fx_flight::total_ms(2, true) as u64 + 350);
@@ -669,6 +807,9 @@ impl St {
         self.save();
         self.hold = outs.iter().map(|(a, _)| a.clone()).collect();
         self.rebuild();
+        // Start previews as apps enter the queue, so clicking a card does not
+        // race the periodic preview timer and skip its flight.
+        self.refresh_shots(true);
 
         for (app, from) in outs {
             if let (Some(bmp), Some(to)) = (self.shots.get(&app).cloned(), self.slot_rect_of(&app))
@@ -906,6 +1047,11 @@ impl St {
     }
 
     fn rebuild(&mut self) {
+        // Apply this here as well as on preference notifications. Rebuilds can
+        // be triggered by focus and capture events, and a stale multi-app
+        // group must never be rendered as overlapping cards in modes 2 or 3.
+        let screen_apps = prefs::get().stage_screen_apps.clamp(1, 3) as usize;
+        self.model.set_screen_apps(screen_apps);
         let groups = self.model.strip.clone();
         if groups.is_empty() {
             self.destroy_strip();
@@ -1341,7 +1487,7 @@ impl St {
     }
 
     fn refresh_shots(&mut self, queue: bool) {
-        if crate::fullscreen::on_selected() || self.strip.is_none() || self.fly.is_some() {
+        if crate::fullscreen::on_selected() {
             return;
         }
         if self.shot_worker.is_none() {
@@ -1353,14 +1499,20 @@ impl St {
         let mut need_rebuild = false;
         while let Ok((app, hwnd, bitmap)) = worker.results.try_recv() {
             self.shot_pending.remove(&app);
+            let minimizing = self.min.capture_pending.remove(&hwnd).as_deref() == Some(&app);
             let Some(bitmap) = bitmap else { continue };
-            if blank(&bitmap)
-                || self.live.get(&app).is_some_and(|c| c.has_frame)
-                || !self
-                    .parked
-                    .iter()
-                    .any(|(p, key)| key == &app && p.hwnd == hwnd)
-            {
+            if blank(&bitmap) {
+                continue;
+            }
+            let parked = self
+                .parked
+                .iter()
+                .any(|(p, key)| key == &app && p.hwnd == hwnd);
+            if minimizing && !parked {
+                self.min.pre_shots.insert(hwnd, bitmap);
+                continue;
+            }
+            if !parked && !self.model.current.contains(&app) {
                 continue;
             }
             let old = self.shots.get(&app).map(|b| (b.w, b.h));
@@ -1371,11 +1523,13 @@ impl St {
                         < 0.02
                 })
                 .unwrap_or(false);
-            let Some(gfx) = self.gfx.as_ref() else {
-                continue;
-            };
             let mut done = false;
-            if same_shape {
+            if same_shape && self.strip.is_some() && self.fly.is_none() {
+                let Some(gfx) = self.gfx.as_ref() else {
+                    self.shots.insert(app, bitmap);
+                    need_rebuild = true;
+                    continue;
+                };
                 if let (Some(strip), Ok(surf)) = (
                     self.strip.as_ref(),
                     gfx.surface_from_bgra(bitmap.w, bitmap.h, &bitmap.bgra),
@@ -1390,16 +1544,32 @@ impl St {
                     }
                 }
             }
-            if !done {
-                need_rebuild = true;
+            if !done && self.model.strip.iter().any(|g| g.iter().any(|a| a == &app)) {
+                if self.fly.is_some() {
+                    self.shot_rebuild_pending = true;
+                } else {
+                    need_rebuild = true;
+                }
             }
             self.shots.insert(app, bitmap);
         }
-        if queue {
-            for app in self.model.strip.iter().flat_map(|g| g.iter().take(3)) {
-                if self.shot_pending.contains_key(app)
-                    || self.live.get(app).is_some_and(|c| c.has_frame)
+        if queue && self.fly.is_none() {
+            let wins = enumerate::list(std::process::id());
+            for app in &self.model.current {
+                if self.shots.contains_key(app) || self.shot_pending.contains_key(app) {
+                    continue;
+                }
+                if let Some(w) = wins
+                    .iter()
+                    .find(|w| key_of(&w.path) == *app && !park::is_parked(w.hwnd))
                 {
+                    if worker.requests.try_send((app.clone(), w.hwnd)).is_ok() {
+                        self.shot_pending.insert(app.clone(), w.hwnd);
+                    }
+                }
+            }
+            for app in self.model.strip.iter().flat_map(|g| g.iter()) {
+                if self.shots.contains_key(app) || self.shot_pending.contains_key(app) {
                     continue;
                 }
                 if let Some((parked, _)) = self.parked.iter().find(|(_, key)| key == app) {
@@ -1409,7 +1579,7 @@ impl St {
                 }
             }
         }
-        if need_rebuild {
+        if need_rebuild && self.fly.is_none() {
             self.rebuild();
         }
     }
@@ -1533,6 +1703,15 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         WM_MIN => minimize::on_message(wp.0 as isize),
+        WM_CLOSED_FOREGROUND => {
+            with(|s| {
+                if s.active {
+                    s.closed_foreground = Some(wp.0 as isize);
+                }
+            });
+            SetTimer(Some(hwnd), T_FG, 140, None);
+            LRESULT(0)
+        }
         WM_FG => {
             SetTimer(Some(hwnd), T_FG, 140, None);
             LRESULT(0)
@@ -1555,7 +1734,7 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_SHOT_READY => {
             with(|s| {
                 if s.active {
-                    s.refresh_shots(false);
+                    s.refresh_shots(true);
                 }
             });
             LRESULT(0)
@@ -1572,7 +1751,15 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
                 T_MIN => minimize::on_timer(hwnd),
                 T_FLY => {
-                    with(|s| s.finish_fly());
+                    with(|s| {
+                        s.finish_fly();
+                        if s.active {
+                            if std::mem::take(&mut s.shot_rebuild_pending) {
+                                s.rebuild();
+                            }
+                            s.refresh_shots(true);
+                        }
+                    });
                 }
                 T_FLYEND => {
                     with(|s| s.kill_dying());
@@ -1627,6 +1814,38 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod foreground_close_tests {
+    use super::ForegroundHistory;
+
+    #[test]
+    fn recognizes_close_event_before_windows_changes_foreground() {
+        let mut history = ForegroundHistory::default();
+        history.set_current(10, 100);
+
+        assert!(history.was_just_closed(10, 200));
+    }
+
+    #[test]
+    fn recognizes_close_event_after_windows_changes_foreground() {
+        let mut history = ForegroundHistory::default();
+        history.set_current(10, 100);
+        history.set_current(20, 200);
+
+        assert!(history.was_just_closed(10, 300));
+    }
+
+    #[test]
+    fn ignores_unrelated_or_old_window_destruction() {
+        let mut history = ForegroundHistory::default();
+        history.set_current(10, 100);
+        history.set_current(20, 200);
+
+        assert!(!history.was_just_closed(30, 300));
+        assert!(!history.was_just_closed(10, 1_701));
     }
 }
 

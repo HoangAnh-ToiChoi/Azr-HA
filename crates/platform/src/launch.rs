@@ -79,14 +79,19 @@ fn attempt(file: &str, params: Option<&str>) -> bool {
 
 /// Launch a Dock item: the raw exe first (as before); only if Windows rejects
 /// it, try fallbacks. `apps` is the installed list as (name, path) pairs.
-pub fn open_with_fallbacks(path: String, name: String, apps: Vec<(String, String)>) {
+pub fn open_with_fallbacks(path: String, name: String) {
     use azr_core::launch_target::{fallbacks, may_match, Candidate, Installed};
     off_thread(move || {
         if attempt(&path, None) {
             return;
         }
         let user = std::env::var("USERNAME").unwrap_or_default();
-        // Resolve shortcut targets lazily, only for plausible names.
+        // Only now (raw exe refused) list installed apps, and resolve shortcut
+        // targets lazily, only for plausible names.
+        let apps: Vec<(String, String)> = crate::apps::snapshot()
+            .into_iter()
+            .map(|app| (app.name, app.path))
+            .collect();
         let installed: Vec<Installed> = apps
             .into_iter()
             .filter(|(app_name, _)| may_match(&path, &name, &user, app_name))

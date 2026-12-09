@@ -27,14 +27,15 @@ pub fn caret_rect(
 }
 
 #[cfg(windows)]
-pub use win::{clear_caret, set_caret};
+pub use win::{clear_caret, composition, set_caret};
 
 #[cfg(windows)]
 mod win {
     use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::UI::Input::Ime::{
-        ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow,
-        CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_FORCE_POSITION, COMPOSITIONFORM,
+        ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow,
+        ImmSetCompositionWindow, CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_FORCE_POSITION,
+        COMPOSITIONFORM, GCS_COMPSTR, GCS_RESULTSTR,
     };
     use windows::Win32::UI::WindowsAndMessaging::{CreateCaret, DestroyCaret, SetCaretPos};
 
@@ -62,6 +63,41 @@ mod win {
             };
             let _ = ImmSetCandidateWindow(himc, &cand);
             let _ = ImmReleaseContext(hwnd, himc);
+        }
+    }
+
+    /// The IME's in-progress text (`result == false`) or just-committed text
+    /// (`result == true`), so the field can draw it inline in its own font.
+    pub fn composition(hwnd: HWND, result: bool) -> Option<String> {
+        unsafe {
+            let himc = ImmGetContext(hwnd);
+            if himc.0.is_null() {
+                return None;
+            }
+            let which = if result { GCS_RESULTSTR } else { GCS_COMPSTR };
+            let bytes = ImmGetCompositionStringW(himc, which, None, 0);
+            let mut out = None;
+            if bytes >= 0 {
+                // Whole UTF-16 units only, and never pass more room than we allocated.
+                let n = bytes as usize / 2;
+                let mut buf = vec![0u16; n];
+                let got = if n == 0 {
+                    0
+                } else {
+                    ImmGetCompositionStringW(
+                        himc,
+                        which,
+                        Some(buf.as_mut_ptr() as *mut _),
+                        (n * 2) as u32,
+                    )
+                };
+                if got >= 0 {
+                    let units = (got as usize / 2).min(n);
+                    out = Some(String::from_utf16_lossy(&buf[..units]));
+                }
+            }
+            let _ = ImmReleaseContext(hwnd, himc);
+            out
         }
     }
 

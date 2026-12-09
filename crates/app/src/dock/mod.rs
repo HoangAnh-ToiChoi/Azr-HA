@@ -403,7 +403,7 @@ impl Dock {
             let surface = host.attach(hwnd, (400.0, 120.0))?;
             let stage = host.compositor.CreateContainerVisual()?;
             surface.root.Children()?.InsertAtTop(&stage)?;
-            let mut panel = GlassPanel::new(
+            let panel = GlassPanel::new(
                 &host.compositor,
                 &stage,
                 crate::prefs::glass(

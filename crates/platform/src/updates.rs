@@ -20,7 +20,13 @@ mod tests {
         assert!(update.url.ends_with("/v0.1.10/Azr-Setup-Windows11-x64.exe"));
         assert!(newer(&json, "0.1.10", WINDOWS_11).unwrap().is_none());
         assert!(newer(&json, "0.1.11", WINDOWS_11).unwrap().is_none());
-        assert!(newer(&json, "0.1.8", "Azr-Setup-Windows10-x64.exe").is_err());
+        // Release without this installer (portable ZIP only): still offered,
+        // but with no installer to run.
+        let portable = newer(&json, "0.1.8", "Azr-Setup-Windows10-x64.exe")
+            .unwrap()
+            .unwrap();
+        assert!(portable.url.is_empty());
+        assert!(portable.start_setup(std::path::Path::new("C:/x")).is_err());
         assert!(newer(
             &metadata("v0.1.10-rc.1", WINDOWS_11, &digest),
             "0.1.8",
@@ -57,8 +63,8 @@ use windows::core::w;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 
-const LATEST: &str = "https://api.github.com/repos/Ericismee/Azr/releases/latest";
-const DOWNLOADS: &str = "https://github.com/Ericismee/Azr/releases/download";
+const LATEST: &str = "https://api.github.com/repos/HoangAnh-ToiChoi/Azr-HA/releases/latest";
+const DOWNLOADS: &str = "https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download";
 const MAX_INSTALLER: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -111,11 +117,20 @@ fn newer(json: &[u8], current: &str, installer: &str) -> Result<Option<Update>, 
     if remote <= current {
         return Ok(None);
     }
-    let asset = release
+    let Some(asset) = release
         .assets
         .into_iter()
         .find(|asset| asset.name == installer)
-        .ok_or("No installer for this Windows version")?;
+    else {
+        // Portable-only release: still report it; the app sends the user to the
+        // releases page instead of running an installer.
+        return Ok(Some(Update {
+            url: String::new(),
+            tag,
+            size: 0,
+            digest: String::new(),
+        }));
+    };
     let digest = asset
         .digest
         .as_deref()
@@ -211,6 +226,9 @@ impl Update {
     }
 
     pub fn start_setup(&self, install_dir: &Path) -> Result<(), String> {
+        if self.url.is_empty() {
+            return Err("This release has no installer; download it from the releases page".into());
+        }
         let bytes = fetch(&self.url, self.size, "150")?;
         self.verify(&bytes)?;
         let stamp = std::time::SystemTime::now()

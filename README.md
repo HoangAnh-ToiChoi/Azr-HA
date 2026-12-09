@@ -13,6 +13,9 @@
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-64748b)](LICENSE.md)
 </div>
 
+> **Azr-HA** is a personal fork of [Ericismee/Azr](https://github.com/Ericismee/Azr) with extra, opt-in window options (Stage queue with up to 3 apps, minimize-to-queue, "hide top bar when maximized", compact track info on the Island) and fixes (mouse cursor in fullscreen games, Dock launches, Windows-key focus, Vietnamese typing in Launchpad).
+> **[Download Azr-HA (portable ZIP)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip)** · unzip, run `azr.exe`. All credit for Azr goes to its original author; licensed under PolyForm Noncommercial (see [LICENSE.md](LICENSE.md)).
+
 Azr is a desktop customization app for **Windows 11**, inspired by macOS. It adds a Dock, Dynamic Island, menu bar, quick controls, and desktop widgets, with appearance settings you can adjust to suit your workflow. Available in English and Vietnamese.
 
 **[Download the latest release](https://github.com/Ericismee/Azr/releases/latest)** · [Share your desktop](https://github.com/Ericismee/Azr/discussions/3) · [Screenshots](#screenshots) · [Tiếng Việt](README.vi.md)

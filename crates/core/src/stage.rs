@@ -48,6 +48,20 @@ pub struct Change {
 }
 
 impl Stage {
+    /// Sets the number of apps sharing the main screen. When sharing is on,
+    /// old single-screen groups become separate queue cards instead of a fan
+    /// of overlapping previews.
+    pub fn set_screen_apps(&mut self, count: usize) {
+        self.screen_apps = count.clamp(1, 3);
+        if self.screen_apps > 1 {
+            self.strip = std::mem::take(&mut self.strip)
+                .into_iter()
+                .flatten()
+                .map(|app| vec![app])
+                .collect();
+        }
+    }
+
     fn cap(&self) -> usize {
         if self.max == 0 {
             MAX_STRIP

@@ -9,22 +9,31 @@ use azr_core::winrect::{minimize_slide_start, slide_in_rects};
 use std::time::{Duration, Instant};
 
 /// Wait after the last minimize before deciding (a Win+M burst must be complete).
-const MIN_SETTLE_MS: u32 = 160;
+// Keep the minimize and Stage flight visually connected. The app snapshots
+// are already cached while on screen, so we only need a short burst window.
+const MIN_SETTLE_MS: u32 = 32;
 /// How long after parking a minimized window a parked foreground is ignored.
 const MIN_GUARD_MS: u64 = 400;
 /// How long an Azr-made minimize may still be waiting for its event.
-const OWN_MIN_TTL: Duration = Duration::from_millis(1500);
+// Windows can report one minimize twice, and a failed park re-minimizes the
+// window: any minimize of a window Azr just handled is ignored this long,
+// otherwise minimize -> queue -> Dock -> queue loops forever.
+const OWN_MIN_TTL: Duration = Duration::from_millis(3000);
 
 /// Minimize bookkeeping kept in `St`.
 pub(super) struct MinState {
     /// Until when a foreground change onto a parked window is ignored.
     guard: Instant,
     /// Minimize events waiting for [`MIN_SETTLE_MS`].
-    pending: Vec<(isize, Instant)>,
+    pub(super) pending: Vec<(isize, Instant)>,
     /// Slide start of windows parked before `apply` runs.
     pub(super) outs: Vec<(String, Rect)>,
     /// Windows Azr minimized itself (queue overflow); their event is not a user minimize.
     own: Vec<(isize, Instant)>,
+    /// Snapshot requests started at EVENT_SYSTEM_MINIMIZESTART.
+    pub(super) capture_pending: std::collections::HashMap<isize, String>,
+    /// Snapshots completed before the window was parked, keyed by HWND.
+    pub(super) pre_shots: std::collections::HashMap<isize, Bitmap>,
 }
 
 impl Default for MinState {
@@ -34,6 +43,8 @@ impl Default for MinState {
             pending: Vec::new(),
             outs: Vec::new(),
             own: Vec::new(),
+            capture_pending: std::collections::HashMap::new(),
+            pre_shots: std::collections::HashMap::new(),
         }
     }
 }
@@ -66,7 +77,8 @@ impl St {
     /// `hwnd` is the window that came to the front.
     pub(super) fn focus_model(&mut self, app: &str, running: &[String], hwnd: isize) -> Change {
         let p = prefs::get();
-        self.model.screen_apps = p.stage_screen_apps.clamp(1, 3) as usize;
+        self.model
+            .set_screen_apps(p.stage_screen_apps.clamp(1, 3) as usize);
         self.model.overflow_to_dock = p.stage_overflow_to_dock;
         let maximized = self
             .parked
@@ -114,8 +126,26 @@ impl St {
             return;
         }
         let fg = focus::foreground();
-        if fg != 0 && park::is_parked(fg) {
-            self.refresh();
+        if fg == 0 || !park::is_parked(fg) {
+            return;
+        }
+        // Windows handed focus to a queued window after a minimize: keep it in
+        // the queue and give focus to what is still on screen (or the desktop).
+        let wins = enumerate::list(std::process::id());
+        let on_screen = self.model.current.iter().rev().find_map(|app| {
+            wins.iter()
+                .find(|w| {
+                    key_of(&w.path) == *app
+                        && !park::is_parked(w.hwnd)
+                        && !focus::is_minimized(w.hwnd)
+                })
+                .map(|w| w.hwnd)
+        });
+        match on_screen {
+            Some(h) => {
+                focus::force_foreground(h);
+            }
+            None => park::give_up_foreground(HWND(fg as *mut _)),
         }
     }
 
@@ -205,8 +235,14 @@ impl St {
         }
         let running = running_apps(&wins, &self.refused);
         self.model.prune(&running);
-        self.model.screen_apps = prefs::get().stage_screen_apps.clamp(1, 3) as usize;
+        self.model
+            .set_screen_apps(prefs::get().stage_screen_apps.clamp(1, 3) as usize);
         self.model.overflow_to_dock = prefs::get().stage_overflow_to_dock;
+        // Whatever happens next, this window's own echo events must not re-enter.
+        self.min.own.push((hwnd, Instant::now()));
+        if let Some(bitmap) = self.min.pre_shots.remove(&hwnd) {
+            self.shots.insert(app.clone(), bitmap);
+        }
         let before = self.model.clone();
         let ch = self.model.minimize(&app);
         if ch.park.is_empty() {
@@ -224,13 +260,46 @@ impl St {
 
     /// Minimize events wait [`MIN_SETTLE_MS`] so a Win+M burst is seen whole.
     fn queue_minimize(&mut self, hwnd: isize) {
-        self.min.own.retain(|(_, t)| t.elapsed() < OWN_MIN_TTL);
-        if let Some(i) = self.min.own.iter().position(|&(w, _)| w == hwnd) {
-            self.min.own.remove(i);
+        // A fullscreen game's minimize event can arrive while Windows is
+        // switching display modes and the fullscreen monitor latch is settling.
+        // Never send that game through Stage's minimize-to-queue path.
+        if crate::fullscreen::is_game_window(hwnd) {
             return;
+        }
+        self.min.own.retain(|(_, t)| t.elapsed() < OWN_MIN_TTL);
+        if self.min.own.iter().any(|&(w, _)| w == hwnd) {
+            return;
+        }
+        // Any user minimize: the window Windows activates next must not pull a
+        // queued app onto the screen.
+        let soon = Instant::now() + Duration::from_millis(800);
+        if self.min.guard < soon {
+            self.min.guard = soon;
         }
         if !prefs::get().stage_minimize_to_queue {
             return;
+        }
+        // Capture before Windows finishes minimizing the window. The worker
+        // keeps PrintWindow off the Stage message loop, avoiding a UI hitch.
+        if !self.min.capture_pending.contains_key(&hwnd) {
+            let wins = enumerate::list(std::process::id());
+            if let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) {
+                let app = key_of(&w.path);
+                if !app.is_empty()
+                    && !excluded(&app)
+                    && !is_own(hwnd)
+                    && !self.shot_pending.contains_key(&app)
+                {
+                    if self.shot_worker.is_none() {
+                        self.shot_worker = ShotWorker::start(self.ctl.0 as isize);
+                    }
+                    if let Some(worker) = &self.shot_worker {
+                        if worker.requests.try_send((app.clone(), hwnd)).is_ok() {
+                            self.min.capture_pending.insert(hwnd, app);
+                        }
+                    }
+                }
+            }
         }
         self.min.pending.push((hwnd, Instant::now()));
         unsafe {
@@ -247,7 +316,14 @@ impl St {
             .iter()
             .map(|&(w, t)| (w, t.saturating_duration_since(t0).as_millis() as u64))
             .collect();
-        for hwnd in minimizes_to_park(&events) {
+        let selected = minimizes_to_park(&events);
+        for &(hwnd, _) in &pending {
+            if !selected.contains(&hwnd) {
+                self.min.capture_pending.remove(&hwnd);
+                self.min.pre_shots.remove(&hwnd);
+            }
+        }
+        for hwnd in selected {
             self.on_minimize(hwnd);
         }
     }
@@ -263,6 +339,18 @@ impl St {
             return None;
         };
         self.parked.push((p, app.to_string()));
+        if !self.shots.contains_key(app) && !self.shot_pending.contains_key(app) {
+            // Retry asynchronously after parking if the pre-minimize capture
+            // was unavailable. Never block the Stage UI thread on PrintWindow.
+            if self.shot_worker.is_none() {
+                self.shot_worker = ShotWorker::start(self.ctl.0 as isize);
+            }
+            if let Some(worker) = &self.shot_worker {
+                if worker.requests.try_send((app.to_string(), hwnd)).is_ok() {
+                    self.shot_pending.insert(app.to_string(), hwnd);
+                }
+            }
+        }
         if !self.shots.contains_key(app) {
             return Some(vec![]);
         }

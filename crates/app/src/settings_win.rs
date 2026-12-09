@@ -2948,7 +2948,8 @@ impl Win {
         let _ = viewport.Children().and_then(|k| k.InsertAtTop(&body));
 
         let mut y = VIEW_TOP * d - vt;
-        y += 4.0 * d;
+        // Keep the first control card from crowding the fixed page header.
+        y += 12.0 * d;
         let groups = self.page(self.tab);
         for (header, rows) in groups {
             if let Some(h) = header {

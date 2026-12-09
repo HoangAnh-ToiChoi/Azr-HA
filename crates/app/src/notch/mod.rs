@@ -7,7 +7,6 @@ mod views;
 
 use crate::dock::menu::{Item as MItem, Menu, MENU_CLOSE, MENU_PICK};
 use crate::strip::Strip;
-use azr_core::island::calendar;
 use azr_core::island::timer::{Phase, Timer};
 use azr_core::notch::glance;
 use azr_core::notch::state::{self, motion, Event, Live, Look, Mode, OpenOn, Size, Tab, View};

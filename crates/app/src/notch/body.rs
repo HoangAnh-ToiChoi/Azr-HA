@@ -72,7 +72,7 @@ impl Body {
     ) -> windows_core::Result<Body> {
         let stage = comp.CreateContainerVisual()?;
         root.Children()?.InsertAtTop(&stage)?;
-        let mut panel = GlassPanel::new(comp, &stage, glass_params(15.0 * dpi))?;
+        let panel = GlassPanel::new(comp, &stage, glass_params(15.0 * dpi))?;
         panel.set_tier(tier)?;
         let ear = (13.0 * dpi).ceil();
         let make_ear = |left: bool| -> windows_core::Result<(

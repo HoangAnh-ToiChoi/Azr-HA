@@ -60,9 +60,10 @@ const TRAY_CONTEXT_OPEN: usize = 92_000;
 const TRAY_CONTEXT_CLOSE: usize = 92_001;
 const TRAY_CARD: Card = Card {
     radius: 10.0,
-    pad: 4.0,
+    pad: 8.0,
     min_w: 150.0,
 };
+const TRAY_MENU_GAP: f32 = 8.0;
 const NATIVE0: u32 = 50;
 const NATIVE_CMD: usize = 100_000;
 
@@ -1773,7 +1774,7 @@ impl Bar {
                 gfx,
                 items,
                 self.popup.rect.0 + x as i32,
-                top,
+                top + (TRAY_MENU_GAP * self.dpi).round() as i32,
                 TRAY_CARD,
             )
         } else {
@@ -2219,7 +2220,7 @@ impl Bar {
             501 => keys::chord(&[keys::CTRL, 0xBB]),
             502 => keys::chord(&[keys::CTRL, 0xBD]),
             503 => keys::chord(&[keys::CTRL, 0x30]),
-            700 => launch::open("https://github.com/Ericismee/Azr/issues/4"),
+            700 => launch::open("https://github.com/HoangAnh-ToiChoi/Azr-HA/issues"),
             _ => {}
         }
     }

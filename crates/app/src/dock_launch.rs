@@ -1,14 +1,10 @@
 //! Dock click on an app that has no window: launch it, falling back through
 //! better candidates (installed shortcut, Squirrel Update.exe) when the raw
 //! EXE is rejected by Windows.
-use azr_platform::{apps, launch, log};
+use azr_platform::{launch, log};
 
 pub fn open(path: &str, name: &str) {
-    let installed = apps::snapshot()
-        .into_iter()
-        .map(|app| (app.name, app.path))
-        .collect();
-    launch::open_with_fallbacks(path.to_owned(), name.to_owned(), installed);
+    launch::open_with_fallbacks(path.to_owned(), name.to_owned());
     // Keep Launchpad/Spotlight ordering fed, as the old spotlight::open_app did.
     crate::spotlight::record_usage(path, false);
 }

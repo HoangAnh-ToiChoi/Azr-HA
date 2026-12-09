@@ -83,6 +83,28 @@ fn fullscreen_frame(frame: RECT, monitor: RECT, maximized: bool, style: u32) -> 
 struct Foreground {
     frame: RECT,
     fullscreen: bool,
+    exclusive_candidate: bool,
+}
+
+fn exclusive_candidate_frame(frame: RECT, monitor: RECT, maximized: bool, style: u32) -> bool {
+    let captioned = style & WS_CAPTION.0 == WS_CAPTION.0;
+    let resizable = style & WS_THICKFRAME.0 != 0;
+    let (mw, mh) = (monitor.right - monitor.left, monitor.bottom - monitor.top);
+    if captioned || (maximized && resizable) || mw <= 0 || mh <= 0 {
+        return false;
+    }
+    let (left, top) = (frame.left.max(monitor.left), frame.top.max(monitor.top));
+    let (right, bottom) = (
+        frame.right.min(monitor.right),
+        frame.bottom.min(monitor.bottom),
+    );
+    let (w, h) = ((right - left).max(0) as i64, (bottom - top).max(0) as i64);
+    let monitor_area = mw as i64 * mh as i64;
+    let fills_axis = w * 100 >= mw as i64 * 65 || h * 100 >= mh as i64 * 65;
+    // Accept letterboxed and pillarboxed game surfaces without assuming one
+    // monitor ratio: common 4:3 through ultrawide modes fill one axis, while
+    // ordinary floating windows cover too little of the monitor.
+    fills_axis && w * h * 100 >= monitor_area * 20
 }
 
 fn on_monitor(fg: isize, monitor: HMONITOR) -> Option<Foreground> {
@@ -115,18 +137,29 @@ fn on_monitor(fg: isize, monitor: HMONITOR) -> Option<Foreground> {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let fullscreen = GetMonitorInfoW(monitor, &mut info).as_bool()
-            && fullscreen_frame(frame, info.rcMonitor, maximized, style);
+        let got_monitor = GetMonitorInfoW(monitor, &mut info).as_bool();
+        let fullscreen = got_monitor && fullscreen_frame(frame, info.rcMonitor, maximized, style);
+        let exclusive_candidate =
+            got_monitor && exclusive_candidate_frame(frame, info.rcMonitor, maximized, style);
         if !fullscreen && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
             return None;
         }
-        Some(Foreground { frame, fullscreen })
+        Some(Foreground {
+            frame,
+            fullscreen,
+            exclusive_candidate,
+        })
     }
 }
 
 pub fn foreground_fullscreen(fg: isize) -> bool {
     let monitor = unsafe { MonitorFromWindow(HWND(fg as *mut _), MONITOR_DEFAULTTONULL) };
     on_monitor(fg, monitor).is_some_and(|window| window.fullscreen)
+}
+
+pub fn foreground_exclusive_candidate(fg: isize) -> bool {
+    let monitor = unsafe { MonitorFromWindow(HWND(fg as *mut _), MONITOR_DEFAULTTONULL) };
+    on_monitor(fg, monitor).is_some_and(|window| window.exclusive_candidate)
 }
 
 pub fn primary_fullscreen(fg: isize) -> bool {

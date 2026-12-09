@@ -99,7 +99,7 @@ fn offset_of(w: HWND) -> (i32, i32) {
 }
 
 /// A parked window must never keep keyboard focus off-screen.
-fn give_up_foreground(w: HWND) {
+pub fn give_up_foreground(w: HWND) {
     unsafe {
         if GetForegroundWindow() == w {
             let shell = GetShellWindow();

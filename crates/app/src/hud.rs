@@ -8,7 +8,7 @@ use azr_platform::icons::Bitmap;
 use azr_platform::text::{self, Style};
 use azr_platform::{audio, brightness, log, osd, sys};
 use azr_ui::gfx::Gfx;
-use azr_ui::glass::{GlassParams, Tier};
+use azr_ui::glass::Tier;
 use azr_ui::host::Host;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;

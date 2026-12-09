@@ -6,7 +6,7 @@ use windows::UI::Composition::{
 use windows_core::{Interface, Result, HSTRING};
 use windows_numerics::{Vector2, Vector3};
 
-pub const STAGE_SWAP_MS: u32 = 340;
+pub const STAGE_SWAP_MS: u32 = 500;
 pub const STRIP_SLIDE_MS: u32 = 240;
 pub const CARD_HOVER_MS: u32 = 160;
 pub const SWITCHER_MOVE_MS: u32 = 90;

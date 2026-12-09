@@ -5,7 +5,7 @@ use std::time::Duration;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 pub const WM_STATUS: u32 = WM_APP + 77;
-pub const RELEASES: &str = "https://github.com/Ericismee/Azr/releases/latest";
+pub const RELEASES: &str = "https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest";
 
 #[derive(Clone)]
 pub enum Status {

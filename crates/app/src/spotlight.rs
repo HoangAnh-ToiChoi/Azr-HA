@@ -313,6 +313,14 @@ thread_local! {
     static CTL: RefCell<Option<Ctl>> = const { RefCell::new(None) };
 }
 
+/// Longest search query kept (typing or pasting more is ignored).
+const MAX_QUERY: usize = 256;
+
+thread_local! {
+    /// Committed query text while an IME composition is in progress.
+    static IME_BASE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 fn with_spot<R>(f: impl FnOnce(&mut Spot) -> R) -> Option<R> {
     SPOT.with(|c| {
         c.try_borrow_mut()
@@ -474,6 +482,11 @@ fn toggle_mode_with_fullscreen(mode: Mode, allow_fullscreen: bool) {
                 let root = s.popup.root().clone();
                 let _ = root.SetOpacity(0.0);
                 s.popup.show_active();
+                // Windows sometimes refuses the focus change; take it so typing works at once.
+                let h = s.popup.hwnd.0 as isize;
+                if azr_platform::wins::focus::foreground() != h {
+                    azr_platform::wins::focus::force_foreground(h);
+                }
                 let _ = crate::motion::scalar(&s.comp, &root, "Opacity", 0.0, 1.0, 80);
                 let _ = root.SetOpacity(1.0);
             });
@@ -3204,7 +3217,9 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         if std::mem::take(&mut s.query_selected) {
                             s.query.clear();
                         }
-                        s.query.push(ch);
+                        if s.query.chars().count() < MAX_QUERY {
+                            s.query.push(ch);
+                        }
                         s.query_changed();
                     });
                 }
@@ -3510,9 +3525,44 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
-        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
+        // Vietnamese/IME text is drawn inline in the field (same font), not in the IME's own box.
+        WM_IME_SETCONTEXT => DefWindowProcW(hwnd, msg, wp, LPARAM(lp.0 & !0x8000_0000)),
+        WM_IME_STARTCOMPOSITION => {
             with_spot(|s| s.sync_ime_caret(s.panel_rect(), s.geo.h / 2.0));
-            DefWindowProcW(hwnd, msg, wp, lp)
+            LRESULT(0)
+        }
+        WM_IME_COMPOSITION => {
+            let result = azr_platform::ime::composition(hwnd, true).filter(|_| lp.0 & 0x800 != 0);
+            let typing = azr_platform::ime::composition(hwnd, false).filter(|_| lp.0 & 0x8 != 0);
+            with_spot(|s| {
+                let base = IME_BASE.with(|b| {
+                    let mut b = b.borrow_mut();
+                    if b.is_none() && std::mem::take(&mut s.query_selected) {
+                        s.query.clear();
+                    }
+                    let base = b.get_or_insert_with(|| s.query.clone());
+                    base.push_str(result.as_deref().unwrap_or(""));
+                    base.clone()
+                });
+                s.query = base + typing.as_deref().unwrap_or("");
+                if let Some((i, _)) = s.query.char_indices().nth(MAX_QUERY) {
+                    s.query.truncate(i);
+                }
+                s.query_changed();
+                s.sync_ime_caret(s.panel_rect(), s.geo.h / 2.0);
+            });
+            LRESULT(0)
+        }
+        WM_IME_ENDCOMPOSITION => {
+            if let Some(base) = IME_BASE.with(|b| b.borrow_mut().take()) {
+                with_spot(|s| {
+                    if s.query != base {
+                        s.query = base;
+                        s.query_changed();
+                    }
+                });
+            }
+            LRESULT(0)
         }
         WM_ACTIVATE => {
             if (wp.0 & 0xFFFF) == 0 {
