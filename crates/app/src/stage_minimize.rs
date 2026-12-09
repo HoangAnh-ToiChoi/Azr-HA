@@ -4,7 +4,7 @@
 //! Wiring lives in `stage.rs`; every decision is taken in `azr_core::stage`.
 
 use super::*;
-use azr_core::stage::minimizes_to_park;
+use azr_core::stage::{minimize_route, minimizes_to_park, MinimizeRoute, MinimizeSource};
 use azr_core::winrect::{minimize_slide_start, slide_in_rects};
 use std::time::{Duration, Instant};
 
@@ -276,7 +276,17 @@ impl St {
         if self.min.guard < soon {
             self.min.guard = soon;
         }
-        if !prefs::get().stage_minimize_to_queue {
+        let source = if crate::minimize_source::from_dock(hwnd) {
+            MinimizeSource::Dock
+        } else {
+            MinimizeSource::Other
+        };
+        let to_queue = prefs::get().stage_minimize_to_queue;
+        if minimize_route(source, to_queue) == MinimizeRoute::Dock {
+            if source == MinimizeSource::Dock && to_queue {
+                // Dock-made minimize: stays a plain minimize, echoes are ignored.
+                self.min.own.push((hwnd, Instant::now()));
+            }
             return;
         }
         // Capture before Windows finishes minimizing the window. The worker

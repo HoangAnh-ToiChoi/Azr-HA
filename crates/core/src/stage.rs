@@ -4,6 +4,44 @@ pub const MAX_STRIP: usize = 6;
 /// "show desktop" (Win+M) and park nothing.
 pub const BURST_MS: u64 = 150;
 
+/// Who started a minimize.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinimizeSource {
+    /// Azr's Dock (click on the icon of the foreground app).
+    Dock,
+    /// Title bar button, keyboard, anything else.
+    Other,
+}
+
+/// Where a minimized window ends up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinimizeRoute {
+    /// The right Stage queue.
+    Queue,
+    /// A normal minimize into the Dock.
+    Dock,
+}
+
+/// Only a non-Dock minimize with "minimize sends to queue" on goes to the queue.
+pub fn minimize_route(source: MinimizeSource, minimize_to_queue: bool) -> MinimizeRoute {
+    match (source, minimize_to_queue) {
+        (MinimizeSource::Other, true) => MinimizeRoute::Queue,
+        _ => MinimizeRoute::Dock,
+    }
+}
+
+/// Whether window snapshots must be kept for minimize animations: effects are
+/// on (`min_effect` < 2), or Stage routes title-bar minimizes to the queue so
+/// Dock-click minimizes still need their own animation.
+pub fn needs_dock_snapshot(
+    anim: bool,
+    min_effect: u8,
+    minimize_to_queue: bool,
+    stage_on: bool,
+) -> bool {
+    (anim && min_effect < 2) || (stage_on && minimize_to_queue)
+}
+
 /// Which minimized windows go into the queue, given `(hwnd, time_ms)` events.
 /// A window minimized within [`BURST_MS`] of another window is part of a
 /// Win+M / show-desktop burst and stays minimized.

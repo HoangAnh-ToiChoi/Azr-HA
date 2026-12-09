@@ -13,6 +13,7 @@ mod macshortcuts;
 mod mainwin;
 mod menubar;
 mod menulogo;
+mod minimize_source;
 mod mission;
 mod motion;
 mod netmenu;

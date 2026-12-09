@@ -81,6 +81,18 @@ fn enabled() -> bool {
     !crate::fullscreen::active() && p.anim && p.min_effect < 2
 }
 
+/// Stage sends title-bar minimizes to the queue, so Dock minimizes need snapshots even if effects are off.
+fn capture_wanted() -> bool {
+    let p = prefs::get();
+    !crate::fullscreen::active()
+        && azr_core::stage::needs_dock_snapshot(
+            p.anim,
+            p.min_effect,
+            p.stage_minimize_to_queue,
+            p.stage,
+        )
+}
+
 fn genie_on() -> bool {
     prefs::get().min_effect == 0
 }
@@ -167,7 +179,7 @@ pub fn init(host: &Host) -> windows_core::Result<()> {
         prefs::listen(hwnd);
         tracker::install(noop);
         tracker::install_fx(hook);
-        if enabled() {
+        if capture_wanted() {
             SetTimer(Some(hwnd), T_REFRESH, 4000, None);
             let fg = focus::foreground();
             if eligible(fg) {
@@ -659,7 +671,7 @@ impl Fx {
         let h = self.current;
         if self.capture_pending
             || h == 0
-            || !enabled()
+            || !capture_wanted()
             || !eligible(h)
             || focus::is_minimized(h)
             || park::is_parked(h)
@@ -693,7 +705,7 @@ impl Fx {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         let Some((h, shot)) = result else { return };
-        if h != self.current || !enabled() || !focus::is_alive(h) {
+        if h != self.current || !capture_wanted() || !focus::is_alive(h) {
             return;
         }
         if let Ok(surface) = self
@@ -719,7 +731,9 @@ impl Fx {
 
     fn on_event(&mut self, event: u32, h: isize) {
         self.on_look_event(event, h);
-        if !enabled() {
+        // A Dock-click minimize always plays the Dock animation (Stage mode).
+        let dock_min = event == tracker::EV_MINIMIZE_START && crate::minimize_source::from_dock(h);
+        if !capture_wanted() && !dock_min {
             return;
         }
         match event {
@@ -736,7 +750,7 @@ impl Fx {
             },
             tracker::EV_MINIMIZE_START => {
                 if let Some(s) = &self.snap {
-                    if s.hwnd == h && self.pending_restore.is_none() {
+                    if s.hwnd == h && self.pending_restore.is_none() && (enabled() || dock_min) {
                         let (surface, rect) = (s.surface.clone(), s.rect);
                         crate::dock::reveal_for(START_DELAY + Kind::Minimize.ms() + 450);
                         let icon = self.icon_rect(h);
@@ -976,7 +990,7 @@ impl Fx {
             self.hide_shadow();
         }
         unsafe {
-            if enabled() {
+            if capture_wanted() {
                 SetTimer(Some(self.hwnd), T_REFRESH, 4000, None);
                 if self.current == 0 {
                     let fg = focus::foreground();

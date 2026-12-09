@@ -2,7 +2,55 @@
 //! screen, where minimized apps go, what happens when the queue is full, plus
 //! the window-position maths used when a window leaves and re-enters the screen.
 
-use azr_core::stage::{minimizes_to_park, Stage};
+use azr_core::stage::{
+    minimize_route, minimizes_to_park, needs_dock_snapshot, MinimizeRoute, MinimizeSource, Stage,
+};
+
+#[test]
+fn windows_effect_with_queue_option_still_needs_a_dock_snapshot() {
+    assert!(needs_dock_snapshot(true, 2, true, true));
+    assert!(needs_dock_snapshot(false, 2, true, true));
+}
+
+#[test]
+fn no_snapshots_when_effects_off_and_queue_option_off() {
+    assert!(!needs_dock_snapshot(true, 2, false, true));
+    assert!(!needs_dock_snapshot(false, 0, true, false));
+}
+
+#[test]
+fn effects_on_always_need_snapshots() {
+    assert!(needs_dock_snapshot(true, 0, false, false));
+    assert!(needs_dock_snapshot(true, 1, false, true));
+}
+
+#[test]
+fn title_bar_minimize_goes_to_the_queue() {
+    assert_eq!(
+        minimize_route(MinimizeSource::Other, true),
+        MinimizeRoute::Queue
+    );
+}
+
+#[test]
+fn dock_click_minimize_goes_to_the_dock() {
+    assert_eq!(
+        minimize_route(MinimizeSource::Dock, true),
+        MinimizeRoute::Dock
+    );
+}
+
+#[test]
+fn with_the_option_off_every_minimize_goes_to_the_dock() {
+    assert_eq!(
+        minimize_route(MinimizeSource::Other, false),
+        MinimizeRoute::Dock
+    );
+    assert_eq!(
+        minimize_route(MinimizeSource::Dock, false),
+        MinimizeRoute::Dock
+    );
+}
 use azr_core::winrect::{
     keep_title_bar_reachable, screen_to_workspace, shift, slide_in_rects, unshift,
     workspace_offset, workspace_to_screen,

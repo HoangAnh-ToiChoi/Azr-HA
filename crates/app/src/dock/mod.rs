@@ -1833,6 +1833,10 @@ impl Dock {
                     .or_else(|| live().next());
 
                 if let Some(target) = target.filter(|_| !new_window) {
+                    if visible == Some(target) && !focus::is_minimized(target) {
+                        // Foreground click minimizes: tell Stage/fx it came from the Dock.
+                        crate::minimize_source::mark_dock(target);
+                    }
                     if !self.activate_target(target) {
                         if task_manager && visible.is_none() {
                             launch::task_manager();
