@@ -178,7 +178,7 @@ pub fn size(l: Look, dpi: f32) -> Size {
         View::Compact(Activity::Lyrics) => (420.0, 38.0, 19.0),
         View::Compact(Activity::Glance) => (220.0, 30.0, 15.0),
         // Media gets a taller island so the video/cover thumbnail is readable.
-        View::Compact(Activity::GlanceMedia) => (240.0, 38.0, 19.0),
+        View::Compact(Activity::GlanceMedia) => (330.0, 38.0, 19.0),
         View::Compact(Activity::Music) => (292.0, 38.0, 19.0),
         View::Compact(Activity::Download) => (300.0, 36.0, 18.0),
         View::Compact(Activity::Player) => (540.0, 100.0, 30.0),
@@ -476,6 +476,12 @@ mod tests {
             ..greeting_live()
         };
         assert_eq!(activity(&paused_briefly), Some(Activity::GlanceMedia));
+    }
+
+    #[test]
+    fn video_title_has_room_to_read_in_the_island() {
+        let m = size(look(Mode::Rest, Some(Activity::GlanceMedia)), 1.0);
+        assert!(m.w >= 320.0, "only {} wide", m.w);
     }
 
     #[test]

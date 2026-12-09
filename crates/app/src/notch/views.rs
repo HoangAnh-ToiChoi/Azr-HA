@@ -1152,7 +1152,7 @@ fn compact_glance_media(
     let bx = f.x0 + f.w - p.px(22.0);
     let n0 = kids(c);
     let sym = if m.playing { Sym::Pause } else { Sym::Play };
-    p.sym(c, sym, bx, cy, 12.0, WHITE, 0.95);
+    p.sym(c, sym, bx, cy, 14.0, WHITE, 1.0);
     regions.push(Region {
         x: bx - hit / 2.0,
         y: cy - hit / 2.0,
@@ -1163,21 +1163,21 @@ fn compact_glance_media(
     });
     let lx = ax + a + p.px(8.0);
     let lw = bx - hit / 2.0 - p.px(6.0) - lx;
-    let th = p.px(12.5) * 1.3;
+    let th = p.px(13.5) * 1.3;
     p.text(
         c,
         &p.fit(
             &azr_core::notch::glance::media_label(m.title, m.artist, crate::prefs::get().lang),
-            12.5,
-            600,
+            13.5,
+            700,
             lw,
         ),
         lx,
         cy - th / 2.0,
-        12.5,
-        600,
+        13.5,
+        700,
         WHITE,
-        0.95,
+        1.0,
         Anchor::Left,
         lw + p.px(2.0),
     );
