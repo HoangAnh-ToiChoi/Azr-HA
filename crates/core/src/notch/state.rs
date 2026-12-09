@@ -175,8 +175,11 @@ pub const PEEK_GROW: (f32, f32) = (16.0, 4.0);
 pub fn size(l: Look, dpi: f32) -> Size {
     let (mut w, mut h, mut r): (f32, f32, f32) = match l.view {
         View::Rest => (184.0, 30.0, 15.0),
-        View::Compact(Activity::Lyrics) => (420.0, 32.0, 16.0),
-        View::Compact(Activity::Glance | Activity::GlanceMedia) => (220.0, 30.0, 15.0),
+        View::Compact(Activity::Lyrics) => (420.0, 38.0, 19.0),
+        View::Compact(Activity::Glance) => (220.0, 30.0, 15.0),
+        // Media gets a taller island so the video/cover thumbnail is readable.
+        View::Compact(Activity::GlanceMedia) => (240.0, 38.0, 19.0),
+        View::Compact(Activity::Music) => (292.0, 38.0, 19.0),
         View::Compact(Activity::Download) => (300.0, 36.0, 18.0),
         View::Compact(Activity::Player) => (540.0, 100.0, 30.0),
         View::Compact(_) => (292.0, 30.0, 15.0),
@@ -229,6 +232,28 @@ pub mod motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playing_media_makes_the_island_tall_enough_for_a_big_thumbnail() {
+        for act in [Activity::Music, Activity::GlanceMedia] {
+            let s = size(
+                Look {
+                    view: View::Compact(act),
+                    peek: false,
+                },
+                1.0,
+            );
+            assert!(s.h >= 38.0, "{act:?} is only {} tall", s.h);
+        }
+        let glance = size(
+            Look {
+                view: View::Compact(Activity::Glance),
+                peek: false,
+            },
+            1.0,
+        );
+        assert_eq!(glance.h, 30.0);
+    }
 
     #[test]
     fn hover_peeks_then_dwell_opens_play_and_leaving_closes() {
@@ -454,11 +479,11 @@ mod tests {
     }
 
     #[test]
-    fn greeting_mode_keeps_its_size_while_playing() {
+    fn greeting_mode_grows_for_the_video_thumbnail_while_playing() {
         for peek in [Mode::Rest, Mode::Peek] {
             let g = size(look(peek, Some(Activity::Glance)), 1.5);
             let m = size(look(peek, Some(Activity::GlanceMedia)), 1.5);
-            assert_eq!(g, m);
+            assert!(m.h > g.h && m.w >= g.w);
         }
     }
 
@@ -569,7 +594,7 @@ mod tests {
         );
         let music = size(look(Mode::Rest, Some(Activity::Music)), 1.0);
         let lyr = size(look(Mode::Rest, Some(Activity::Lyrics)), 1.0);
-        assert!(music.w > rest.w && music.h == rest.h);
+        assert!(music.w > rest.w && music.h > rest.h);
         assert!(
             lyr.w > music.w && lyr.h >= music.h && lyr.h < 40.0,
             "lirik ringkas: satu baris yang lebih lebar"

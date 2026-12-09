@@ -186,7 +186,9 @@ pub fn draw(
         View::Compact(Activity::Charging) => compact_charging(p, c, f, d),
         View::Compact(Activity::Glance) => compact_glance(p, c, f, d),
         View::Compact(Activity::GlanceMedia) => compact_glance_media(p, c, f, d, regions),
-        View::Compact(Activity::Music) => compact_music(p, c, f, d, live, f.h),
+        View::Compact(Activity::Music) => {
+            compact_music(p, c, f, d, live, f.h);
+        }
         View::Compact(Activity::Lyrics) => compact_lyrics(p, c, f, d, live),
         View::Compact(Activity::Shelf) => compact_shelf(p, c, f, d),
         View::Compact(Activity::Download) => compact_download(p, c, f, d),
@@ -654,8 +656,8 @@ fn current_line(d: &Data) -> String {
 }
 
 fn compact_lyrics(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, live: &mut Live) {
-    compact_music(p, c, f, d, live, f.h);
-    let left = f.x0 + p.px(12.0 + 20.0 + 10.0);
+    let art_w = compact_music(p, c, f, d, live, f.h);
+    let left = f.x0 + p.px(12.0 + 10.0) + art_w;
     let right = f.x0 + f.w - p.px(14.0 + 27.0 + 10.0);
     let max = (right - left).max(p.px(20.0));
     let line = current_line(d);
@@ -776,35 +778,10 @@ fn compact_music(
     d: &Data,
     live: &mut Live,
     row_h: f32,
-) {
-    let Some(m) = &d.media else { return };
+) -> f32 {
+    let Some(m) = &d.media else { return 0.0 };
     let cy = row_h / 2.0;
-    let a = p.px(20.0);
-    match m.art {
-        Some(s) => {
-            p.image(c, s, f.x0 + p.px(12.0), cy - a / 2.0, a, a, p.px(6.0));
-        }
-        None => {
-            p.rect(
-                c,
-                f.x0 + p.px(12.0),
-                cy - a / 2.0,
-                a,
-                a,
-                p.px(6.0),
-                white(40),
-            );
-            p.sym(
-                c,
-                Sym::Note,
-                f.x0 + p.px(12.0) + a / 2.0,
-                cy,
-                12.0,
-                WHITE,
-                0.8,
-            );
-        }
-    }
+    let art_w = thumb(p, c, m.art, f.x0 + p.px(12.0), cy, row_h);
     let rgb = accent_or(m.tint);
     let (bw, gap, bh) = (p.px(3.0), p.px(3.0), p.px(14.0));
     let right = f.x0 + f.w - p.px(14.0);
@@ -837,6 +814,7 @@ fn compact_music(
             live.bars.push(v);
         }
     }
+    art_w
 }
 
 fn mmss(ms: i64) -> String {
@@ -1102,37 +1080,61 @@ fn compact_glance(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
         );
         return;
     }
-    let left = f.x0 + p.px(14.0);
-    let icon_w = match item {
-        Item::Battery => {
-            let (pct, ch) = d.battery.unwrap_or((0, false));
-            p.battery(c, left, cy, pct, ch)
-        }
-        _ => {
-            let sym = if *item == Item::Clock {
-                Sym::Clock
-            } else {
-                Sym::Calendar
-            };
-            p.sym(c, sym, left + p.px(8.0), cy, 15.0, WHITE, 0.9);
-            p.px(16.0)
-        }
-    };
-    let right = f.x0 + f.w - p.px(16.0);
-    let max = right - (left + icon_w + p.px(10.0));
-    let shown = p.fit(text, 12.5, 600, max);
+    let icon_w = p.px(if *item == Item::Battery { 24.0 } else { 16.0 });
+    let text_w = p.measure(text, 12.5, 600);
+    let row =
+        azr_core::notch::glance::centered_row(f.x0, f.w, p.px(16.0), icon_w, p.px(8.0), text_w);
+    if *item == Item::Battery {
+        let (pct, ch) = d.battery.unwrap_or((0, false));
+        p.battery(c, row.icon_x, cy, pct, ch);
+    } else {
+        let sym = if *item == Item::Clock {
+            Sym::Clock
+        } else {
+            Sym::Calendar
+        };
+        p.sym(c, sym, row.icon_x + icon_w / 2.0, cy, 15.0, WHITE, 0.9);
+    }
+    let shown = p.fit(text, 12.5, 600, row.text_max);
     p.text(
         c,
         &shown,
-        right,
+        row.text_x,
         cy - th / 2.0,
         12.5,
         600,
         WHITE,
         0.95,
-        Anchor::Right,
-        max + p.px(2.0),
+        Anchor::Left,
+        row.text_max + p.px(2.0),
     );
+}
+
+/// Media thumbnail filling the island height: 16:9 for videos, square for covers.
+/// Returns its width.
+fn thumb(
+    p: &mut Painter,
+    c: &ContainerVisual,
+    art: Option<&CompositionDrawingSurface>,
+    x: f32,
+    cy: f32,
+    frame_h: f32,
+) -> f32 {
+    let aspect = art
+        .and_then(|s| s.Size().ok())
+        .map_or(1.0, |z| z.Width / z.Height);
+    let (w, h) = azr_core::notch::glance::thumb_box(frame_h, p.px(5.0), aspect);
+    let r = p.px(7.0);
+    match art {
+        Some(s) => {
+            p.image(c, s, x, cy - h / 2.0, w, h, r);
+        }
+        None => {
+            p.rect(c, x, cy - h / 2.0, w, h, r, white(40));
+            p.sym(c, Sym::Note, x + w / 2.0, cy, 13.0, WHITE, 0.8);
+        }
+    }
+    w
 }
 
 fn compact_glance_media(
@@ -1144,19 +1146,8 @@ fn compact_glance_media(
 ) {
     let Some(m) = &d.media else { return };
     let cy = f.h / 2.0;
-    // Rounded square, not a circle: video thumbnails stay readable.
-    let a = p.px(24.0);
-    let r = p.px(6.0);
-    let ax = f.x0 + p.px(8.0);
-    match m.art {
-        Some(s) => {
-            p.image(c, s, ax, cy - a / 2.0, a, a, r);
-        }
-        None => {
-            p.rect(c, ax, cy - a / 2.0, a, a, r, white(40));
-            p.sym(c, Sym::Note, ax + a / 2.0, cy, 12.0, WHITE, 0.8);
-        }
-    }
+    let ax = f.x0 + p.px(12.0);
+    let a = thumb(p, c, m.art, ax, cy, f.h);
     let hit = p.px(24.0);
     let bx = f.x0 + f.w - p.px(22.0);
     let n0 = kids(c);

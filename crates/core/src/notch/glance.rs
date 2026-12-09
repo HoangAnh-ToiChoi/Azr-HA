@@ -103,9 +103,81 @@ pub fn media_label(title: &str, artist: &str, lang: Lang) -> String {
     }
 }
 
+/// Where the icon and the text of an info row go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Row {
+    pub icon_x: f32,
+    pub text_x: f32,
+    pub text_max: f32,
+}
+
+/// Centers `[icon][gap][text]` in the island; text that does not fit is
+/// given the room left after the side padding.
+pub fn centered_row(x0: f32, w: f32, pad: f32, icon_w: f32, gap: f32, text_w: f32) -> Row {
+    let text_max = (w - 2.0 * pad - icon_w - gap).max(0.0);
+    let total = icon_w + gap + text_w.min(text_max);
+    let icon_x = x0 + (w - total) / 2.0;
+    Row {
+        icon_x,
+        text_x: icon_x + icon_w + gap,
+        text_max,
+    }
+}
+
+/// Thumbnail box filling the island height: square for covers, up to 16:9 for videos.
+pub fn thumb_box(frame_h: f32, pad: f32, aspect: f32) -> (f32, f32) {
+    let h = (frame_h - 2.0 * pad).max(0.0);
+    let aspect = if aspect.is_finite() {
+        aspect.clamp(1.0, 16.0 / 9.0)
+    } else {
+        1.0
+    };
+    (h * aspect, h)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_icon_and_time_sit_centered_in_the_island() {
+        // Island 200 wide at x=100; icon 16, gap 8, text 40 -> group 64 wide.
+        let r = centered_row(100.0, 200.0, 14.0, 16.0, 8.0, 40.0);
+        assert_eq!(r.icon_x, 100.0 + (200.0 - 64.0) / 2.0);
+        assert_eq!(r.text_x, r.icon_x + 24.0);
+        let left_gap = r.icon_x - 100.0;
+        let right_gap = 300.0 - (r.text_x + 40.0);
+        assert_eq!(left_gap, right_gap);
+    }
+
+    #[test]
+    fn long_text_shrinks_but_keeps_the_side_padding() {
+        let r = centered_row(0.0, 100.0, 10.0, 16.0, 8.0, 500.0);
+        assert_eq!(r.text_max, 100.0 - 20.0 - 16.0 - 8.0);
+        assert_eq!(r.icon_x, 10.0);
+    }
+
+    #[test]
+    fn island_too_narrow_never_gives_negative_text_room() {
+        let r = centered_row(0.0, 20.0, 10.0, 16.0, 8.0, 30.0);
+        assert_eq!(r.text_max, 0.0);
+    }
+
+    #[test]
+    fn video_thumbnail_gets_a_wide_box_filling_the_island_height() {
+        let (w, h) = thumb_box(32.0, 4.0, 16.0 / 9.0);
+        assert_eq!(h, 24.0);
+        assert!((w - 24.0 * 16.0 / 9.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn album_cover_stays_square_and_odd_shapes_are_clamped() {
+        assert_eq!(thumb_box(32.0, 4.0, 1.0), (24.0, 24.0));
+        assert_eq!(thumb_box(32.0, 4.0, 0.5), (24.0, 24.0));
+        let (w, _) = thumb_box(32.0, 4.0, 5.0);
+        assert!((w - 24.0 * 16.0 / 9.0).abs() < 0.01);
+        assert_eq!(thumb_box(32.0, 4.0, f32::NAN), (24.0, 24.0));
+    }
 
     #[test]
     fn rotation_skips_battery_on_desktops_and_wraps() {

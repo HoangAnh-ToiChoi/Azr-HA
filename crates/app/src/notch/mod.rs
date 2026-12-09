@@ -821,6 +821,12 @@ impl Notch {
     }
 
     fn rotate_glance(&mut self) {
+        // Re-read the battery each turn so the island matches the menu bar.
+        let b = sys::battery();
+        if b.map(|x| x.1) != self.battery.map(|x| x.1) {
+            return self.on_power();
+        }
+        self.battery = b;
         let n = self.glance_items().len();
         self.glance_idx = glance::next(self.glance_idx, n);
         if !crate::prefs::get().anim {
