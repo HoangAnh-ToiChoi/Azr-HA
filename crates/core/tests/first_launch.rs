@@ -6,19 +6,19 @@ use azr_core::widgets::{self, Kind};
 #[test]
 fn fresh_settings_match_the_desktop_preset_without_changing_legacy_defaults() {
     let fresh = Settings::first_launch();
-    assert_eq!(fresh.lang, Lang::En);
+    assert_eq!(fresh.lang, Lang::Vi);
     assert_eq!(fresh.theme, Theme::Dark);
     assert_eq!(fresh.dock, Behavior::Smart);
     assert_eq!(
         (fresh.dock_size, fresh.dock_opacity, fresh.dock_hide_delay),
-        (38, 19, 3)
+        (45, 19, 3)
     );
     assert_eq!(
         (fresh.widget_style, fresh.launchpad_icon, fresh.main_display),
-        (1, 1, 0)
+        (1, 3, 0)
     );
-    assert!(!fresh.takeover && fresh.notch_enabled && fresh.overview_alt_tab);
-    assert!(!fresh.quick_power_actions && !fresh.clipboard_history && !fresh.autostart);
+    assert!(fresh.takeover && fresh.notch_enabled && fresh.overview_alt_tab);
+    assert!(fresh.quick_power_actions && !fresh.clipboard_history && fresh.autostart);
     assert_eq!(Settings::parse(&fresh.serialize()), fresh);
     assert_eq!(Settings::parse("dock_size=62").dock_size, 62);
     assert!(!Settings::parse("dock_size=62").takeover);

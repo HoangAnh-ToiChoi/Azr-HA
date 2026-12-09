@@ -471,18 +471,29 @@ impl Default for Settings {
 
 impl Settings {
     pub fn first_launch() -> Self {
+        // The fork owner's setup, except the Window manager page (left as upstream)
+        // and machine/person-specific values (greeting name, main display).
         Self {
-            notch: Behavior::Overlay,
+            takeover: true,
+            autostart: true,
+            quick_power_actions: true,
+            notch: Behavior::Fixed,
             theme: Theme::Dark,
-            lang: Lang::En,
+            lang: Lang::Vi,
+            downloads_stack: false,
+            menubar_tray: true,
+            menu_logo: 2,
+            launchpad_key: 1,
+            notch_glance_media: true,
+            shortcuts: [crate::shortcuts::Chord::parse("2,32"), None, None],
             dock_opacity: 19,
             dock_blur: 15,
             icon_background: 1,
             dock_round: 41,
             notch_material: Material::Glass,
-            notch_round: 59,
-            dock_size: 38,
-            dock_gap: 6,
+            notch_round: 60,
+            dock_size: 45,
+            dock_gap: 4,
             dock_zoom: 124,
             dock_margin: 5,
             clock_24h: true,
@@ -494,7 +505,7 @@ impl Settings {
             stage_media: true,
             widget_style: 1,
             overview_alt_tab: true,
-            launchpad_icon: 1,
+            launchpad_icon: 3,
             ..Self::default()
         }
     }
@@ -1586,12 +1597,39 @@ mod operation_option_tests {
                 !s.stage_overflow_to_dock,
                 "full queue still returns to screen"
             );
+            assert_ne!(s.notch, Behavior::Maximized, "top bar mode is unchanged");
+        }
+        for s in [Settings::default(), Settings::parse("")] {
             assert!(
                 !s.notch_glance_media,
                 "greeting mode keeps the small music tile"
             );
-            assert_ne!(s.notch, Behavior::Maximized, "top bar mode is unchanged");
         }
+    }
+
+    #[test]
+    fn new_install_gets_the_owner_look_and_feel() {
+        let s = Settings::first_launch();
+        assert!(s.takeover && s.autostart && s.quick_power_actions);
+        assert_eq!(s.notch, Behavior::Fixed);
+        assert_eq!(s.lang, Lang::Vi);
+        assert_eq!((s.dock_size, s.dock_gap, s.notch_round), (45, 4, 60));
+        assert!(!s.downloads_stack && s.menubar_tray && s.notch_glance_media);
+        assert_eq!((s.menu_logo, s.launchpad_key, s.launchpad_icon), (2, 1, 3));
+        assert_eq!(s.shortcuts[0], crate::shortcuts::Chord::parse("2,32"));
+    }
+
+    #[test]
+    fn new_install_keeps_window_manager_off_and_nothing_personal() {
+        let s = Settings::first_launch();
+        assert!(!s.stage, "Stage Manager stays off");
+        assert!(!s.stage_minimize_to_queue && !s.stage_sequential);
+        assert_eq!(s.stage_screen_apps, 1);
+        assert!(
+            s.greet_name.as_str().is_empty(),
+            "greets with the Windows name"
+        );
+        assert_eq!(s.main_display, 0, "uses the primary screen");
     }
 
     #[test]
