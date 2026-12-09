@@ -400,6 +400,13 @@ pub fn shot_for(app: &str) -> Option<Bitmap> {
     with(|s| s.shots.get(&key_of(app)).cloned()).flatten()
 }
 
+/// True while Stage is sliding `path`'s app onto the screen. Only that app's
+/// own slide counts, so clicks on other apps are never held back.
+pub fn is_sliding(path: &str) -> bool {
+    let app = key_of(path);
+    with(|s| s.fly.as_ref().is_some_and(|f| f.show.contains(&app))).unwrap_or(false)
+}
+
 pub fn bring_app(path: &str) {
     log::line("stage", &format!("bring {path}"));
     with(|s| s.focus_app(&key_of(path), 0));

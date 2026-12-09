@@ -784,7 +784,8 @@ fn compact_music(
     let art_w = thumb(p, c, m.art, f.x0 + p.px(12.0), cy, row_h);
     let rgb = accent_or(m.tint);
     let (bw, gap, bh) = (p.px(3.0), p.px(3.0), p.px(14.0));
-    let right = f.x0 + f.w - p.px(14.0);
+    let (mic, cam) = d.privacy;
+    let right = f.x0 + f.w - p.px(14.0 + azr_core::notch::glance::privacy_inset(mic, cam));
     let x0 = right - 5.0 * bw - 4.0 * gap;
     for i in 0..5 {
         if let Some(v) = p.rect(
@@ -1149,7 +1150,8 @@ fn compact_glance_media(
     let ax = f.x0 + p.px(12.0);
     let a = thumb(p, c, m.art, ax, cy, f.h);
     let hit = p.px(24.0);
-    let bx = f.x0 + f.w - p.px(22.0);
+    let (mic, cam) = d.privacy;
+    let bx = f.x0 + f.w - p.px(22.0 + azr_core::notch::glance::privacy_inset(mic, cam));
     let n0 = kids(c);
     let sym = if m.playing { Sym::Pause } else { Sym::Play };
     p.sym(c, sym, bx, cy, 14.0, WHITE, 1.0);

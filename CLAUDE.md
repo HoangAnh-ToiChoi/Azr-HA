@@ -40,7 +40,7 @@ Cần sửa file trong danh sách → dừng lại, hỏi sếp.
    - Tầng 1 — hành vi người dùng: tên test kể tình huống, vd `minimizing_chrome_sends_it_to_the_strip`, `alt_tab_to_discord_keeps_chrome_on_screen`. Viết ở `crates/core` (đưa luật ra hàm thuần nếu đang nằm trong `app`).
    - Tầng 2 — kỹ thuật bên dưới: biên, lỗi, dữ liệu lạ (cửa sổ đã đóng, danh sách rỗng, vượt giới hạn cột, toạ độ âm, nhiều màn hình).
    - Test đặt trong `#[cfg(test)] mod tests` cùng file, hoặc `crates/core/tests/<chủ_đề>.rs` cho kịch bản dài.
-3. **Viết code tối thiểu cho test xanh.** Tái dùng hàm sẵn có; không copy-paste; một hàm làm một việc.
+3. **Viết code tối thiểu cho test xanh.** **Tái sử dụng là ưu tiên số 1** (sếp yêu cầu): trước khi viết hàm mới, tìm hàm/luồng sẵn có làm được việc đó (vd `stage::bring_app`, `park::is_parked`, `minimize_route`) và gọi lại; chỉ viết mới khi thật sự không có. Không copy-paste; một hàm làm một việc; luật mới đặt cạnh luật cùng loại trong `core`, không tạo file mới nếu file sẵn có đúng chủ đề.
 4. **Tự kiểm:** `cargo fmt --all -- --check` và `cargo test --locked --workspace` phải xanh (hook Stop tự chạy).
 5. **Review.** Chạy review độc lập (skill `code-review` hoặc subagent) trên diff. Sửa lỗi review chỉ ra rồi review lại.
    - **3 vòng review vẫn chưa qua → dừng, đổi hướng tiếp cận**, báo sếp lý do và hướng mới. Không cố vá tiếp.

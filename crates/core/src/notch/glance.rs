@@ -124,6 +124,15 @@ pub fn centered_row(x0: f32, w: f32, pad: f32, icon_w: f32, gap: f32, text_w: f3
     }
 }
 
+/// Extra right padding (dp) so content never touches the mic/camera dots
+/// drawn at the island's right edge (dots 6 wide, 9 apart, 7 from the edge).
+pub fn privacy_inset(mic: bool, cam: bool) -> f32 {
+    match (mic as u8) + (cam as u8) {
+        0 => 0.0,
+        n => 6.0 + 9.0 * n as f32,
+    }
+}
+
 /// Thumbnail box filling the island height: square for covers, up to 16:9 for videos.
 pub fn thumb_box(frame_h: f32, pad: f32, aspect: f32) -> (f32, f32) {
     let h = (frame_h - 2.0 * pad).max(0.0);
@@ -138,6 +147,13 @@ pub fn thumb_box(frame_h: f32, pad: f32, aspect: f32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mic_and_camera_dots_get_their_own_room_beside_the_pause_button() {
+        assert_eq!(privacy_inset(false, false), 0.0);
+        assert_eq!(privacy_inset(true, false), 15.0);
+        assert_eq!(privacy_inset(true, true), 24.0);
+    }
 
     #[test]
     fn clock_icon_and_time_sit_centered_in_the_island() {

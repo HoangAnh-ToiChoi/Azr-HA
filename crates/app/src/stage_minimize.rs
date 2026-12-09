@@ -122,7 +122,9 @@ impl St {
     /// After the minimize guard, a parked window must not stay in front: treat
     /// it as the user switching to it, which brings it back on screen.
     fn release_parked_foreground(&mut self) {
-        if Instant::now() < self.min.guard {
+        // A slide-in (e.g. a Dock click bringing the app back) owns the focus.
+        if Instant::now() < self.min.guard || self.fly.is_some() || Instant::now() < self.busy_until
+        {
             return;
         }
         let fg = focus::foreground();

@@ -289,7 +289,7 @@ impl Kind {
                 if g {
                     540
                 } else {
-                    380
+                    420
                 }
             }
             Kind::Restore => {
@@ -458,42 +458,22 @@ impl Fx {
                 Kind::Minimize => {
                     sprite.SetOffset(at_win)?;
                     sprite.SetScale(one)?;
+                    // One smooth curve for path, shape and size (no mid-way squash).
+                    let curve = ((0.4, 0.0), (0.2, 1.0));
                     self.vec3(
                         &obj,
                         "Offset",
                         at_win,
-                        &[(1.0, at_icon, (0.45, 0.0), (0.2, 1.0))],
+                        &[(1.0, at_icon, curve.0, curve.1)],
                         ms,
                     )?;
-                    self.vec3(
-                        &obj,
-                        "Scale",
-                        one,
-                        &[
-                            (
-                                0.55,
-                                Vector3 {
-                                    X: 0.82,
-                                    Y: 0.35,
-                                    Z: 1.0,
-                                },
-                                (0.3, 0.0),
-                                (0.5, 1.0),
-                            ),
-                            (
-                                1.0,
-                                Vector3 {
-                                    X: sx,
-                                    Y: sy,
-                                    Z: 1.0,
-                                },
-                                (0.5, 0.0),
-                                (0.2, 1.0),
-                            ),
-                        ],
-                        ms,
-                    )?;
-                    self.scalar(&obj, "Opacity", &[(0.0, 1.0), (0.82, 1.0), (1.0, 0.0)], ms)?;
+                    let to = Vector3 {
+                        X: sx,
+                        Y: sy,
+                        Z: 1.0,
+                    };
+                    self.vec3(&obj, "Scale", one, &[(1.0, to, curve.0, curve.1)], ms)?;
+                    self.scalar(&obj, "Opacity", &[(0.0, 1.0), (0.5, 1.0), (1.0, 0.0)], ms)?;
                 }
                 Kind::Restore => {
                     let from = Vector3 {
@@ -514,19 +494,7 @@ impl Fx {
                         &obj,
                         "Scale",
                         from,
-                        &[
-                            (
-                                0.45,
-                                Vector3 {
-                                    X: 0.82,
-                                    Y: 0.35,
-                                    Z: 1.0,
-                                },
-                                (0.2, 0.7),
-                                (0.3, 1.0),
-                            ),
-                            (1.0, one, (0.2, 0.8), (0.2, 1.0)),
-                        ],
+                        &[(1.0, one, (0.2, 0.8), (0.2, 1.0))],
                         ms,
                     )?;
                     self.scalar(&obj, "Opacity", &[(0.0, 0.0), (0.12, 1.0), (1.0, 1.0)], ms)?;

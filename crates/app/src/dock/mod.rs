@@ -217,6 +217,8 @@ pub struct Dock {
     start_open_at_press: bool,
     hover: Option<usize>,
     press: Option<Press>,
+    /// Last app icon click (item, message time) for double-click detection.
+    last_click: Option<(usize, u32)>,
     dragging: Option<usize>,
 
     shown: bool,
@@ -521,6 +523,7 @@ impl Dock {
                 start_open_at_press: false,
                 hover: None,
                 press: None,
+                last_click: None,
                 dragging: None,
                 shown: true,
                 starting: true,
@@ -1833,9 +1836,31 @@ impl Dock {
                     .or_else(|| live().next());
 
                 if let Some(target) = target.filter(|_| !new_window) {
-                    if visible == Some(target) && !focus::is_minimized(target) {
+                    use azr_core::stage::{dock_click, DockClick};
+                    let in_queue =
+                        crate::stage::is_active() && azr_platform::wins::park::is_parked(target);
+                    // State, not a guessed delay: still sliding in, or a double-click.
+                    let now =
+                        unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageTime() } as u32;
+                    let limit = unsafe {
+                        windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()
+                    };
+                    let double = azr_core::stage::is_double_click(self.last_click, (i, now), limit);
+                    self.last_click = Some((i, now));
+                    let settling = double || crate::stage::is_sliding(&it.path);
+                    let action = dock_click(
+                        in_queue,
+                        visible == Some(target),
+                        focus::is_minimized(target),
+                        settling,
+                    );
+                    log::line("dock", &format!("klik {} -> {action:?}", it.name));
+                    match action {
+                        DockClick::Ignore => return,
+                        DockClick::BringFromQueue => return crate::stage::bring_app(&it.path),
                         // Foreground click minimizes: tell Stage/fx it came from the Dock.
-                        crate::minimize_source::mark_dock(target);
+                        DockClick::MinimizeToDock => crate::minimize_source::mark_dock(target),
+                        DockClick::Open => {}
                     }
                     if !self.activate_target(target) {
                         if task_manager && visible.is_none() {

@@ -3,8 +3,79 @@
 //! the window-position maths used when a window leaves and re-enters the screen.
 
 use azr_core::stage::{
-    minimize_route, minimizes_to_park, needs_dock_snapshot, MinimizeRoute, MinimizeSource, Stage,
+    dock_click, is_double_click, minimize_route, minimizes_to_park, needs_dock_snapshot, DockClick,
+    MinimizeRoute, MinimizeSource, Stage,
 };
+
+#[test]
+fn dock_click_on_a_queued_app_brings_it_back_to_the_screen() {
+    // Windows may still think the queued app is in front right after it was minimized.
+    assert_eq!(
+        dock_click(true, true, false, false),
+        DockClick::BringFromQueue
+    );
+    assert_eq!(
+        dock_click(true, false, false, false),
+        DockClick::BringFromQueue
+    );
+}
+
+#[test]
+fn dock_click_after_minimize_puts_the_app_back_on_screen() {
+    let mut st = Stage::default();
+    let running = s(&["chrome", "discord"]);
+    st.focus("discord", &running);
+    st.focus("chrome", &running);
+    st.minimize("chrome");
+    let ch = st.focus("chrome", &running);
+    assert!(ch.show.contains(&"chrome".to_string()));
+    assert_eq!(st.current, s(&["chrome"]));
+}
+
+#[test]
+fn clicks_while_the_app_slides_in_or_a_double_click_change_nothing() {
+    // settling = the app is still sliding in, or this click is the 2nd of a double-click.
+    for (q, f, m) in [
+        (true, true, false),
+        (false, true, false),
+        (true, false, false),
+    ] {
+        assert_eq!(dock_click(q, f, m, true), DockClick::Ignore);
+    }
+}
+
+#[test]
+fn second_click_on_the_same_icon_within_the_windows_double_click_time_is_a_double_click() {
+    assert!(is_double_click(Some((3, 1000)), (3, 1300), 500));
+    assert!(
+        !is_double_click(Some((3, 1000)), (3, 1600), 500),
+        "too slow"
+    );
+    assert!(
+        !is_double_click(Some((2, 1000)), (3, 1100), 500),
+        "other icon"
+    );
+    assert!(!is_double_click(None, (3, 1100), 500));
+    assert!(
+        is_double_click(Some((3, u32::MAX - 100)), (3, 100), 500),
+        "tick counter wraps"
+    );
+}
+
+#[test]
+fn dock_click_on_the_app_in_front_sends_it_down_to_the_dock() {
+    assert_eq!(
+        dock_click(false, true, false, false),
+        DockClick::MinimizeToDock
+    );
+}
+
+#[test]
+fn dock_click_on_a_background_or_minimized_app_opens_it() {
+    assert_eq!(dock_click(false, false, false, false), DockClick::Open);
+    assert_eq!(dock_click(false, true, true, false), DockClick::Open);
+    assert_eq!(dock_click(false, false, true, false), DockClick::Open);
+}
 
 #[test]
 fn windows_effect_with_queue_option_still_needs_a_dock_snapshot() {

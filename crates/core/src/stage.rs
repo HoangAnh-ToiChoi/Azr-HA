@@ -22,6 +22,40 @@ pub enum MinimizeRoute {
     Dock,
 }
 
+/// What a click on a running app's Dock icon does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockClick {
+    /// The app waits in the Stage queue: slide it back onto the screen.
+    BringFromQueue,
+    /// The app is in front: minimize it into the Dock.
+    MinimizeToDock,
+    /// Restore or focus it.
+    Open,
+    /// The app is still sliding in, or this is the 2nd click of a double-click.
+    Ignore,
+}
+
+/// A queued app always comes back; Windows may still report it as in front.
+/// `settling`: the app is still sliding in or this is the 2nd click of a
+/// double-click; based on state, not a guessed delay, so it holds under lag.
+pub fn dock_click(in_queue: bool, in_front: bool, minimized: bool, settling: bool) -> DockClick {
+    if settling {
+        DockClick::Ignore
+    } else if in_queue {
+        DockClick::BringFromQueue
+    } else if in_front && !minimized {
+        DockClick::MinimizeToDock
+    } else {
+        DockClick::Open
+    }
+}
+
+/// Same icon clicked again within Windows' double-click time (`GetDoubleClickTime`).
+/// Times are message tick counts (ms), which wrap around.
+pub fn is_double_click(prev: Option<(usize, u32)>, cur: (usize, u32), limit_ms: u32) -> bool {
+    prev.is_some_and(|(icon, t)| icon == cur.0 && cur.1.wrapping_sub(t) <= limit_ms)
+}
+
 /// Only a non-Dock minimize with "minimize sends to queue" on goes to the queue.
 pub fn minimize_route(source: MinimizeSource, minimize_to_queue: bool) -> MinimizeRoute {
     match (source, minimize_to_queue) {
