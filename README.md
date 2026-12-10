@@ -18,7 +18,7 @@
 
 Azr is a desktop customization app for **Windows 11**, inspired by macOS. It adds a Dock, Dynamic Island, menu bar, quick controls, and desktop widgets, with appearance settings you can adjust to suit your workflow. Available in English and Vietnamese.
 
-**[Download the latest release](https://github.com/Ericismee/Azr/releases/latest)** · [Share your desktop](https://github.com/Ericismee/Azr/discussions/3) · [Screenshots](#screenshots) · [Tiếng Việt](README.vi.md)
+**[Download Azr-HA (latest)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip)** · [Share your desktop](https://github.com/Ericismee/Azr/discussions/3) · [Screenshots](#screenshots) · [Tiếng Việt](README.vi.md)
 
 ## Main features
 
@@ -70,13 +70,11 @@ In this Task Manager snapshot, Azr shows **6.6 MB** of memory and **0.1% CPU**, 
 
 ## Download and run
 
-Use the installer for your edition of Windows. These links follow the [latest stable release](https://github.com/Ericismee/Azr/releases/latest).
+**[Download Azr-HA — portable ZIP for Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip)** (always the latest build). Extract the whole archive, then open `azr.exe`. To start it with Windows, turn on *Start at login* in Settings.
 
-- **[Windows 11 x64 installer](https://github.com/Ericismee/Azr/releases/latest/download/Azr-Setup-Windows11-x64.exe)** is the recommended download for Windows 11.
-- **[Windows 10 22H2 x64 installer](https://github.com/Ericismee/Azr/releases/latest/download/Azr-Setup-Windows10-x64.exe)** is a compatibility preview for build 19045. Testing on Windows 10 itself is still pending.
-- **[Portable ZIP for x64](https://github.com/Ericismee/Azr/releases/latest/download/Azr-Windows-x64-Portable.zip)** contains both executables, DLLs, fonts, and branding. Extract the whole archive before opening `azr.exe`.
+The ZIP is unsigned: if SmartScreen warns, choose *More info → Run anyway*. Each [release](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest) lists the SHA-256 of the ZIP. With default settings Azr-HA uses about 25–30 MB of RAM.
 
-The installers include the required Visual C++ DLLs and install for the current user in `%LOCALAPPDATA%\Programs\Azr`. All packages target x64 Intel and AMD systems. The executables are unsigned. Use [`SHA256SUMS.txt`](https://github.com/Ericismee/Azr/releases/latest/download/SHA256SUMS.txt) to verify your download. See the [build guide](docs/BUILD.md) for source builds.
+The original Azr by its author, with installers, is at [Ericismee/Azr](https://github.com/Ericismee/Azr/releases/latest). See the [build guide](docs/BUILD.md) for source builds.
 
 ## Configuration and privacy
 
