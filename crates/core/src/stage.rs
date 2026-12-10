@@ -102,6 +102,24 @@ pub fn live_preview_paints(window_class: &str) -> bool {
     !window_class.starts_with("Chrome_WidgetWin_")
 }
 
+/// A window picture that shows nothing: at least 90 % of the sampled pixels
+/// share one colour (a white Chrome page that was not painting, with only its
+/// tab strip different). Such a card shows the dark placeholder instead.
+pub fn shot_looks_blank(samples: &[[u8; 3]]) -> bool {
+    let Some(&first) = samples.first() else {
+        return true;
+    };
+    let close = |a: [u8; 3], b: [u8; 3]| (0..3).all(|c| a[c].abs_diff(b[c]) <= 6);
+    // The most common colour among the samples (few distinct values, so a scan is cheap).
+    let main = samples
+        .iter()
+        .copied()
+        .max_by_key(|c| samples.iter().filter(|o| close(*c, **o)).count())
+        .unwrap_or(first);
+    let same = samples.iter().filter(|c| close(main, **c)).count();
+    same * 10 >= samples.len() * 9
+}
+
 /// How long a window Azr just handled ignores further minimize events.
 pub const MINIMIZE_ECHO_MS: u64 = 3000;
 

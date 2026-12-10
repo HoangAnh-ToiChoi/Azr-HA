@@ -8,7 +8,7 @@
 # Writes the verdict to %TEMP%\azr-gate.txt. Exit 0 = installed and passed.
 param(
     [Parameter(Mandatory)][string]$Zip,
-    [string]$Target = 'D:\DATA\Azr',
+    [string]$Target = 'D:\DATA\Azr-HA',   # where the user installed Azr-HA (12/2026)
     [double]$MaxMb = 50,
     [switch]$KeepOnFail
 )

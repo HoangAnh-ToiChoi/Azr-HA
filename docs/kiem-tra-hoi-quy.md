@@ -38,3 +38,4 @@ Trước khi cài: `cargo test --locked --workspace` xanh **và** `scripts/insta
 | Tab ra khỏi trận LoL: Dock lơ lửng giữa màn hình, thanh menu nhỏ (bố cục theo độ phân giải game) | kiểm tay trong trận: Alt+Tab ra, Dock/thanh menu đúng chỗ |
 | Alt+Tab lần đầu trong trận không ra, không Alt+Tab vào lại trận được | kiểm tay: Alt+Tab ra và vào lại trận bằng khung của Azr |
 | Trung tâm điều khiển (Pha lê) nền trong khó đọc | `control_center_in_crystal_is_dark_but_lighter_than_the_sound_panel` |
+| Thẻ Chrome trong hàng phải trắng trơn (ảnh chụp lúc Chrome không vẽ) | `a_white_chrome_card_shows_the_dark_card_instead` |

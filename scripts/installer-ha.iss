@@ -48,10 +48,14 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\Azr-HA"; Filename: "{app}\azr.exe"
+; --open-settings: when Azr-HA already runs, the shortcut opens its Settings
+; (without it the second launch quietly exits and nothing appears).
+Name: "{userprograms}\Azr-HA"; Filename: "{app}\azr.exe"; Parameters: "--open-settings"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\azr.exe"; Description: "{cm:LaunchProgram,Azr-HA}"; Flags: nowait postinstall
+Filename: "{app}\azr.exe"; Parameters: "--open-settings"; Description: "{cm:LaunchProgram,Azr-HA}"; Flags: nowait postinstall
 
 [UninstallRun]
-Filename: "{cmd}"; Parameters: "/c taskkill /f /im azr.exe & taskkill /f /im azr-guard.exe"; Flags: runhidden; RunOnceId: "StopAzr"
+; Stop only the Azr running from THIS folder: killing by name also closed another
+; Azr copy on the same machine.
+Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""Get-Process azr,azr-guard -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{app}\*' } | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "StopAzr"

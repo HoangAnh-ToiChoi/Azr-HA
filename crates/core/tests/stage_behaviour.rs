@@ -1098,3 +1098,24 @@ fn chrome_in_the_queue_never_shows_a_white_live_card() {
     assert!(live_preview_paints("Notepad"));
     assert!(live_preview_paints("CabinetWClass"));
 }
+
+#[test]
+fn a_white_chrome_card_shows_the_dark_card_instead() {
+    use azr_core::stage::shot_looks_blank;
+    let white = [250u8, 250, 250];
+    // Chrome captured while not painting: white page, only the tab strip differs.
+    let mut chrome = vec![white; 144];
+    for px in chrome.iter_mut().take(12) {
+        *px = [222, 228, 236];
+    }
+    assert!(shot_looks_blank(&chrome));
+    // A real window (Explorer list, text lines) is kept.
+    let mut explorer = vec![white; 144];
+    for (i, px) in explorer.iter_mut().enumerate() {
+        if i % 4 == 0 {
+            *px = [40, 40, 40];
+        }
+    }
+    assert!(!shot_looks_blank(&explorer));
+    assert!(shot_looks_blank(&[]), "no picture at all");
+}

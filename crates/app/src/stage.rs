@@ -395,21 +395,15 @@ pub(crate) fn blank(b: &Bitmap) -> bool {
     if b.w < 4 || b.h < 4 {
         return true;
     }
-    let first = &b.bgra[0..3];
+    let mut samples = Vec::with_capacity(144);
     for sy in 0..12u32 {
         for sx in 0..12u32 {
             let (x, y) = ((sx * (b.w - 1)) / 11, (sy * (b.h - 1)) / 11);
             let i = ((y * b.w + x) * 4) as usize;
-            let d = (0..3)
-                .map(|c| (b.bgra[i + c] as i32 - first[c] as i32).abs())
-                .max()
-                .unwrap_or(0);
-            if d > 6 {
-                return false;
-            }
+            samples.push([b.bgra[i], b.bgra[i + 1], b.bgra[i + 2]]);
         }
     }
-    true
+    rules::shot_looks_blank(&samples)
 }
 
 fn icons_visible(stage_active: bool, stage_empty: bool) -> bool {
@@ -637,7 +631,8 @@ impl St {
         self.apply_icons();
         unsafe {
             SetTimer(Some(self.ctl), T_SHOT, 3000, None);
-            SetTimer(Some(self.ctl), T_LIVE, 50, None);
+            // 10 frames/s is plenty for a small card and halves the CPU of 20/s.
+            SetTimer(Some(self.ctl), T_LIVE, 100, None);
             // Live previews on: make their GPU device now (~90 ms, once) while
             // nothing animates, not on the first minimize.
             if prefs::get().stage_live {
