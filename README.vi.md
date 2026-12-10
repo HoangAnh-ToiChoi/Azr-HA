@@ -15,9 +15,9 @@
 
 Azr là ứng dụng tùy biến giao diện dành cho **Windows 11**, lấy cảm hứng từ macOS. Ứng dụng bổ sung Dock, Dynamic Island, thanh menu, bảng điều khiển nhanh và widget, đồng thời cho phép điều chỉnh giao diện theo nhu cầu sử dụng. Azr hỗ trợ tiếng Việt và tiếng Anh.
 
-> **[Tải Azr-HA (bản ZIP portable)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip)** · giải nén, chạy `azr.exe`. Toàn bộ công sức Azr thuộc về tác giả gốc; giấy phép PolyForm Noncommercial (xem [LICENSE.md](LICENSE.md)).
+> **[Tải bộ cài Azr-HA (.exe)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Setup-Windows11-x64.exe)** · bấm đúp là cài · hoặc [bản ZIP portable](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip). Toàn bộ công sức Azr thuộc về tác giả gốc; giấy phép PolyForm Noncommercial (xem [LICENSE.md](LICENSE.md)).
 
-**[Tải bản mới nhất](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip)** · [Ảnh giao diện](#ảnh-giao-diện) · [English](README.md) · [Khoe desktop của bạn](https://github.com/Ericismee/Azr/discussions/3)
+**[Tải bản mới nhất](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Setup-Windows11-x64.exe)** · [Ảnh giao diện](#ảnh-giao-diện) · [English](README.md) · [Khoe desktop của bạn](https://github.com/Ericismee/Azr/discussions/3)
 
 ## Tính năng chính
 
@@ -69,9 +69,11 @@ Trong ảnh Task Manager này, Azr hiển thị **6,6 MB** bộ nhớ và **0,1%
 
 ## Tải và sử dụng
 
-**[Tải Azr-HA — bản ZIP portable cho Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip)** (luôn là bản mới nhất). Giải nén toàn bộ rồi mở `azr.exe`. Muốn Azr tự chạy khi mở máy, bật *Tự chạy khi đăng nhập* trong Cài đặt.
+**[Tải bộ cài Azr-HA cho Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Setup-Windows11-x64.exe)** (luôn là bản mới nhất). Bấm đúp là cài vào `%LOCALAPPDATA%\Programs\Azr-HA`, không cần quyền admin, có lối tắt trong Start và gỡ được trong Cài đặt → Ứng dụng.
 
-Tệp chưa ký số: nếu SmartScreen cảnh báo, chọn *More info → Run anyway*. Mỗi [bản phát hành](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest) có ghi mã SHA-256 của tệp ZIP. Với cài đặt mặc định, Azr-HA dùng khoảng 25–30 MB RAM.
+Không muốn cài? Dùng **[bản ZIP portable](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip)**: giải nén toàn bộ rồi mở `azr.exe`. Muốn Azr tự chạy khi mở máy, bật *Tự chạy khi đăng nhập* trong Cài đặt.
+
+Các tệp chưa ký số: nếu SmartScreen cảnh báo, chọn *More info → Run anyway*. Mỗi [bản phát hành](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest) có ghi mã SHA-256 của các tệp. Với cài đặt mặc định, Azr-HA dùng khoảng 25–30 MB RAM.
 
 Bản Azr gốc của tác giả (có bộ cài) ở [Ericismee/Azr](https://github.com/Ericismee/Azr/releases/latest). Xem [hướng dẫn tự build](docs/BUILD.md).
 

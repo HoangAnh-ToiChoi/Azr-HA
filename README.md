@@ -14,11 +14,11 @@
 </div>
 
 > **Azr-HA** is a personal fork of [Ericismee/Azr](https://github.com/Ericismee/Azr) with extra, opt-in window options (Stage queue with up to 3 apps, minimize-to-queue, "hide top bar when maximized", compact track info on the Island) and fixes (mouse cursor in fullscreen games, Dock launches, Windows-key focus, Vietnamese typing in Launchpad).
-> **[Download Azr-HA (portable ZIP)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip)** · unzip, run `azr.exe`. All credit for Azr goes to its original author; licensed under PolyForm Noncommercial (see [LICENSE.md](LICENSE.md)).
+> **[Download Azr-HA installer (.exe)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Setup-Windows11-x64.exe)** · double-click to install · or the [portable ZIP](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip). All credit for Azr goes to its original author; licensed under PolyForm Noncommercial (see [LICENSE.md](LICENSE.md)).
 
 Azr is a desktop customization app for **Windows 11**, inspired by macOS. It adds a Dock, Dynamic Island, menu bar, quick controls, and desktop widgets, with appearance settings you can adjust to suit your workflow. Available in English and Vietnamese.
 
-**[Download Azr-HA (latest)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip)** · [Share your desktop](https://github.com/Ericismee/Azr/discussions/3) · [Screenshots](#screenshots) · [Tiếng Việt](README.vi.md)
+**[Download Azr-HA (latest)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Setup-Windows11-x64.exe)** · [Share your desktop](https://github.com/Ericismee/Azr/discussions/3) · [Screenshots](#screenshots) · [Tiếng Việt](README.vi.md)
 
 ## Main features
 
@@ -70,9 +70,11 @@ In this Task Manager snapshot, Azr shows **6.6 MB** of memory and **0.1% CPU**, 
 
 ## Download and run
 
-**[Download Azr-HA — portable ZIP for Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip)** (always the latest build). Extract the whole archive, then open `azr.exe`. To start it with Windows, turn on *Start at login* in Settings.
+**[Download the Azr-HA installer for Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Setup-Windows11-x64.exe)** (always the latest build). Double-click it: Azr-HA installs to `%LOCALAPPDATA%\Programs\Azr-HA` without admin rights, adds a Start menu shortcut and can be removed from Settings → Apps.
 
-The ZIP is unsigned: if SmartScreen warns, choose *More info → Run anyway*. Each [release](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest) lists the SHA-256 of the ZIP. With default settings Azr-HA uses about 25–30 MB of RAM.
+Prefer no installer? Use the **[portable ZIP](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest/download/Azr-HA-Windows-x64-Portable.zip)**: extract the whole archive, then open `azr.exe`. To start it with Windows, turn on *Start at login* in Settings.
+
+The files are unsigned: if SmartScreen warns, choose *More info → Run anyway*. Each [release](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest) lists their SHA-256. With default settings Azr-HA uses about 25–30 MB of RAM.
 
 The original Azr by its author, with installers, is at [Ericismee/Azr](https://github.com/Ericismee/Azr/releases/latest). See the [build guide](docs/BUILD.md) for source builds.
 

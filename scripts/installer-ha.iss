@@ -1,0 +1,53 @@
+; Azr-HA installer (separate identity from the original Azr: own AppId and folder,
+; so installing Azr-HA never replaces an Azr install).
+; Built by scripts/make-release.ps1:  ISCC /DPayloadDir=<staging> /DOutputPath=<dir> installer-ha.iss
+
+#ifndef PayloadDir
+  #error PayloadDir must point to the staged app folder.
+#endif
+#ifndef OutputPath
+  #error OutputPath must point to the output folder.
+#endif
+#ifndef AppVer
+  #define AppVer "0.1.13"
+#endif
+
+[Setup]
+AppId={{6E0B7C2A-4F1D-4C8B-9A3E-2D5F8B1C7A40}
+AppName=Azr-HA
+AppVersion={#AppVer}
+AppPublisher=HoangAnh-ToiChoi (fork of Azr by Ericismee)
+AppPublisherURL=https://github.com/HoangAnh-ToiChoi/Azr-HA
+DefaultDirName={localappdata}\Programs\Azr-HA
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.22000
+OutputDir={#OutputPath}
+OutputBaseFilename=Azr-HA-Setup-Windows11-x64
+SetupIconFile={#PayloadDir}\azr.ico
+UninstallDisplayIcon={app}\azr.exe
+UninstallDisplayName=Azr-HA
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+; Azr may be running (updating): close it before copying files.
+CloseApplications=force
+RestartApplications=no
+
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[Files]
+Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{userprograms}\Azr-HA"; Filename: "{app}\azr.exe"
+
+[Run]
+Filename: "{app}\azr.exe"; Description: "{cm:LaunchProgram,Azr-HA}"; Flags: nowait postinstall
+
+[UninstallRun]
+Filename: "{cmd}"; Parameters: "/c taskkill /f /im azr.exe & taskkill /f /im azr-guard.exe"; Flags: runhidden; RunOnceId: "StopAzr"
