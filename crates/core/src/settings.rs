@@ -1146,6 +1146,36 @@ pub struct Look {
     pub liquify: bool,
 }
 
+/// Minimum cover of a panel that shows text (menus, Wi-Fi/sound lists,
+/// clipboard): glass thinner than this let a bright app behind wash the text out.
+pub const READABLE_PANEL_ALPHA: u8 = 225;
+
+/// The same look with enough cover behind text to read over any app; the
+/// colours of the theme (dark or light) stay.
+pub fn readable_panel(look: Look) -> Look {
+    panel_cover(look, READABLE_PANEL_ALPHA)
+}
+
+/// Control Center cover in the Crystal material: dark like the sound panel
+/// but a little more see-through (the user's choice); other materials keep
+/// their look.
+pub const CC_CRYSTAL_ALPHA: u8 = 200;
+
+pub fn control_center_panel(look: Look, material: Material) -> Look {
+    if material == Material::Glass {
+        panel_cover(look, CC_CRYSTAL_ALPHA)
+    } else {
+        look
+    }
+}
+
+/// At least `alpha` of cover behind the content; never thinner than before.
+fn panel_cover(mut look: Look, alpha: u8) -> Look {
+    look.tint[0] = look.tint[0].max(alpha);
+    look.solid[0] = look.solid[0].max(alpha);
+    look
+}
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -1723,6 +1753,38 @@ stage_tilt=true
         assert_eq!(t.cc_style, 3);
         assert_eq!(Settings::parse("cc_style=9").cc_style, 3, "clamped");
         assert_eq!(Settings::parse(&t.serialize()), t);
+    }
+
+    #[test]
+    fn control_center_in_crystal_is_dark_but_lighter_than_the_sound_panel() {
+        let glass = look(&Settings::default(), true, Material::Glass);
+        let cc = control_center_panel(glass, Material::Glass);
+        assert!(cc.tint[0] >= CC_CRYSTAL_ALPHA);
+        assert!(
+            CC_CRYSTAL_ALPHA < READABLE_PANEL_ALPHA,
+            "a bit more see-through"
+        );
+        let blur = look(&Settings::default(), true, Material::Blur);
+        assert_eq!(
+            control_center_panel(blur, Material::Blur),
+            blur,
+            "other materials unchanged"
+        );
+    }
+
+    #[test]
+    fn menus_and_clipboard_stay_readable_over_any_app() {
+        let glass = look(&Settings::default(), true, Material::Glass);
+        let r = readable_panel(glass);
+        assert!(
+            r.tint[0] >= READABLE_PANEL_ALPHA,
+            "almost opaque behind text"
+        );
+        assert_eq!(&r.tint[1..], &glass.tint[1..], "theme colour kept");
+        assert_eq!(r.fg, glass.fg, "text colour kept");
+        let mut solid = glass;
+        solid.tint[0] = 250;
+        assert_eq!(readable_panel(solid).tint[0], 250, "never made thinner");
     }
 
     #[test]

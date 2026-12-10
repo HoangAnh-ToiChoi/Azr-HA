@@ -47,6 +47,8 @@ const T_PEEK: usize = 6;
 const T_FLYEND: usize = 7;
 const T_LIVE: usize = 8;
 const T_MIN: usize = 9;
+/// Starts live previews one card per tick, after the strip is drawn.
+const T_LIVE_SYNC: usize = 10;
 
 const TILT_HOVER: f32 = 8.0;
 
@@ -636,6 +638,11 @@ impl St {
         unsafe {
             SetTimer(Some(self.ctl), T_SHOT, 3000, None);
             SetTimer(Some(self.ctl), T_LIVE, 50, None);
+            // Live previews on: make their GPU device now (~90 ms, once) while
+            // nothing animates, not on the first minimize.
+            if prefs::get().stage_live {
+                SetTimer(Some(self.ctl), T_LIVE_SYNC, 1500, None);
+            }
         }
     }
 
@@ -1630,8 +1637,11 @@ impl St {
             let _s = crate::stall::Span::new("rebuild.show");
             strip.popup.show();
         }
-        let _s = crate::stall::Span::new("rebuild.sync_live");
-        self.sync_live();
+        // Live captures start on later ticks (each 10-30 ms): never inside the
+        // message that draws the strip or starts a slide.
+        unsafe {
+            SetTimer(Some(self.ctl), T_LIVE_SYNC, 15, None);
+        }
     }
 
     fn sync_live(&mut self) {
@@ -1648,13 +1658,18 @@ impl St {
             .flat_map(|g| g.iter().take(3).cloned())
             .collect();
         self.live.retain(|a, _| wanted.contains(a));
-        if wanted.is_empty() {
+        if wanted.is_empty() && self.live_gfx.is_some() {
             return;
         }
         if self.live_gfx.is_none() {
             self.live_gfx = Gfx::new_hardware(&self.comp)
                 .ok()
                 .or_else(|| Gfx::shared(&self.comp).ok());
+            // The GPU device is a tick of its own; captures follow.
+            unsafe {
+                SetTimer(Some(self.ctl), T_LIVE_SYNC, 30, None);
+            }
+            return;
         }
         let Some(lg) = self.live_gfx.as_ref() else {
             return;
@@ -1671,12 +1686,20 @@ impl St {
             else {
                 continue;
             };
+            if !rules::live_preview_paints(&enumerate::class_of_window(hwnd)) {
+                continue;
+            }
             match Capture::start(lg, hwnd) {
                 Ok(c) => {
                     self.live.insert(app, c);
                 }
                 Err(e) => log::line("stage", &format!("tangkapan hidup gagal untuk {app}: {e}")),
             }
+            // One capture per tick; the rest on the next ones.
+            unsafe {
+                SetTimer(Some(self.ctl), T_LIVE_SYNC, 30, None);
+            }
+            break;
         }
         self.apply_live_brushes();
     }
@@ -2073,6 +2096,15 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
                 T_FLYEND => {
                     with(|s| s.kill_dying());
+                }
+                T_LIVE_SYNC => {
+                    let _ = KillTimer(Some(hwnd), T_LIVE_SYNC);
+                    with(|s| {
+                        if s.active {
+                            let _s = crate::stall::Span::new("sync_live");
+                            s.sync_live();
+                        }
+                    });
                 }
                 T_LIVE => {
                     with(|s| {

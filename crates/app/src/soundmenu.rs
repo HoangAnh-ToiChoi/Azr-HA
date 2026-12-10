@@ -235,7 +235,7 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
         s.icons.clear();
         s.scroll = 0.0;
         s.master = audio::latest();
-        let margin = (8.0 * dpi).ceil() as i32;
+        let margin = (12.0 * dpi).ceil() as i32;
         let y = panel_top(monitor_top(work), top, work.top, work.bottom);
         s.height_limit = (work.bottom - y - margin).max(1);
         s.scale = dpi
@@ -256,7 +256,8 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
             prefs::Role::Dark,
         );
         if tier == Tier::Full {
-            glass.tint.A = (glass.tint.A as f32 * 0.78).round() as u8;
+            // Readable over any app behind (`core::settings::readable_panel`).
+            glass.tint.A = glass.tint.A.max(azr_core::settings::READABLE_PANEL_ALPHA);
             glass.blur_sigma = glass.blur_sigma.min(12.0);
         }
         let _ = s.popup.panel.set_params(glass);

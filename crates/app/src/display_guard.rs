@@ -56,10 +56,10 @@ pub fn owe_reconfigure() {
 /// True = a fullscreen app owns the selected display, so Azr must not create or
 /// show surfaces now. One reconfigure is owed and fired by `tick` after it ends.
 pub fn defer_if_fullscreen() -> bool {
-    if crate::fullscreen::on_selected()
-        || crate::fullscreen::exclusive()
-        || crate::fullscreen::gamemode::paused()
-    {
+    // Only while the game really holds the screen: tabbed out to the desktop
+    // (game still running) Azr must lay out again for the real resolution, or
+    // the Dock and menu bar keep the game's size (seen in a LoL match).
+    if crate::fullscreen::on_selected() || crate::fullscreen::exclusive() {
         mark_pending();
         true
     } else {
@@ -74,9 +74,7 @@ pub fn busy() -> bool {
 
 /// Polled with the fullscreen detector: fires the single owed reconfigure.
 pub fn tick() {
-    // Wait for game mode to end too, or the deferred rebuild would re-defer every second.
     if PENDING.load(Ordering::Relaxed)
-        && !crate::fullscreen::gamemode::paused()
         && decision() == Reconfig::Apply
         && PENDING.swap(false, Ordering::Relaxed)
     {

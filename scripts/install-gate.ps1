@@ -30,10 +30,25 @@ public static class Fg {
   [DllImport("user32")] static extern int GetSystemMetrics(int i);
   [DllImport("user32")] static extern bool SetProcessDPIAware();
   [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
-  public static bool Fullscreen() { SetProcessDPIAware(); var h = GetForegroundWindow(); var c = new System.Text.StringBuilder(64); GetClassNameW(h, c, 64);
-    if (c.ToString() == "Progman" || c.ToString() == "WorkerW") return false;   // the desktop itself
-    RC r; if (!GetWindowRect(h, out r)) return false;
-    return r.L <= 0 && r.T <= 0 && r.R >= GetSystemMetrics(0) && r.B >= GetSystemMetrics(1); }
+  public delegate bool CB(IntPtr h, IntPtr l);
+  [DllImport("user32")] static extern bool EnumWindows(CB c, IntPtr l);
+  [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32")] static extern int GetWindowLongW(IntPtr h, int i);
+  // Any visible window covering the whole screen (not only the one in front):
+  // a fullscreen video behind comes forward when the test minimizes its app.
+  public static bool Fullscreen() { SetProcessDPIAware(); bool hit = false;
+    EnumWindows((h, l) => { if (!IsWindowVisible(h) || IsIconic(h)) return true;
+      var c = new System.Text.StringBuilder(64); GetClassNameW(h, c, 64); var k = c.ToString();
+      if (k == "Progman" || k == "WorkerW" || k.StartsWith("Azr")) return true;   // desktop, Azr itself
+      // Click-through or tool windows (NVIDIA overlay, Windows input host) cover
+      // the screen invisibly; they are not something the user is watching.
+      int ex = GetWindowLongW(h, -20);
+      if ((ex & 0x20) != 0 || (ex & 0x80) != 0 || k == "Windows.UI.Core.CoreWindow") return true;
+      RC r; if (!GetWindowRect(h, out r)) return true;
+      if (r.L <= 0 && r.T <= 0 && r.R >= GetSystemMetrics(0) && r.B >= GetSystemMetrics(1)) { hit = true; return false; }
+      return true; }, IntPtr.Zero);
+    return hit; }
 }
 '@
 if ([Fg]::Fullscreen()) { Write-Host 'a fullscreen window is in front (video/game) -> not installing now'; exit 3 }
@@ -56,6 +71,12 @@ Start-Sleep -Seconds 30
 $smooth = & powershell -NoProfile -ExecutionPolicy Bypass -File "$here\measure-smooth.ps1" -Populate
 $smoothOk = $LASTEXITCODE -eq 0
 Start-Sleep -Seconds 20
+# Live queue previews (a setting, off by default) load the GPU driver: the user
+# allowed 80 MB while they are on; the default stays 50 MB.
+$cfg = Join-Path $env:APPDATA 'Azr\settings.cfg'
+if ((Test-Path $cfg) -and (Select-String -Path $cfg -Pattern '^stage_live=true' -Quiet)) {
+    $MaxMb = [math]::Max($MaxMb, 80)
+}
 $ram = & powershell -NoProfile -ExecutionPolicy Bypass -File "$here\measure-ram.ps1" -MaxMb $MaxMb
 $ramOk = $LASTEXITCODE -eq 0
 

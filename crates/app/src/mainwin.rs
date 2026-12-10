@@ -140,13 +140,18 @@ pub fn apply_autostart() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let cur = startup::current();
-    let ok = match (want, &cur) {
-        (true, Some(c)) if *c == startup::command_for(&exe) => return,
-        (false, None) => return,
-        _ => startup::set(want, &exe),
-    };
-    azr_platform::log::line("startup", &format!("autostart={want} hasil={ok:?}"));
+    // schtasks runs as a child process (~100 ms): keep it off the UI thread.
+    let _ = std::thread::Builder::new()
+        .name("azr-autostart".into())
+        .spawn(move || {
+            let run = startup::current();
+            let task = startup::task_exists();
+            if (want && task && run.is_none()) || (!want && !task && run.is_none()) {
+                return;
+            }
+            let ok = startup::set_fast(want, &exe);
+            azr_platform::log::line("startup", &format!("autostart={want} hasil={ok:?}"));
+        });
 }
 
 pub fn set_taskbar_hidden(on: bool) {

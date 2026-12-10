@@ -791,6 +791,8 @@ impl Cc {
     fn glass(&self, parent: &ContainerVisual, r: Rect, radius: f32) -> Option<GlassPanel> {
         let mut look = prefs::look(prefs::Role::Dark);
         cc_look::tile_look(&mut look, prefs::get().cc_style);
+        // Crystal: dark enough to read over any app (`core::settings::control_center_panel`).
+        let look = azr_core::settings::control_center_panel(look, prefs::get().dock_material);
         let base = GlassParams::dark((r.2, r.3), radius);
         let p = GlassPanel::new(&self.comp, parent, prefs::apply(base, &look)).ok()?;
         let _ = p.set_rect(r.0, r.1, r.2, r.3);
@@ -935,7 +937,8 @@ impl Cc {
         PAD.store((m + cp).to_bits(), std::sync::atomic::Ordering::Relaxed);
         let width = (pw + 2.0 * (m + cp)).ceil() as i32;
         let height = (ph + 2.0 * (m + cp)).ceil() as i32;
-        let x = (work.right - width - (2.0 * dpi).ceil() as i32).max(work.left);
+        // 4 dp + the 8 dp inner margin: the same 12 dp edge gap as the menus.
+        let x = (work.right - width - (4.0 * dpi).ceil() as i32).max(work.left);
         let y = (work.top + self.top + (6.0 * dpi - m).round() as i32)
             .clamp(work.top, (work.bottom - height).max(work.top));
         let _ = popup.set_rect(x, y, width, height);

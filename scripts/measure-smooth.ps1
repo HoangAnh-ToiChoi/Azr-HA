@@ -113,5 +113,7 @@ $stalls | Select-Object -First 10 | ForEach-Object { Write-Host "  $_" }
 $spans | Select-Object -First 20 | ForEach-Object { Write-Host "  $_" }
 $lost | ForEach-Object { Write-Host "LOST: $_" }
 if ($lost.Count -gt 0) { Write-Host 'BROKEN'; exit 1 }
+# A case that could not run proves nothing: with -Populate all four must run.
+if ($Populate -and $done.Count -lt 4) { Write-Host ('INCOMPLETE: only ' + ($done -join ', ')); exit 1 }
 if ($stalls.Count -gt 0) { Write-Host 'JANKY'; exit 1 }
 Write-Host 'SMOOTH'

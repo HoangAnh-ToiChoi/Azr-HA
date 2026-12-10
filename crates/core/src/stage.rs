@@ -95,6 +95,13 @@ pub fn needs_dock_snapshot(
     (anim && min_effect < 2) || (stage_on && minimize_to_queue)
 }
 
+/// Whether a parked window keeps painting, so a live capture of it shows the
+/// app. Chromium windows (Chrome, Edge, Electron apps) stop painting off
+/// screen: their live card is blank white, so they keep the still picture.
+pub fn live_preview_paints(window_class: &str) -> bool {
+    !window_class.starts_with("Chrome_WidgetWin_")
+}
+
 /// How long a window Azr just handled ignores further minimize events.
 pub const MINIMIZE_ECHO_MS: u64 = 3000;
 

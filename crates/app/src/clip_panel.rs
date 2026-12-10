@@ -209,7 +209,7 @@ pub(super) fn draw_row(
             );
         }
         let x = left + bw + 14.0 * d;
-        s.text(area, meta, x, cy, px(12.0), 400, fg, 0.55, w - x - 64.0 * d);
+        s.text(area, meta, x, cy, px(12.0), 400, fg, 0.72, w - x - 64.0 * d);
         return;
     }
     let lines = rules::preview_lines(&row.path, PREVIEW_LINES, PREVIEW_CHARS);
@@ -218,7 +218,7 @@ pub(super) fn draw_row(
         s.text(area, line, left, cy, px(16.0), 500, fg, 1.0, max_w);
     }
     let cy = ry + (17.0 + 20.0 * lines.len().max(1) as f32) * d;
-    s.text(area, meta, left, cy, px(11.0), 400, fg, 0.45, max_w);
+    s.text(area, meta, left, cy, px(11.0), 400, fg, 0.68, max_w);
 }
 
 fn tint(fg: [u8; 3], a: u8) -> Color {

@@ -550,7 +550,9 @@ impl Menu {
         let card = card_override.or(self.card);
         let compact = card_override.is_some();
         let radius = card.map_or(13.0, |c| c.radius) * d;
-        let look = crate::prefs::look(crate::prefs::Role::Themed);
+        // Readable over any app behind (`core::settings::readable_panel`).
+        let look =
+            azr_core::settings::readable_panel(crate::prefs::look(crate::prefs::Role::Themed));
         let base = GlassParams::dark((10.0, 10.0), radius);
         let _ = self
             .popup
@@ -835,7 +837,10 @@ impl Menu {
         };
         let anchor = x;
         let x = if right_aligned { x - wi } else { x };
-        let px = self.origin.0 + (x - self.origin.0).clamp(4, (self.screen.0 - wi - 4).max(4));
+        // Keep clear of the screen edges (4 px looked glued to the right edge).
+        let edge = (12.0 * d).round() as i32;
+        let px =
+            self.origin.0 + (x - self.origin.0).clamp(edge, (self.screen.0 - wi - edge).max(edge));
         let py = self.origin.1
             + if above {
                 (y - self.origin.1 - hi).clamp(4, (self.screen.1 - hi - 4).max(4))

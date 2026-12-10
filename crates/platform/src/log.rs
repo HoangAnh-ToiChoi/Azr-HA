@@ -13,7 +13,9 @@ pub fn init(path: PathBuf) {
         .map(|m| m.len() > MAX_BYTES)
         .unwrap_or(false)
     {
-        let _ = std::fs::remove_file(&path);
+        // Keep the previous log as `.1` (one copy): deleting it lost the record
+        // of a game session when Azr restarted afterwards.
+        let _ = std::fs::rename(&path, path.with_extension("log.1"));
     }
     let _ = PATH.set(path);
 }

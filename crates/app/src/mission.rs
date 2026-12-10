@@ -514,6 +514,7 @@ pub fn show() {
 }
 
 fn show_mode(switch_only: bool) {
+    let _span = crate::stall::Span::new("mission.show_mode");
     finish_switch_exit();
     if !switch_only && crate::fullscreen::on_selected() {
         return;
@@ -529,6 +530,11 @@ fn show_mode(switch_only: bool) {
             with_mc(|m| {
                 m.t0 = Instant::now();
                 if m.switch_only {
+                    // In a game: appear at once, no slide-in competing with the
+                    // game for the GPU while it gives the screen back.
+                    if crate::fullscreen::gamemode::active() {
+                        m.switch_animations = false;
+                    }
                     m.done = true;
                     m.draw_desktops();
                     m.draw_switch_entrance(if m.switch_animations { 0.0 } else { 1.0 });
@@ -575,6 +581,7 @@ fn show_mode(switch_only: bool) {
 }
 
 pub fn step_switch(reverse: bool) {
+    let _span = crate::stall::Span::new("mission.step_switch");
     let active = focus::foreground();
     if with_mc(|m| !m.switch_only).unwrap_or(false) {
         close();
@@ -628,11 +635,13 @@ pub fn commit_switch() {
                 let _ = ShowWindowAsync(HWND(hwnd as *mut _), SW_RESTORE);
             }
             dismiss_switch();
-            focus::force_foreground(hwnd)
+            // The user picked it: take the foreground even in a game (back into
+            // the match, or out of it on the first Alt+Tab).
+            focus::force_foreground_user_switch(hwnd)
         } else {
             let switched = unsafe { SetForegroundWindow(HWND(hwnd as *mut _)).as_bool() };
             dismiss_switch();
-            switched || focus::force_foreground(hwnd)
+            switched || focus::force_foreground_user_switch(hwnd)
         };
         if std::env::var_os("AZR_UI_TIMINGS").is_some() {
             log::line(
@@ -885,6 +894,7 @@ fn switch_glass_colors(light: bool, dock_alpha: u8) -> ([u8; 4], [u8; 4], [u8; 4
 }
 
 fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<Box<Mc>>> {
+    let _span = crate::stall::Span::new("mission.create");
     let display = if switch_only {
         crate::display::for_pointer(focus::foreground())
     } else {
@@ -918,6 +928,7 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
         look.blur_sigma = look.blur_sigma.clamp(12.0, 20.0);
         look.tint = [72, 16, 20, 30];
     }
+    let _popup_span = crate::stall::Span::new("mission.create.popup");
     let base = azr_ui::glass::GlassParams::dark((10.0, 10.0), radius);
     let mut popup = Popup::new_with(
         comp,
@@ -932,11 +943,14 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
         let strip = switch_strip(screen, dpi);
         popup.panel.set_rect(strip.x, strip.y, strip.w, strip.h)?;
     }
-    if !azr_platform::sys::conditions().transparency {
+    // In a game the blur would be recomputed on every game frame behind it
+    // (Alt+Tab stuttered only while a match was on screen): solid dark instead.
+    if !azr_platform::sys::conditions().transparency || crate::fullscreen::gamemode::active() {
         popup.panel.set_tier(azr_ui::glass::Tier::Solid)?;
     }
     let dst = popup.hwnd.0 as isize;
 
+    let tiles_span = crate::stall::Span::new("mission.create.tiles");
     let mut tiles = Vec::new();
     let mut sizes = Vec::new();
     for w in &wins {
@@ -1003,6 +1017,7 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
             switch_visual: None,
         });
     }
+    drop(tiles_span);
     if switch_only {
         // Each row is constructed in this order, so Tab follows the visible layout.
         let band_height = (screen.1 as f32 / 3.0).max(1.0);
@@ -1032,6 +1047,7 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
     let highlight = comp.CreateSpriteVisual()?;
     highlight.SetOpacity(0.0)?;
     popup.content.Children()?.InsertAtTop(&highlight)?;
+    let _gfx_span = crate::stall::Span::new("mission.create.gfx_and_rest");
     let gfx = Gfx::shared(comp)?;
     Ok(Some(Box::new(Mc {
         popup,

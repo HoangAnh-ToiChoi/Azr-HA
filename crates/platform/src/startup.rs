@@ -77,3 +77,84 @@ pub fn set(enabled: bool, exe: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Scheduled task that starts Azr at logon. Windows holds back "Run" entries
+/// for 10-20 s after sign-in (Azr started 18 s late, measured); a logon task
+/// is not held back.
+const TASK: &str = "Azr-HA\\Azr";
+
+fn schtasks(args: &[&str]) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("schtasks.exe")
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Is the logon task registered?
+pub fn task_exists() -> bool {
+    schtasks(&["/Query", "/TN", TASK])
+}
+
+/// Autostart through the logon task; falls back to the "Run" entry when the
+/// task cannot be made (no right to create tasks). Off removes both.
+/// Returns which way is in use.
+pub fn set_fast(enabled: bool, exe: &Path) -> Result<&'static str, String> {
+    if !enabled {
+        let _ = schtasks(&["/Delete", "/TN", TASK, "/F"]);
+        set(false, exe)?;
+        return Ok("off");
+    }
+    let user = format!(
+        "{}\\{}",
+        std::env::var("USERDOMAIN").unwrap_or_default(),
+        std::env::var("USERNAME").unwrap_or_default()
+    );
+    // A logon trigger for THIS user only: a standard account may create it
+    // (`/SC ONLOGON` means every user and needs admin). Priority 5 = normal;
+    // tasks default to below normal, which would slow Azr down.
+    let esc = |v: &str| {
+        v.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{u}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{u}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>
+  <Actions Context="Author"><Exec><Command>{c}</Command></Exec></Actions>
+</Task>
+"#,
+        u = esc(&user),
+        c = esc(&exe.display().to_string())
+    );
+    let file = std::env::temp_dir().join(format!("azr-task-{}.xml", std::process::id()));
+    // schtasks reads the XML as UTF-16 with a byte-order mark.
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(xml.encode_utf16().flat_map(|c| c.to_le_bytes()));
+    let made = std::fs::write(&file, bytes).is_ok()
+        && schtasks(&[
+            "/Create",
+            "/TN",
+            TASK,
+            "/XML",
+            &file.display().to_string(),
+            "/F",
+        ]);
+    let _ = std::fs::remove_file(&file);
+    if made {
+        // One way only, so Windows does not start it twice.
+        set(false, exe)?;
+        Ok("task")
+    } else {
+        set(true, exe)?;
+        Ok("run")
+    }
+}

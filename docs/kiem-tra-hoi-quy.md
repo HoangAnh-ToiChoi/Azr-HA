@@ -32,3 +32,9 @@ Trước khi cài: `cargo test --locked --workspace` xanh **và** `scripts/insta
 | Chơi game đôi khi tự nhảy ra màn hình nền | đọc log quanh lúc nhảy: `fullscreen: Normal ... pid=<explorer>` và dòng ngay trước |
 | Trang Cài đặt lộn xộn | mỗi nhóm: công tắc bật/tắt trước, thông số của nó ngay dưới |
 | Bấm thẻ hàng phải mà cửa sổ không lên trước (lệnh đưa lên trước chạy sai luồng) | cổng kiểm ca "quick re-minimize": bấm thẻ phải làm cửa sổ đứng trước |
+| Bật ảnh động mà thẻ Chrome trong hàng phải trắng xoá | `chrome_in_the_queue_never_shows_a_white_live_card` |
+| Bảng Wi-Fi/âm thanh/menu sát mép phải, nền trong khó đọc khi có app phía dưới | `menus_and_clipboard_stay_readable_over_any_app`; kiểm tay: mở Wi-Fi trên nền app sáng |
+| Alt+Tab trong trận LoL giật (nền kính mờ tính lại theo từng khung hình game) | kiểm tay trong trận: khung Alt+Tab nền tối đặc, hiện ngay |
+| Tab ra khỏi trận LoL: Dock lơ lửng giữa màn hình, thanh menu nhỏ (bố cục theo độ phân giải game) | kiểm tay trong trận: Alt+Tab ra, Dock/thanh menu đúng chỗ |
+| Alt+Tab lần đầu trong trận không ra, không Alt+Tab vào lại trận được | kiểm tay: Alt+Tab ra và vào lại trận bằng khung của Azr |
+| Trung tâm điều khiển (Pha lê) nền trong khó đọc | `control_center_in_crystal_is_dark_but_lighter_than_the_sound_panel` |

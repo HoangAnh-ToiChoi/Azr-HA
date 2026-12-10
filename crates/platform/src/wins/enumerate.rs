@@ -27,6 +27,11 @@ fn text_of(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
+/// Window class name of `hwnd` (empty when the window is gone).
+pub fn class_of_window(hwnd: isize) -> String {
+    class_of(HWND(hwnd as *mut _))
+}
+
 fn class_of(hwnd: HWND) -> String {
     let mut buf = [0u16; 128];
     let n = unsafe { GetClassNameW(hwnd, &mut buf) };
