@@ -387,6 +387,10 @@ pub struct Settings {
     pub stage_tilt: bool,
     /// Queue cards play the app live (costs the GPU driver, ~40 MB); off = still pictures.
     pub stage_live: bool,
+    /// A small helper running as administrator relays Alt+Tab and brings
+    /// windows back while a program running as administrator (Garena games)
+    /// is in front. Off by default; turning it on asks for admin once.
+    pub admin_games: bool,
     /// Win+V opens Azr's clipboard history, Ctrl+Win+V Azr's Sound panel.
     pub win_v_azr: bool,
     /// Hide Windows' snap-layouts bar that drops down when dragging a window to the top.
@@ -486,6 +490,7 @@ impl Default for Settings {
             cc_style: 0,
             stage_tilt: false,
             stage_live: false,
+            admin_games: false,
             win_v_azr: false,
             hide_snap_bar: false,
         }
@@ -574,7 +579,7 @@ impl Settings {
                     }
                 }
                 "hud_custom" | "win_a_cc" | "stage_tilt" | "stage_live" | "win_v_azr"
-                | "hide_snap_bar" => {
+                | "hide_snap_bar" | "admin_games" => {
                     if let Some(b) = parse_bool(v) {
                         match k {
                             "hide_snap_bar" => s.hide_snap_bar = b,
@@ -582,6 +587,7 @@ impl Settings {
                             "win_a_cc" => s.win_a_cc = b,
                             "win_v_azr" => s.win_v_azr = b,
                             "stage_live" => s.stage_live = b,
+                            "admin_games" => s.admin_games = b,
                             _ => s.stage_tilt = b,
                         }
                     }
@@ -1090,6 +1096,7 @@ stage_tilt={}
 stage_live={}
 win_v_azr={}
 hide_snap_bar={}
+admin_games={}
 ",
             self.hud_custom,
             self.win_a_cc,
@@ -1097,7 +1104,8 @@ hide_snap_bar={}
             self.stage_tilt,
             self.stage_live,
             self.win_v_azr,
-            self.hide_snap_bar
+            self.hide_snap_bar,
+            self.admin_games
         ));
         text.push_str(&format!(
             "launchpad_key={}\nlaunchpad_icon={}\n",
@@ -1797,6 +1805,11 @@ stage_tilt=true
         ] {
             assert!(!s.stage_live);
         }
+        assert!(
+            !Settings::default().admin_games,
+            "admin helper is off until the user turns it on"
+        );
+        assert!(Settings::parse(&Settings::parse("admin_games=true").serialize()).admin_games);
         let on = Settings::parse("stage_live=true");
         assert!(on.stage_live);
         assert!(Settings::parse(&on.serialize()).stage_live);

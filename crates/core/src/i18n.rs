@@ -640,6 +640,10 @@ const VI: &[(&str, &str)] = &[
     ("Copy to folder", "Sao chép vào thư mục"),
     ("Hide when maximized", "Ẩn khi phóng to"),
     ("Live previews in the queue", "Ảnh động trong hàng phải"),
+    (
+        "Alt+Tab in games run as administrator",
+        "Alt+Tab trong game chạy quyền admin",
+    ),
     ("Apps on the main screen", "Số app trên màn hình chính"),
     ("Minimize button sends the app to", "Bấm thu nhỏ (—) thì đưa app vào"),
     ("Right queue", "Hàng bên phải"),

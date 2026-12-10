@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod admin_helper;
 mod controlcenter;
 mod display;
 mod dock;
@@ -150,7 +151,13 @@ impl Drop for ExitGuard {
 
 fn main() {
     let mut raw = std::env::args_os().skip(1);
-    if raw.next().is_some_and(|arg| arg == "--taskbar-guard") {
+    let first = raw.next();
+    if first.as_ref().is_some_and(|arg| arg == admin_helper::ARG) {
+        log::init(paths::log());
+        admin_helper::run_helper();
+        return;
+    }
+    if first.is_some_and(|arg| arg == "--taskbar-guard") {
         if let (Some(pid), Some(marker)) = (raw.next(), raw.next()) {
             if let Ok(pid) = pid.to_string_lossy().parse() {
                 azr_platform::shell::recovery::wait_and_restore(pid, std::path::Path::new(&marker));

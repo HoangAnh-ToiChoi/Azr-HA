@@ -53,9 +53,19 @@ public static class Fg {
 '@
 if ([Fg]::Fullscreen()) { Write-Host 'a fullscreen window is in front (video/game) -> not installing now'; exit 3 }
 
+# The admin helper (a second azr.exe running as administrator) cannot be
+# killed from here; it quits by itself ~2 s after Azr is gone.
+function Stop-Azr {
+    foreach ($p in Get-Process azr, azr-guard -ErrorAction SilentlyContinue) {
+        try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch {}
+    }
+    for ($i = 0; $i -lt 40 -and (Get-Process azr -ErrorAction SilentlyContinue); $i++) {
+        Start-Sleep -Milliseconds 250
+    }
+}
 $backup = "$Target.prev"
 if (Test-Path $backup) { Remove-Item $backup -Recurse -Force }
-Get-Process azr, azr-guard -ErrorAction SilentlyContinue | Stop-Process -Force
+Stop-Azr
 Start-Sleep -Seconds 1
 if (Test-Path $Target) { Copy-Item $Target $backup -Recurse }
 
@@ -87,7 +97,7 @@ $report -join "`n" | Set-Content $verdict -Encoding utf8
 $report | ForEach-Object { Write-Host $_ }
 
 if (-not $pass -and -not $KeepOnFail -and (Test-Path $backup)) {
-    Get-Process azr, azr-guard -ErrorAction SilentlyContinue | Stop-Process -Force
+    Stop-Azr
     Start-Sleep -Seconds 1
     Copy-Item "$backup\*" $Target -Recurse -Force
     Start-Process explorer.exe "$Target\azr.exe"

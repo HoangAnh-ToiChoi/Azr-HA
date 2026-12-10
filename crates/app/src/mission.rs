@@ -630,7 +630,11 @@ pub fn commit_switch() {
     .flatten();
     if let Some(hwnd) = target {
         crate::stage::note_intent(hwnd);
-        let activated = if focus::is_minimized(hwnd) {
+        let activated = if crate::admin_helper::front(hwnd) {
+            // A game running as administrator: only the helper may raise it.
+            dismiss_switch();
+            true
+        } else if focus::is_minimized(hwnd) {
             unsafe {
                 let _ = ShowWindowAsync(HWND(hwnd as *mut _), SW_RESTORE);
             }

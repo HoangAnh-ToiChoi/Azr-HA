@@ -77,34 +77,28 @@ fn attempt(file: &str, params: Option<&str>) -> bool {
     }
 }
 
-/// Launch a Dock item: the raw exe first (as before); only if Windows rejects
-/// it, try fallbacks. `apps` is the installed list as (name, path) pairs.
+/// Launch a Dock item. A Start-menu shortcut that is clearly this app goes
+/// first (keeps "Run as administrator" and a game's launcher); then the raw
+/// exe and the other fallbacks, each tried only if Windows refuses the last.
 pub fn open_with_fallbacks(path: String, name: String) {
-    use azr_core::launch_target::{fallbacks, may_match, Candidate, Installed};
+    use azr_core::launch_target::{launch_order, may_match, Candidate, Installed};
     off_thread(move || {
-        if attempt(&path, None) {
-            return;
-        }
         let user = std::env::var("USERNAME").unwrap_or_default();
-        // Only now (raw exe refused) list installed apps, and resolve shortcut
-        // targets lazily, only for plausible names.
-        let apps: Vec<(String, String)> = crate::apps::snapshot()
+        // Resolve shortcut targets lazily, only for plausible names.
+        let installed: Vec<Installed> = crate::apps::snapshot()
             .into_iter()
-            .map(|app| (app.name, app.path))
-            .collect();
-        let installed: Vec<Installed> = apps
-            .into_iter()
-            .filter(|(app_name, _)| may_match(&path, &name, &user, app_name))
-            .map(|(name, p)| Installed {
-                target: p
+            .filter(|app| may_match(&path, &name, &user, &app.name))
+            .map(|app| Installed {
+                target: app
+                    .path
                     .starts_with(r"shell:AppsFolder\")
-                    .then(|| registered_executable(&p))
+                    .then(|| registered_executable(&app.path))
                     .flatten(),
-                name,
-                path: p,
+                name: app.name,
+                path: app.path,
             })
             .collect();
-        for candidate in fallbacks(&path, &name, &installed, &user) {
+        for candidate in launch_order(&path, &name, &installed, &user) {
             let accepted = match &candidate {
                 Candidate::Open(file) => attempt(file, None),
                 Candidate::Run { file, params } => attempt(file, Some(params)),
@@ -517,5 +511,30 @@ mod tests {
         assert!(p.to_lowercase().ends_with("system32\\rundll32.exe"), "{p}");
         assert_eq!(system_tool("C:\\x\\y.exe"), "C:\\x\\y.exe");
         assert_eq!(system_tool("tidak-ada-xyz.exe"), "tidak-ada-xyz.exe");
+    }
+}
+
+/// Run `file` through the "Run as administrator" prompt, hidden, and wait for
+/// it. False if the user said no or it failed.
+pub fn run_elevated_and_wait(file: &str, params: &str) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::Shell::SEE_MASK_NOCLOSEPROCESS;
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let target = HSTRING::from(file);
+    let parameters = HSTRING::from(params);
+    let mut exec = shell_options(&target, Some(&parameters));
+    exec.lpVerb = w!("runas");
+    exec.fMask |= SEE_MASK_NOCLOSEPROCESS;
+    exec.nShow = SW_HIDE.0;
+    unsafe {
+        if ShellExecuteExW(&mut exec).is_err() || exec.hProcess.is_invalid() {
+            return false;
+        }
+        let done = WaitForSingleObject(exec.hProcess, INFINITE) == WAIT_OBJECT_0;
+        let mut code = 1u32;
+        let read = GetExitCodeProcess(exec.hProcess, &mut code).is_ok();
+        let _ = CloseHandle(exec.hProcess);
+        done && read && code == 0
     }
 }

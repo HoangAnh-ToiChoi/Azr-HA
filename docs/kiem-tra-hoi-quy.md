@@ -39,3 +39,5 @@ Trước khi cài: `cargo test --locked --workspace` xanh **và** `scripts/insta
 | Alt+Tab lần đầu trong trận không ra, không Alt+Tab vào lại trận được | kiểm tay: Alt+Tab ra và vào lại trận bằng khung của Azr |
 | Trung tâm điều khiển (Pha lê) nền trong khó đọc | `control_center_in_crystal_is_dark_but_lighter_than_the_sound_panel` |
 | Thẻ Chrome trong hàng phải trắng trơn (ảnh chụp lúc Chrome không vẽ) | `a_white_chrome_card_shows_the_dark_card_instead` |
+| Bấm Delta Force (game Garena) trên Dock báo "Please run the program as an administrator" | Dock mở qua lối tắt Start menu trước (giữ quyền admin, mở trình khởi chạy) | test `delta_force_dock_icon_opens_the_garena_launcher_not_the_game_exe` |
+| Trong game chạy quyền admin (Delta Force): Alt+Tab hiện khung Windows, tab ra không vào lại được | Trợ lý quyền admin (Cài đặt: "Alt+Tab trong game chạy quyền admin") chuyển Alt+Tab cho Azr và kéo game lên | test `alt_tab_in_an_admin_game_opens_azr_switcher_not_windows` + **kiểm tay trong trận Delta Force** |

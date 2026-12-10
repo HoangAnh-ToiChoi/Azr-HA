@@ -103,7 +103,9 @@ fn folder_keys(path: &str, user: &str) -> Vec<String> {
 /// Lets the caller resolve shortcut targets only for plausible entries.
 pub fn may_match(path: &str, name: &str, user: &str, app_name: &str) -> bool {
     let key = name_key(app_name);
-    key == name_key(name)
+    same_app(app_name, name)
+        || installed_under(path, app_name)
+        || key == name_key(name)
         || key == name_key(file_stem(path))
         || folder_keys(path, user).contains(&key)
 }
@@ -150,6 +152,52 @@ pub fn candidates(path: &str, name: &str, installed: &[Installed], user: &str) -
     out
 }
 
+fn tight(name: &str) -> String {
+    name_key(name).replace(' ', "")
+}
+
+/// "DeltaForce" and "Delta Force" are the same app.
+fn same_app(a: &str, b: &str) -> bool {
+    let a = tight(a);
+    !a.is_empty() && a == tight(b)
+}
+
+/// The exe lives under a folder named like the app (`D:\Delta Force\...`).
+fn installed_under(path: &str, app_name: &str) -> bool {
+    let key = tight(app_name);
+    let parts = components(path);
+    !key.is_empty()
+        && !GENERIC.contains(&name_key(app_name).as_str())
+        && parts[..parts.len().saturating_sub(1)]
+            .iter()
+            .any(|d| tight(d) == key)
+}
+
+/// What the Dock tries, in order. A Start-menu shortcut that is clearly this
+/// app (its target is this exe, or it carries the item's own name) goes first:
+/// it keeps the shortcut's "Run as administrator" flag and arguments, and for a
+/// game whose exe is started by a launcher it opens the launcher. The raw exe
+/// and the other fallbacks follow.
+pub fn launch_order(path: &str, name: &str, installed: &[Installed], user: &str) -> Vec<Candidate> {
+    let exact = norm(path);
+    let mut out: Vec<Candidate> = installed
+        .iter()
+        .filter(|app| {
+            app.target.as_deref().is_some_and(|t| norm(t) == exact)
+                || same_app(&app.name, name)
+                || installed_under(path, &app.name)
+        })
+        .map(|app| Candidate::Open(app.path.clone()))
+        .collect();
+    out.dedup();
+    for c in candidates(path, name, installed, user) {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +235,45 @@ mod tests {
                 Some(r"C:\Windows\notepad.exe"),
             ),
         ]
+    }
+
+    #[test]
+    fn delta_force_dock_icon_opens_the_garena_launcher_not_the_game_exe() {
+        let exe = r"D:\Delta Force\Delta Force\DeltaForce\Binaries\Win64\DeltaForceClient-Win64-Shipping.exe";
+        let list = vec![app(
+            "Delta Force",
+            r"shell:AppsFolder\df",
+            Some(r"D:\Delta Force\launcher\df_garena_launcher.exe"),
+        )];
+        let c = launch_order(exe, "Delta Force", &list, USER);
+        assert_eq!(c[0], open(r"shell:AppsFolder\df"));
+        assert!(c.contains(&open(exe)), "raw exe stays as a fallback");
+    }
+
+    #[test]
+    fn delta_force_named_without_space_still_opens_the_launcher() {
+        let exe = r"D:\Delta Force\Delta Force\DeltaForce\Binaries\Win64\DeltaForceClient-Win64-Shipping.exe";
+        let list = vec![app("Delta Force", r"shell:AppsFolder\df", None)];
+        for name in ["DeltaForce", "DeltaForceClient-Win64-Shipping"] {
+            assert!(may_match(exe, name, USER, "Delta Force"));
+            assert_eq!(
+                launch_order(exe, name, &list, USER)[0],
+                open(r"shell:AppsFolder\df")
+            );
+        }
+    }
+
+    #[test]
+    fn app_with_its_own_shortcut_opens_through_the_shortcut() {
+        let exe = r"C:\Windows\notepad.exe";
+        let c = launch_order(exe, "Notepad", &apps(), USER);
+        assert_eq!(c, vec![open(r"shell:AppsFolder\np"), open(exe)]);
+    }
+
+    #[test]
+    fn app_without_a_shortcut_still_opens_its_exe() {
+        let exe = r"D:\Tools\thing.exe";
+        assert_eq!(launch_order(exe, "Thing", &apps(), USER), vec![open(exe)]);
     }
 
     #[test]
