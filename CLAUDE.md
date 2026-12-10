@@ -55,6 +55,7 @@ Sếp yêu cầu: **không được tự nhìn code rồi bảo "mượt"**. Đ�
 3. Cài **chỉ** bằng `powershell -File scripts\install-gate.ps1 -Zip <zip>`. Cổng tự: từ chối khi đang có game, sao lưu bản cũ, cài, rồi chạy `scripts\measure-smooth.ps1 -Populate` (thu nhỏ bay vào hàng phải, rê chuột hàng phải, mở/đóng island) và `scripts\measure-ram.ps1`. Có lần nào giao diện đứng > 24 ms, hoặc RAM > 50 MB (80 MB khi sếp bật "Ảnh động trong hàng phải", sếp duyệt 10/12/2026) / CPU > 0,3 % → **FAIL, tự trả bản cũ**. Hook `.claude/hooks/install-gate.mjs` chặn mọi lệnh chép vào `D:\DATA\Azr…` không đi qua cổng. Bản cài của sếp ở `D:\DATA\Azr-HA` (bộ cài Azr-HA), cổng cài vào đó.
 4. FAIL thì đọc dòng `stall`/`span` trong log Azr (`crate::stall::Span` đo từng bước) để tìm đúng bước chậm, sửa gốc, chạy lại. Không nâng ngưỡng, không bỏ qua.
 5. Cổng rê chuột thật ~2 phút: báo sếp "đừng chạm chuột" trước khi chạy.
+6. **Sếp nói "không cần test" → cài bằng `install-gate.ps1 -Zip <zip> -SkipChecks`** (cài ngay, không đo, không từ chối khi đang có game; vẫn sao lưu bản cũ). Lời sếp lớn hơn luật này (sếp chốt 11/12/2026).
 
 ## Chống lỗi cũ quay lại
 

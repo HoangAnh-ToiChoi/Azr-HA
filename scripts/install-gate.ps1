@@ -10,7 +10,10 @@ param(
     [Parameter(Mandatory)][string]$Zip,
     [string]$Target = 'D:\DATA\Azr-HA',   # where the user installed Azr-HA (12/2026)
     [double]$MaxMb = 50,
-    [switch]$KeepOnFail
+    [switch]$KeepOnFail,
+    # Sếp said "không cần test" (11/12/2026): install now, measure nothing,
+    # do not refuse because a game or fullscreen window is open.
+    [switch]$SkipChecks
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -18,7 +21,7 @@ $verdict = Join-Path $env:TEMP 'azr-gate.txt'
 
 $games = Get-Process -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -match '\\(Riot Games\\League of Legends\\Game|steamapps\\common|Epic Games\\|VALORANT\\live)' }
-if ($games) { Write-Host ('game running: ' + ($games.Name -join ', ') + ' -> not installing'); exit 3 }
+if ($games -and -not $SkipChecks) { Write-Host ('game running: ' + ($games.Name -join ', ') + ' -> not installing'); exit 3 }
 # The test moves the mouse and needs the queue and island on screen: never while the
 # user watches something fullscreen (it would disturb them and measure nothing).
 Add-Type @'
@@ -51,7 +54,7 @@ public static class Fg {
     return hit; }
 }
 '@
-if ([Fg]::Fullscreen()) { Write-Host 'a fullscreen window is in front (video/game) -> not installing now'; exit 3 }
+if (-not $SkipChecks -and [Fg]::Fullscreen()) { Write-Host 'a fullscreen window is in front (video/game) -> not installing now'; exit 3 }
 
 # The admin helper (a second azr.exe running as administrator) cannot be
 # killed from here; it quits by itself ~2 s after Azr is gone.
@@ -76,6 +79,7 @@ $exe = Get-ChildItem $tmp -Recurse -Filter azr.exe | Select-Object -First 1
 Copy-Item "$($exe.DirectoryName)\*" $Target -Recurse -Force
 Remove-Item $tmp -Recurse -Force
 Start-Process explorer.exe "$Target\azr.exe"
+if ($SkipChecks) { Write-Host 'GATE: SKIPPED (installed without measuring, user said skip)'; exit 0 }
 Start-Sleep -Seconds 30
 
 $smooth = & powershell -NoProfile -ExecutionPolicy Bypass -File "$here\measure-smooth.ps1" -Populate

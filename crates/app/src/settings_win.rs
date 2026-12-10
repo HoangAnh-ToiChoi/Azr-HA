@@ -2434,7 +2434,7 @@ impl Win {
                             Action::SwitcherOn,
                         ),
                         RowDef::Toggle(
-                            prefs::tr("Alt+Tab in games run as administrator"),
+                            prefs::tr("Switch back into games run as administrator"),
                             s.admin_games,
                             Action::AdminGames,
                         ),

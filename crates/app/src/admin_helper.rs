@@ -1,22 +1,16 @@
 //! Admin helper: while a program running as administrator (Garena games) is
 //! in front, Windows lets Azr hear no keys and move none of its windows. A
 //! second copy of azr.exe, started as administrator through a scheduled task,
-//! hears Alt+Tab for Azr and brings such windows back when Azr asks.
-//! The rule for each key lives in `azr_core::gamemode::admin_relay`.
+//! brings such windows back when they are picked in Azr's switcher.
 
-use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use azr_core::gamemode::{admin_relay, Relay, RelayKey, RelayState};
 use azr_platform::log;
 use azr_platform::wins::{elevation, focus};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LMENU, VK_MENU, VK_RMENU, VK_SHIFT, VK_TAB,
-};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Command-line switch that turns azr.exe into the helper.
@@ -25,10 +19,6 @@ const CLASS: windows::core::PCWSTR = w!("AzrAdminHelper");
 /// Azr -> helper: bring this window (wParam) to the front.
 const WM_FRONT: u32 = WM_APP + 1;
 const T_ALIVE: usize = 1;
-
-thread_local! {
-    static STATE: Cell<RelayState> = const { Cell::new(RelayState { switching: false, tab_held: false }) };
-}
 
 fn azr_switcher() -> HWND {
     unsafe {
@@ -86,11 +76,10 @@ pub fn run_helper() {
         for msg in [WM_FRONT, WM_CLOSE] {
             let _ = ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None);
         }
-        let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), Some(module.into()), 0)
-        else {
-            log::line("admin", "helper: keyboard hook failed");
-            return;
-        };
+        // No keyboard hook: in a match Alt+Tab belongs to Windows (a switcher
+        // taking the foreground threw LoL out of the match), and an admin
+        // process watching every key is what anti-cheats look for. The helper
+        // only brings an admin game back when it is picked in Azr's switcher.
         SetTimer(Some(hwnd), T_ALIVE, 2000, None);
         log::line("admin", "helper running");
         let mut msg = MSG::default();
@@ -98,7 +87,6 @@ pub fn run_helper() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let _ = UnhookWindowsHookEx(hook);
         log::line("admin", "helper stopped");
     }
 }
@@ -128,47 +116,6 @@ unsafe extern "system" fn helper_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     LRESULT(0)
-}
-
-unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 {
-        let key = &*(lp.0 as *const KBDLLHOOKSTRUCT);
-        let vk = key.vkCode as u16;
-        let relay = RelayKey {
-            tab: vk == VK_TAB.0,
-            alt_key: [VK_MENU.0, VK_LMENU.0, VK_RMENU.0].contains(&vk),
-            esc: vk == VK_ESCAPE.0,
-            down: matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN),
-            alt: key.flags.contains(LLKHF_ALTDOWN),
-            ctrl: GetAsyncKeyState(VK_CONTROL.0 as i32) < 0,
-            shift: GetAsyncKeyState(VK_SHIFT.0 as i32) < 0,
-        };
-        let injected = key.flags.contains(LLKHF_INJECTED);
-        if !injected && (relay.tab || relay.alt_key || relay.esc) {
-            let admin_front = elevation::window_is_elevated(GetForegroundWindow().0 as isize);
-            let mut state = STATE.get();
-            let action = admin_relay(relay, admin_front, &mut state);
-            STATE.set(state);
-            let azr = azr_switcher();
-            let post = |msg: u32, w: usize| {
-                let _ = PostMessageW(Some(azr), msg, WPARAM(w), LPARAM(1));
-            };
-            match action {
-                Relay::Pass => {}
-                Relay::Swallow => return LRESULT(1),
-                Relay::Step { backwards } => {
-                    post(crate::switcher::WM_OVERVIEW, backwards as usize);
-                    return LRESULT(1);
-                }
-                Relay::Accept => post(crate::switcher::WM_OVERVIEW_ACCEPT, 0),
-                Relay::Cancel => {
-                    post(crate::switcher::WM_OVERVIEW_CANCEL, 0);
-                    return LRESULT(1);
-                }
-            }
-        }
-    }
-    CallNextHookEx(None, code, wp, lp)
 }
 
 // ---------- Azr's side ----------

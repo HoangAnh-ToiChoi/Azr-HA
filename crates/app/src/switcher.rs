@@ -10,10 +10,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_CYCLE: u32 = WM_APP + 125;
-pub(crate) const WM_OVERVIEW: u32 = WM_APP + 126;
+const WM_OVERVIEW: u32 = WM_APP + 126;
 const WM_TASK_MANAGER: u32 = WM_APP + 127;
-pub(crate) const WM_OVERVIEW_ACCEPT: u32 = WM_APP + 128;
-pub(crate) const WM_OVERVIEW_CANCEL: u32 = WM_APP + 129;
+const WM_OVERVIEW_ACCEPT: u32 = WM_APP + 128;
+const WM_OVERVIEW_CANCEL: u32 = WM_APP + 129;
 const T_TASK_MANAGER: usize = 1;
 
 static TARGET: AtomicIsize = AtomicIsize::new(0);
@@ -160,22 +160,9 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         prefs::WM_PREFS => sync(),
         crate::fullscreen::WM_FULLSCREEN => sync_fullscreen(),
         WM_CYCLE => crate::macshortcuts::cycle(wp.0 != 0),
-        WM_OVERVIEW => {
-            if lp.0 == 1 {
-                // Relayed by the admin helper: Azr's own hook missed the
-                // Alt+Tab, but must accept on the Alt release it may hear.
-                ALT_SWITCHING.store(true, Ordering::Relaxed);
-            }
-            crate::mission::step_switch(wp.0 != 0)
-        }
-        WM_OVERVIEW_ACCEPT => {
-            ALT_SWITCHING.store(false, Ordering::Relaxed);
-            crate::mission::accept_alt_tab()
-        }
-        WM_OVERVIEW_CANCEL => {
-            ALT_SWITCHING.store(false, Ordering::Relaxed);
-            crate::mission::cancel_alt_tab()
-        }
+        WM_OVERVIEW => crate::mission::step_switch(wp.0 != 0),
+        WM_OVERVIEW_ACCEPT => crate::mission::accept_alt_tab(),
+        WM_OVERVIEW_CANCEL => crate::mission::cancel_alt_tab(),
         WM_TASK_MANAGER => {
             SetTimer(Some(hwnd), T_TASK_MANAGER, 350, None);
         }

@@ -117,6 +117,7 @@ fn cloak_flags(hwnd: HWND) -> u32 {
 struct Ctx {
     own_pid: u32,
     include_shell_cloaked: bool,
+    keep_unknown: bool,
     out: Vec<Win>,
 }
 
@@ -149,6 +150,17 @@ unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     }
     let Some(path) = exe_path_of_pid(pid) else {
+        if !ctx.keep_unknown {
+            return BOOL(1);
+        }
+        // An anti-cheat (Vanguard) hides the game's exe from us; the match
+        // window must still be in Alt+Tab, named by its title.
+        ctx.out.push(Win {
+            hwnd: hwnd.0 as isize,
+            path: format!("?{title}"),
+            name: title.clone(),
+            title,
+        });
         return BOOL(1);
     };
     let lower = path.to_lowercase();
@@ -189,7 +201,18 @@ pub fn for_desktop_previews(own_pid: u32) -> Vec<Win> {
 }
 
 fn list_with_cloak(own_pid: u32, include_shell_cloaked: bool) -> Vec<Win> {
+    collect(own_pid, include_shell_cloaked, false)
+}
+
+/// Windows for Alt+Tab: also those whose exe is hidden from us (a game
+/// behind an anti-cheat), so the match can be picked to go back into it.
+pub fn list_for_switcher(own_pid: u32) -> Vec<Win> {
+    collect(own_pid, false, true)
+}
+
+fn collect(own_pid: u32, include_shell_cloaked: bool, keep_unknown: bool) -> Vec<Win> {
     let mut ctx = Ctx {
+        keep_unknown,
         include_shell_cloaked,
         own_pid,
         out: Vec::new(),

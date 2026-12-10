@@ -44,6 +44,29 @@ pub fn active() -> bool {
     ACTIVE_MONITOR.load(Ordering::Relaxed) != 0
 }
 
+/// THE answer to "is a game holding the screen?" for every surface: the
+/// detector's fullscreen state, or a window of another program covering the
+/// whole screen in front (the detector can miss a match, e.g. Azr started
+/// mid-match; rebuilding then steals the game's focus, LoL 11/12/2026).
+pub fn game_holds_screen() -> bool {
+    active() || game_in_front()
+}
+
+/// The window in front is a game: the remembered game process, or another
+/// program's window covering the whole screen (not the desktop or taskbar).
+pub fn game_in_front() -> bool {
+    let front = focus::foreground();
+    if front == 0 || crate::topmost::is_own_window(front) {
+        return false;
+    }
+    if is_game_window(front) {
+        return true;
+    }
+    let class = azr_platform::wins::enumerate::class_of_window(front);
+    !matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
+        && azr_platform::wins::overlap::primary_fullscreen(front)
+}
+
 /// Keep Stage from managing a process that has entered exclusive fullscreen.
 /// Retain the PID until that process exits so a delayed minimize/focus event
 /// cannot send the game through Stage after the fullscreen state is released.

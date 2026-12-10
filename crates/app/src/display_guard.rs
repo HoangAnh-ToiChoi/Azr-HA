@@ -15,13 +15,13 @@ fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
+fn game_owns_screen() -> bool {
+    crate::fullscreen::game_holds_screen()
+}
+
 fn decision() -> Reconfig {
     let since = now_ms().saturating_sub(LAST_CHANGE_MS.load(Ordering::Relaxed));
-    reconfigure_now(
-        crate::fullscreen::active(),
-        PENDING.load(Ordering::Relaxed),
-        since,
-    )
+    reconfigure_now(game_owns_screen(), PENDING.load(Ordering::Relaxed), since)
 }
 
 fn mark_pending() {
@@ -33,7 +33,7 @@ fn mark_pending() {
 /// Call from every WM_DISPLAYCHANGE handler (cheap, idempotent).
 pub fn note_change() {
     LAST_CHANGE_MS.store(now_ms(), Ordering::Relaxed);
-    if crate::fullscreen::active() {
+    if game_owns_screen() {
         mark_pending();
     }
 }
@@ -59,7 +59,10 @@ pub fn defer_if_fullscreen() -> bool {
     // Only while the game really holds the screen: tabbed out to the desktop
     // (game still running) Azr must lay out again for the real resolution, or
     // the Dock and menu bar keep the game's size (seen in a LoL match).
-    if crate::fullscreen::on_selected() || crate::fullscreen::exclusive() {
+    if crate::fullscreen::on_selected()
+        || crate::fullscreen::exclusive()
+        || crate::fullscreen::game_in_front()
+    {
         mark_pending();
         true
     } else {
@@ -69,7 +72,7 @@ pub fn defer_if_fullscreen() -> bool {
 
 /// True while Azr should leave Stage/windows alone (game up, or mode unsettled).
 pub fn busy() -> bool {
-    crate::fullscreen::active() || PENDING.load(Ordering::Relaxed)
+    game_owns_screen() || PENDING.load(Ordering::Relaxed)
 }
 
 /// Polled with the fullscreen detector: fires the single owed reconfigure.

@@ -641,8 +641,8 @@ const VI: &[(&str, &str)] = &[
     ("Hide when maximized", "Ẩn khi phóng to"),
     ("Live previews in the queue", "Ảnh động trong hàng phải"),
     (
-        "Alt+Tab in games run as administrator",
-        "Alt+Tab trong game chạy quyền admin",
+        "Switch back into games run as administrator",
+        "Quay lại game chạy quyền admin (Delta Force…)",
     ),
     ("Apps on the main screen", "Số app trên màn hình chính"),
     ("Minimize button sends the app to", "Bấm thu nhỏ (—) thì đưa app vào"),

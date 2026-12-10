@@ -467,15 +467,11 @@ impl Mgr {
             );
             return;
         }
-        let placed = widgets::from_text(&text);
-        let mut moved = false;
-        for p in placed {
+        // Snapped to this screen only for now: never written back, or a
+        // start during a game (1680x1050) moves them to mid-screen for good.
+        for p in widgets::from_text(&text) {
             let at = self.slot_kind(None, p.kind, (p.x, p.y));
-            moved |= at != (p.x, p.y);
             self.spawn(p.kind, at, false);
-        }
-        if moved {
-            self.save();
         }
         log::line("widgets", &format!("{} widget dimuat", self.list.len()));
     }
@@ -518,14 +514,15 @@ impl Mgr {
         {
             return false;
         }
-        let moved = origin != self.origin || (dpi - self.dpi).abs() > 0.01;
         self.display_size = size;
         self.appearance = appearance;
-        let delta = (origin.0 - self.origin.0, origin.1 - self.origin.1);
-        let placed: Vec<_> = self
-            .list
-            .iter()
-            .map(|w| (w.kind, (w.pos.0 + delta.0, w.pos.1 + delta.1)))
+        // Always from the positions the user saved, not the ones snapped to a
+        // smaller screen (a game's 1680x1050): those would stay mid-screen.
+        let placed: Vec<_> = std::fs::read_to_string(list_file())
+            .map(|text| widgets::from_text(&text))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.kind, (p.x, p.y)))
             .collect();
         self.origin = origin;
         self.dpi = dpi;
@@ -544,9 +541,6 @@ impl Mgr {
             for (k, p) in placed {
                 let pos = self.slot_kind(None, k, p);
                 self.spawn(k, pos, false);
-            }
-            if moved {
-                self.save();
             }
         }
         true

@@ -906,7 +906,7 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
     };
     let screen = display.size();
     let (ox, oy) = display.origin();
-    let mut wins = enumerate::list(std::process::id());
+    let mut wins = enumerate::list_for_switcher(std::process::id());
     if switch_only && wins.is_empty() {
         return Ok(None);
     }
