@@ -19,7 +19,11 @@ AppVersion={#AppVer}
 AppPublisher=HoangAnh-ToiChoi (fork of Azr by Ericismee)
 AppPublisherURL=https://github.com/HoangAnh-ToiChoi/Azr-HA
 DefaultDirName={localappdata}\Programs\Azr-HA
-DisableDirPage=yes
+; The user picks the folder (default needs no admin rights) and must accept the
+; PolyForm Noncommercial license of the original Azr before installing.
+DisableDirPage=no
+UsePreviousAppDir=yes
+LicenseFile={#PayloadDir}\LICENSE.md
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
