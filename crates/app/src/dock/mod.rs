@@ -969,7 +969,7 @@ impl Dock {
     }
 
     pub fn refresh_windows(&mut self) {
-        self.fullscreen = crate::fullscreen::on_window(self.hwnd);
+        self.fullscreen = crate::fullscreen::on_window(self.hwnd) || crate::fullscreen::exclusive();
         if self.fullscreen {
             self.update_visibility();
             return;
@@ -1888,6 +1888,7 @@ impl Dock {
     }
 
     fn activate_target(&self, target: isize) -> bool {
+        crate::stage::note_intent(target);
         if focus::is_minimized(target) {
             if let Some(r) = self.icon_rect(target) {
                 if crate::fx::restore(target, r, self.hwnd.0 as isize) {
@@ -2685,6 +2686,7 @@ impl Dock {
     fn on_preview_click(&mut self, x: i32, y: i32) {
         match self.preview.as_ref().and_then(|p| p.hit(x, y)) {
             Some(PreviewHit::Activate(hwnd)) => {
+                crate::stage::note_intent(hwnd);
                 focus::force_foreground(hwnd);
             }
             Some(PreviewHit::Close(hwnd)) => {

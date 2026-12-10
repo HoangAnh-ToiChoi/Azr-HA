@@ -647,6 +647,12 @@ fn create(comp: &Compositor, compact: bool) -> windows_core::Result<Box<Spot>> {
     } else {
         None
     };
+    if compact {
+        look = clip_panel::readable(look);
+        popup
+            .panel
+            .set_params(prefs::apply(GlassParams::dark((10.0, 10.0), 27.0), &look))?;
+    }
     popup.set_rect(g.win.0, g.win.1, g.win.2, g.win.3)?;
     let idle: Rect = ((g.gw - g.ws) / 2.0, 0.0, g.ws, g.h);
     popup.panel.set_rect(idle.0, idle.1, idle.2, idle.3)?;
@@ -737,6 +743,11 @@ impl Spot {
         let (look, tier) = appearance();
         let look = if tier == azr_ui::glass::Tier::Full {
             contrast_look(look, self.backdrop_luma)
+        } else {
+            look
+        };
+        let look = if self.clip_panel {
+            clip_panel::readable(look)
         } else {
             look
         };
@@ -3042,7 +3053,9 @@ pub fn open_app(path: &str) {
 }
 
 fn open_app_with_usage(path: &str, from_search: bool) {
-    launch::open(path);
+    if !crate::stage::bring_if_queued(path) {
+        launch::open(path);
+    }
     record_usage(path, from_search);
 }
 
@@ -3570,7 +3583,6 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
-        // The compact clipboard panel stays open while the user works in another window.
         WM_NCHITTEST => with_spot(|s| clip_panel::nc_hit(s, hwnd, lp))
             .flatten()
             .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp)),
@@ -3579,8 +3591,8 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            let keep = with_spot(|s| s.clip_panel) == Some(true);
-            if (wp.0 & 0xFFFF) == 0 && !keep {
+            // Clicking anywhere outside closes every panel, the clipboard one included (as Windows does).
+            if (wp.0 & 0xFFFF) == 0 {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE_SPOT, WPARAM(0), LPARAM(0));
             }
             LRESULT(0)

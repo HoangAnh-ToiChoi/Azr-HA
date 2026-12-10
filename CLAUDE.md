@@ -46,6 +46,22 @@ Cần sửa file trong danh sách → dừng lại, hỏi sếp.
    - **3 vòng review vẫn chưa qua → dừng, đổi hướng tiếp cận**, báo sếp lý do và hướng mới. Không cố vá tiếp.
 6. **Báo cáo:** người dùng thấy gì đổi → file nào đổi → test nào chứng minh → điều gì chưa kiểm được (vd chưa chạy thử trên máy thật).
 
+## Cài lên máy sếp: chỉ qua cổng kiểm (hook chặn mọi cách khác)
+
+Sếp yêu cầu: **không được tự nhìn code rồi bảo "mượt"**. Độ mượt và RAM phải đo trên máy thật.
+
+1. `cargo test --locked --workspace` xanh.
+2. Build: `.\build.ps1 -SkipTests` (đẩy output vào file log, chỉ đọc dòng `Portable package:`).
+3. Cài **chỉ** bằng `powershell -File scripts\install-gate.ps1 -Zip <zip>`. Cổng tự: từ chối khi đang có game, sao lưu bản cũ, cài, rồi chạy `scripts\measure-smooth.ps1 -Populate` (thu nhỏ bay vào hàng phải, rê chuột hàng phải, mở/đóng island) và `scripts\measure-ram.ps1`. Có lần nào giao diện đứng > 24 ms, hoặc RAM > 50 MB / CPU > 0,3 % → **FAIL, tự trả bản cũ**. Hook `.claude/hooks/install-gate.mjs` chặn mọi lệnh chép vào `D:\DATA\Azr` không đi qua cổng.
+4. FAIL thì đọc dòng `stall`/`span` trong log Azr (`crate::stall::Span` đo từng bước) để tìm đúng bước chậm, sửa gốc, chạy lại. Không nâng ngưỡng, không bỏ qua.
+5. Cổng rê chuột thật ~2 phút: báo sếp "đừng chạm chuột" trước khi chạy.
+
+## Chống lỗi cũ quay lại
+
+- Mỗi lỗi sếp báo → test tên theo tình huống (TDD) **và** một dòng trong `docs/kiem-tra-hoi-quy.md`.
+- Trước khi báo xong: chạy lại toàn bộ danh sách tự động (test + cổng kiểm); mục kiểm tay nào chưa làm được thì ghi rõ "chưa kiểm".
+- Đổi code dùng chung (Stage, focus, fullscreen, island) → đọc danh sách hồi quy trước khi sửa để biết đang chạm vào lỗi cũ nào.
+
 Không báo "xong" khi chưa có bằng chứng test xanh. Nếu không chạy được test (thiếu công cụ), nói thẳng.
 
 ## Việc lớn: chạy nhiều agent, phiên chính làm đầu não

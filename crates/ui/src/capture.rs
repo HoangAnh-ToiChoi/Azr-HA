@@ -12,8 +12,10 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::UI::Composition::CompositionDrawingSurface;
 use windows_core::{Interface, Result};
 
+/// Asked once: the WinRT activation behind it is slow and the answer never changes.
 pub fn supported() -> bool {
-    GraphicsCaptureSession::IsSupported().unwrap_or(false)
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| GraphicsCaptureSession::IsSupported().unwrap_or(false))
 }
 
 pub struct Capture {

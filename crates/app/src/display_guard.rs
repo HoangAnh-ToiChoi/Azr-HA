@@ -48,6 +48,25 @@ pub fn hold() -> bool {
     }
 }
 
+/// Owe one WM_PREFS reconfigure (fired by `tick` after fullscreen ends and settles).
+pub fn owe_reconfigure() {
+    mark_pending();
+}
+
+/// True = a fullscreen app owns the selected display, so Azr must not create or
+/// show surfaces now. One reconfigure is owed and fired by `tick` after it ends.
+pub fn defer_if_fullscreen() -> bool {
+    if crate::fullscreen::on_selected()
+        || crate::fullscreen::exclusive()
+        || crate::fullscreen::gamemode::paused()
+    {
+        mark_pending();
+        true
+    } else {
+        false
+    }
+}
+
 /// True while Azr should leave Stage/windows alone (game up, or mode unsettled).
 pub fn busy() -> bool {
     crate::fullscreen::active() || PENDING.load(Ordering::Relaxed)
@@ -55,7 +74,9 @@ pub fn busy() -> bool {
 
 /// Polled with the fullscreen detector: fires the single owed reconfigure.
 pub fn tick() {
+    // Wait for game mode to end too, or the deferred rebuild would re-defer every second.
     if PENDING.load(Ordering::Relaxed)
+        && !crate::fullscreen::gamemode::paused()
         && decision() == Reconfig::Apply
         && PENDING.swap(false, Ordering::Relaxed)
     {

@@ -538,6 +538,13 @@ fn show_mode(switch_only: bool) {
                         SetTimer(Some(m.popup.hwnd), T_SWITCH_WINDOWS, 250, None);
                     }
                     m.popup.show_active();
+                    // In a game, the switcher must take the foreground or it
+                    // stays hidden behind the game (Azr leaves games alone otherwise).
+                    if crate::fullscreen::gamemode::active() {
+                        azr_platform::wins::focus::force_foreground_user_switch(
+                            m.popup.hwnd.0 as isize,
+                        );
+                    }
                     crate::topmost::request_raise();
                     if m.switch_animations {
                         m.t0 = Instant::now();
@@ -615,6 +622,7 @@ pub fn commit_switch() {
     })
     .flatten();
     if let Some(hwnd) = target {
+        crate::stage::note_intent(hwnd);
         let activated = if focus::is_minimized(hwnd) {
             unsafe {
                 let _ = ShowWindowAsync(HWND(hwnd as *mut _), SW_RESTORE);

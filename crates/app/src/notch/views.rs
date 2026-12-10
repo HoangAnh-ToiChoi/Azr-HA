@@ -177,6 +177,7 @@ pub fn draw(
     regions: &mut Vec<Region>,
     live: &mut Live,
 ) {
+    let _span = crate::stall::Span::new("notch.views.draw");
     match look.view {
         View::Rest => {}
         View::Compact(Activity::Timer) | View::Compact(Activity::TimerEnding) => {
@@ -340,6 +341,7 @@ fn drop_zones(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions:
 }
 
 fn send_card(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: &mut Vec<Region>) {
+    let _span = crate::stall::Span::new("notch.send_card");
     let Some(sv) = &d.send else { return };
     let pad = p.px(14.0);
     let (top, h) = (p.px(48.0), f.h - p.px(48.0) - pad);
@@ -514,6 +516,7 @@ fn send_card(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: 
 }
 
 fn shelf_tab(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: &mut Vec<Region>) {
+    let _span = crate::stall::Span::new("notch.shelf_tab");
     let pad = p.px(14.0);
     let (top, h) = (p.px(48.0), f.h - p.px(48.0) - pad);
     let (x0, w) = (f.x0 + pad, f.w - 2.0 * pad);
@@ -1195,8 +1198,8 @@ fn compact_glance_media(
 fn compact_download(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
     let Some(dl) = &d.download else { return };
     let cy = f.h / 2.0;
-    let a = p.px(22.0);
-    let ix = f.x0 + p.px(14.0);
+    let a = p.px(20.0);
+    let ix = f.x0 + p.px(azr_core::notch::glance::EDGE_PAD);
     match dl.icon {
         Some(s) => {
             p.image(c, s, ix, cy - a / 2.0, a, a, p.px(6.0));
@@ -1214,9 +1217,11 @@ fn compact_download(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
             );
         }
     }
-    let (r, w) = (11.0, 2.6);
-    let gx = f.x0 + f.w - p.px(16.0) - p.px(r + w / 2.0);
-    let gy = p.px(15.0);
+    // Fits the menu-bar-high island: ring centred, clear of the edge and the mic/camera dots.
+    let (r, w) = (8.5, 2.2);
+    let (mic, cam) = d.privacy;
+    let gx = f.x0 + f.w - p.px(azr_core::notch::glance::right_reserve(mic, cam) + r + w / 2.0);
+    let gy = cy;
     p.arc(c, gx, gy, r, w, 0.0, 1.0, WHITE, 56);
     match (dl.frac, dl.done) {
         (_, true) => {
@@ -1244,22 +1249,23 @@ fn compact_download(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
         },
         gx,
         gy,
-        12.0,
+        9.5,
         WHITE,
         0.95,
     );
-    let th = p.px(9.5) * 1.3;
+    // Percent to the left of the ring, vertically centred.
+    let th = p.px(11.0) * 1.3;
     p.text(
         c,
         &dl.label,
-        gx,
-        f.h - p.px(2.0) - th,
-        9.5,
+        gx - p.px(r + w + 6.0),
+        cy - th / 2.0,
+        11.0,
         600,
         WHITE,
         0.95,
-        Anchor::Center,
-        p.px(40.0),
+        Anchor::Right,
+        p.px(44.0),
     );
 }
 
@@ -1303,13 +1309,12 @@ fn compact_charging(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
         Anchor::Left,
         f.w / 2.0,
     );
-    let pct = d
-        .battery
-        .map_or(String::new(), |(b, _)| format!("\u{26A1} {b}%"));
-    p.text(
+    let pct = d.battery.map_or(String::new(), |(b, _)| format!("{b}%"));
+    let right = f.x0 + f.w - p.px(16.0);
+    let tw = p.text(
         c,
         &pct,
-        f.x0 + f.w - p.px(16.0),
+        right,
         cy - th / 2.0,
         13.0,
         600,
@@ -1318,6 +1323,15 @@ fn compact_charging(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
         Anchor::Right,
         f.w / 2.0,
     );
+    if !pct.is_empty() {
+        charge_bolt(p, c, right - tw - p.px(7.0), cy, 1.0);
+    }
+}
+
+/// The charging bolt as an icon glyph: inside the text it forced a font
+/// fallback search on every new percentage (~10 ms each, a hitch on opening).
+fn charge_bolt(p: &mut Painter, c: &ContainerVisual, cx: f32, cy: f32, opacity: f32) {
+    p.sym(c, Sym::Bolt, cx, cy, 11.0, GREEN, opacity);
 }
 
 fn header(
@@ -1328,6 +1342,7 @@ fn header(
     d: &Data,
     regions: &mut Vec<Region>,
 ) {
+    let _span = crate::stall::Span::new("notch.header");
     let (cy, bh, pad) = (p.px(25.0), p.px(26.0), p.px(3.0));
     let widths: Vec<f32> = Tab::ALL
         .iter()
@@ -1386,15 +1401,12 @@ fn header(
         vis: group_since(c, n0),
     });
     if let Some((pct, charging)) = d.battery {
-        let label = if charging {
-            format!("\u{26A1}{pct}%")
-        } else {
-            format!("{pct}%")
-        };
-        p.text(
+        let label = format!("{pct}%");
+        let right = gx - p.px(18.0);
+        let tw = p.text(
             c,
             &label,
-            gx - p.px(18.0),
+            right,
             cy - th / 2.0,
             12.5,
             600,
@@ -1403,6 +1415,9 @@ fn header(
             Anchor::Right,
             p.px(80.0),
         );
+        if charging {
+            charge_bolt(p, c, right - tw - p.px(6.0), cy, 0.82);
+        }
     }
 }
 
@@ -1414,6 +1429,7 @@ fn play(
     regions: &mut Vec<Region>,
     live: &mut Live,
 ) {
+    let _span = crate::stall::Span::new("notch.play");
     let (pad, gap) = (p.px(14.0), p.px(10.0));
     let (top, bottom) = (p.px(48.0), f.h - pad);
     let h = bottom - top;
@@ -1677,6 +1693,7 @@ fn round_button(p: &mut Painter, c: &ContainerVisual, cx: f32, cy: f32, d: f32, 
 }
 
 fn timer(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: &mut Vec<Region>) {
+    let _span = crate::stall::Span::new("notch.timer");
     let (pad, gap) = (p.px(14.0), p.px(10.0));
     let (top, h) = (p.px(48.0), f.h - p.px(48.0) - pad);
     let cw = (f.w - 2.0 * pad - gap) / 2.0;

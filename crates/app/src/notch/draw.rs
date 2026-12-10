@@ -18,6 +18,112 @@ pub enum Anchor {
     Right,
 }
 
+/// Text sizes (dp) and weights the island's views draw with.
+const VIEW_FONTS: [(f32, i32); 23] = [
+    (9.0, 600),
+    (9.5, 500),
+    (10.0, 500),
+    (10.5, 500),
+    (11.0, 500),
+    (11.0, 600),
+    (11.5, 500),
+    (11.5, 600),
+    (12.0, 400),
+    (12.0, 500),
+    (12.0, 600),
+    (12.5, 500),
+    (12.5, 600),
+    (13.0, 500),
+    (13.0, 600),
+    (13.5, 600),
+    (13.5, 700),
+    (14.0, 500),
+    (14.0, 700),
+    (15.0, 600),
+    (16.0, 700),
+    (18.0, 700),
+    (30.0, 600),
+];
+
+/// Makes every island font once on a short-lived thread at startup. The first
+/// text in a new size costs 10-15 ms; without this the first island opening
+/// froze ~45 ms (measured with scripts/measure-smooth.ps1).
+pub fn prewarm_fonts(dpi: f32) {
+    let _ = std::thread::Builder::new()
+        .name("azr-fontwarm".into())
+        .spawn(move || {
+            let styles: Vec<Style> = VIEW_FONTS
+                .iter()
+                .map(|&(size, weight)| Style {
+                    px: (size * dpi).round() as i32,
+                    weight,
+                })
+                .collect();
+            text::prewarm(&styles, "Ag 09:41 Thứ Năm ·");
+        });
+}
+
+/// A new text's pixels are drawn on a worker thread: GDI takes 8-16 ms for a
+/// long new string (a song title), which froze the island while it opened.
+/// The text's sprite is placed at once with an empty surface of the right
+/// size and filled one frame later (`WM_TEXT_READY`).
+pub const WM_TEXT_READY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 25;
+
+struct TextJob {
+    key: String,
+    text: String,
+    px: i32,
+    weight: i32,
+    w: i32,
+    h: i32,
+    rgb: [u8; 3],
+}
+
+static TEXT_TX: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<TextJob>>> =
+    std::sync::OnceLock::new();
+static TEXT_READY: std::sync::Mutex<Vec<(String, u32, u32, Vec<u8>)>> =
+    std::sync::Mutex::new(Vec::new());
+static TEXT_NOTIFY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// The window told when worker-drawn text is ready (the island).
+pub fn set_text_notify(hwnd: isize) {
+    TEXT_NOTIFY.store(hwnd, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn render_later(job: TextJob) {
+    let tx = TEXT_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<TextJob>();
+        let _ = std::thread::Builder::new()
+            .name("azr-text".into())
+            .spawn(move || {
+                for j in rx {
+                    let st = Style {
+                        px: j.px,
+                        weight: j.weight,
+                    };
+                    if let Some(bmp) = text::render(&j.text, &st, j.w, j.h) {
+                        let px = recolor(&bmp.bgra, j.rgb);
+                        TEXT_READY
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((j.key, bmp.w, bmp.h, px));
+                        let h = TEXT_NOTIFY.load(std::sync::atomic::Ordering::Relaxed);
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                Some(windows::Win32::Foundation::HWND(h as *mut _)),
+                                WM_TEXT_READY,
+                                windows::Win32::Foundation::WPARAM(0),
+                                windows::Win32::Foundation::LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            });
+        std::sync::Mutex::new(tx)
+    });
+    let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(job);
+}
+
 pub struct Painter {
     pub comp: Compositor,
     pub gfx: Gfx,
@@ -58,6 +164,18 @@ impl Painter {
     pub fn reset(&mut self, dpi: f32) {
         self.dpi = dpi;
         self.cache.clear();
+    }
+
+    /// `WM_TEXT_READY`: puts worker-drawn text into its waiting surfaces.
+    pub fn fill_ready(&mut self) {
+        let ready = std::mem::take(&mut *TEXT_READY.lock().unwrap_or_else(|e| e.into_inner()));
+        for (key, w, h, px) in ready {
+            if let Some((surf, sw, sh)) = self.cache.get(&key) {
+                if *sw as u32 == w && *sh as u32 == h {
+                    let _ = self.gfx.fill_surface(surf, w, h, &px);
+                }
+            }
+        }
     }
 
     fn trim(&mut self) {
@@ -123,6 +241,7 @@ impl Painter {
         anchor: Anchor,
         max_w: f32,
     ) -> f32 {
+        let _span = crate::stall::Span::new("notch.draw.text");
         self.text_v(parent, s, x, y, size, weight, rgb, opacity, anchor, max_w)
             .0
     }
@@ -153,17 +272,24 @@ impl Painter {
         let (surf, w, h) = match hit {
             Some(v) => v,
             None => {
-                let Some(bmp) = text::render(s, &st, w, th) else {
+                if th <= 0 {
                     return (0.0, None);
-                };
-                let Ok(sf) = self
-                    .gfx
-                    .surface_from_bgra(bmp.w, bmp.h, &recolor(&bmp.bgra, rgb))
-                else {
+                }
+                let blank = vec![0u8; (w * th * 4) as usize];
+                let Ok(sf) = self.gfx.surface_from_bgra(w as u32, th as u32, &blank) else {
                     return (0.0, None);
                 };
                 self.trim();
-                let v = (sf, bmp.w as i32, bmp.h as i32);
+                render_later(TextJob {
+                    key: key.clone(),
+                    text: s.to_owned(),
+                    px,
+                    weight,
+                    w,
+                    h: th,
+                    rgb,
+                });
+                let v = (sf, w, th);
                 self.cache.insert(key, v.clone());
                 v
             }
@@ -241,6 +367,7 @@ impl Painter {
         rgb: [u8; 3],
         opacity: f32,
     ) {
+        let _span = crate::stall::Span::new("notch.draw.sym");
         let n = (size * self.dpi).round().max(8.0) as u32;
         let key = format!("s|{s:?}|{n}|{rgb:?}");
         let hit = self.cache.get(&key).cloned();
@@ -338,6 +465,7 @@ impl Painter {
         h: f32,
         radius: f32,
     ) -> Option<SpriteVisual> {
+        let _span = crate::stall::Span::new("notch.draw.image");
         let go = || -> windows_core::Result<SpriteVisual> {
             let b = self.comp.CreateSurfaceBrushWithSurface(s)?;
             b.SetStretch(CompositionStretch::UniformToFill)?;

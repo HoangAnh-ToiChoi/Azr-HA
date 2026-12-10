@@ -1,0 +1,75 @@
+# The ONLY way a new build gets onto the user's machine (a hook blocks every other copy
+# into D:\DATA\Azr). Steps:
+#   1. refuse while a game runs (the restart would kill Azr mid-match)
+#   2. back up the installed copy, install the zip, start Azr
+#   3. wait for it to settle, then measure like a user: scripts/measure-smooth.ps1 -Populate
+#      (minimize-to-queue fly, queue hover, island open/close) and scripts/measure-ram.ps1
+#   4. any stall or RAM/CPU over budget -> put the previous copy back (unless -KeepOnFail)
+# Writes the verdict to %TEMP%\azr-gate.txt. Exit 0 = installed and passed.
+param(
+    [Parameter(Mandatory)][string]$Zip,
+    [string]$Target = 'D:\DATA\Azr',
+    [double]$MaxMb = 50,
+    [switch]$KeepOnFail
+)
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$verdict = Join-Path $env:TEMP 'azr-gate.txt'
+
+$games = Get-Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -match '\\(Riot Games\\League of Legends\\Game|steamapps\\common|Epic Games\\|VALORANT\\live)' }
+if ($games) { Write-Host ('game running: ' + ($games.Name -join ', ') + ' -> not installing'); exit 3 }
+# The test moves the mouse and needs the queue and island on screen: never while the
+# user watches something fullscreen (it would disturb them and measure nothing).
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Fg {
+  [StructLayout(LayoutKind.Sequential)] public struct RC { public int L, T, R, B; }
+  [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32")] static extern bool GetWindowRect(IntPtr h, out RC r);
+  [DllImport("user32")] static extern int GetSystemMetrics(int i);
+  [DllImport("user32")] static extern bool SetProcessDPIAware();
+  [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
+  public static bool Fullscreen() { SetProcessDPIAware(); var h = GetForegroundWindow(); var c = new System.Text.StringBuilder(64); GetClassNameW(h, c, 64);
+    if (c.ToString() == "Progman" || c.ToString() == "WorkerW") return false;   // the desktop itself
+    RC r; if (!GetWindowRect(h, out r)) return false;
+    return r.L <= 0 && r.T <= 0 && r.R >= GetSystemMetrics(0) && r.B >= GetSystemMetrics(1); }
+}
+'@
+if ([Fg]::Fullscreen()) { Write-Host 'a fullscreen window is in front (video/game) -> not installing now'; exit 3 }
+
+$backup = "$Target.prev"
+if (Test-Path $backup) { Remove-Item $backup -Recurse -Force }
+Get-Process azr, azr-guard -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Seconds 1
+if (Test-Path $Target) { Copy-Item $Target $backup -Recurse }
+
+$tmp = Join-Path $env:TEMP 'azr-gate-unpack'
+if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+Expand-Archive -Force $Zip $tmp
+$exe = Get-ChildItem $tmp -Recurse -Filter azr.exe | Select-Object -First 1
+Copy-Item "$($exe.DirectoryName)\*" $Target -Recurse -Force
+Remove-Item $tmp -Recurse -Force
+Start-Process explorer.exe "$Target\azr.exe"
+Start-Sleep -Seconds 30
+
+$smooth = & powershell -NoProfile -ExecutionPolicy Bypass -File "$here\measure-smooth.ps1" -Populate
+$smoothOk = $LASTEXITCODE -eq 0
+Start-Sleep -Seconds 20
+$ram = & powershell -NoProfile -ExecutionPolicy Bypass -File "$here\measure-ram.ps1" -MaxMb $MaxMb
+$ramOk = $LASTEXITCODE -eq 0
+
+$report = @("zip: $Zip", ($smooth -join "`n"), ($ram -join "`n"))
+$pass = $smoothOk -and $ramOk
+$report += if ($pass) { 'GATE: PASS' } else { 'GATE: FAIL' }
+$report -join "`n" | Set-Content $verdict -Encoding utf8
+$report | ForEach-Object { Write-Host $_ }
+
+if (-not $pass -and -not $KeepOnFail -and (Test-Path $backup)) {
+    Get-Process azr, azr-guard -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Seconds 1
+    Copy-Item "$backup\*" $Target -Recurse -Force
+    Start-Process explorer.exe "$Target\azr.exe"
+    Write-Host 'rolled back to the previous build'
+}
+if ($pass) { exit 0 } else { exit 1 }

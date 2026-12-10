@@ -102,6 +102,10 @@ pub fn thumb_size(w: u32, h: u32, max: u32) -> (u32, u32) {
     (k(w), k(h))
 }
 
+/// Clipboard picture history caps (RAM only): at most this many pictures and bytes.
+pub const IMAGE_HISTORY_MAX: usize = 12;
+pub const IMAGE_HISTORY_BYTES: usize = 24 * 1024 * 1024;
+
 /// Which stored images to drop (indexes into `entry_bytes`, which lists each entry's memory
 /// oldest first) so that adding one more image of `new_bytes` keeps at most `max_entries`
 /// images and `max_total` bytes. Oldest go first.
@@ -198,6 +202,22 @@ mod tests {
         assert!(image_budget(&[], 10, 12, 100).is_empty());
         // An image larger than the whole budget empties the history instead of looping.
         assert_eq!(image_budget(&[5, 5], 500, 12, 100), vec![0, 1]);
+    }
+
+    #[test]
+    fn clipboard_images_stay_under_24_mb() {
+        // The user copies a stream of 14.7 MB screenshots; history never holds more than 24 MB.
+        let shot = 14_745_600 + 400_000;
+        let mut have: Vec<usize> = Vec::new();
+        for _ in 0..10 {
+            let gone = image_budget(&have, shot, IMAGE_HISTORY_MAX, IMAGE_HISTORY_BYTES);
+            for &g in gone.iter().rev() {
+                have.remove(g);
+            }
+            have.push(shot);
+            assert!(have.iter().sum::<usize>() <= 24 * 1024 * 1024);
+        }
+        assert_eq!(have.len(), 1, "only the newest screenshot fits");
     }
 
     #[test]

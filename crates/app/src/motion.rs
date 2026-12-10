@@ -8,7 +8,7 @@ use windows_numerics::{Vector2, Vector3};
 
 pub const STAGE_SWAP_MS: u32 = 500;
 pub const STRIP_SLIDE_MS: u32 = 240;
-pub const CARD_HOVER_MS: u32 = 160;
+pub const CARD_HOVER_MS: u32 = 260;
 pub const SWITCHER_MOVE_MS: u32 = 90;
 pub const CC_OPEN_MS: u32 = 190;
 pub const CC_CLOSE_MS: u32 = 170;
@@ -124,6 +124,43 @@ pub fn pop_out(
     let obj = v.cast::<CompositionObject>()?;
     obj.StartAnimation(&HSTRING::from("Scale"), &s)?;
     obj.StartAnimation(&HSTRING::from("Opacity"), &o)
+}
+
+/// Soft ease-out (0.22, 1, 0.36, 1) for hover turns.
+pub fn ease_soft(comp: &Compositor) -> Result<CompositionEasingFunction> {
+    comp.CreateCubicBezierEasingFunction(Vector2 { X: 0.22, Y: 1.0 }, Vector2 { X: 0.36, Y: 1.0 })?
+        .cast()
+}
+
+/// Like [`scalar`] with the soft ease-out curve. It starts from the value on
+/// screen (as the Dock's hover does), so quick back-and-forth never snaps.
+pub fn scalar_soft(
+    comp: &Compositor,
+    obj: &impl Interface,
+    prop: &str,
+    to: f32,
+    ms: u32,
+) -> Result<()> {
+    let a = comp.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &ease_soft(comp)?)?;
+    a.SetDuration(dur(ms))?;
+    obj.cast::<CompositionObject>()?
+        .StartAnimation(&HSTRING::from(prop), &a)
+}
+
+/// Like [`vec3`] with the soft ease-out curve, also from the value on screen.
+pub fn vec3_soft(
+    comp: &Compositor,
+    obj: &impl Interface,
+    prop: &str,
+    to: Vector3,
+    ms: u32,
+) -> Result<()> {
+    let a = comp.CreateVector3KeyFrameAnimation()?;
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &ease_soft(comp)?)?;
+    a.SetDuration(dur(ms))?;
+    obj.cast::<CompositionObject>()?
+        .StartAnimation(&HSTRING::from(prop), &a)
 }
 
 pub fn scalar(

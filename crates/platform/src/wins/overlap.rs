@@ -162,6 +162,20 @@ pub fn foreground_exclusive_candidate(fg: isize) -> bool {
     on_monitor(fg, monitor).is_some_and(|window| window.exclusive_candidate)
 }
 
+/// True when the foreground window is maximized (a maximized browser is not a game).
+pub fn foreground_zoomed(fg: isize) -> bool {
+    fg != 0 && unsafe { IsZoomed(HWND(fg as *mut _)).as_bool() }
+}
+
+/// Browser / UWP host windows: BUSY there means video, not a game.
+pub fn foreground_is_browser(fg: isize) -> bool {
+    fg != 0
+        && matches!(
+            class_of(HWND(fg as *mut _)).as_str(),
+            "Chrome_WidgetWin_1" | "MozillaWindowClass" | "ApplicationFrameWindow"
+        )
+}
+
 pub fn primary_fullscreen(fg: isize) -> bool {
     let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
     on_monitor(fg, monitor).is_some_and(|window| window.fullscreen)

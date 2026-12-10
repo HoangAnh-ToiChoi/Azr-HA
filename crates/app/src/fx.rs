@@ -1007,7 +1007,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_TIMER => {
             let id = wp.0;
             match id {
-                T_HIDE | T_CAPTURE | T_RESTORE | T_SHADOW => {
+                // T_HIDE is killed only once it really ran: if Fx is busy the
+                // timer retries instead of leaving the overlay on screen.
+                T_CAPTURE | T_RESTORE | T_SHADOW => {
                     let _ = KillTimer(Some(hwnd), id);
                 }
                 _ => {}
@@ -1022,6 +1024,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 T_SHADOW_WATCH => fx.watch_shadow(),
                 T_CAPTURE | T_REFRESH => fx.capture_current(),
                 T_HIDE => {
+                    let _ = KillTimer(Some(hwnd), T_HIDE);
                     fx.hide_overlay();
                     fx.pending_restore = None;
                 }

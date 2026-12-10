@@ -35,7 +35,13 @@ pub fn spawn_once(guard_exe: &Path, parent_pid: u32, marker: &Path) -> std::io::
             .creation_flags(flags)
             .spawn()
     };
-    run(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| run(base))?;
+    run(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|e| {
+        crate::log::line(
+            "guard",
+            &format!("breakaway from job refused ({e}); guard stays in Azr's job"),
+        );
+        run(base)
+    })?;
     *started = true;
     Ok(())
 }

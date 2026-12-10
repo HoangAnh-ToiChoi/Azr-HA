@@ -218,8 +218,8 @@ unsafe fn on_volume_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
         // Only a key-up whose key-down we swallowed (Windows never saw the down).
         return VOL_SWALLOWED.fetch_and(!bit, Ordering::Relaxed) & bit != 0;
     }
-    // `active()` is a plain atomic read, safe and fast on the hook thread.
-    let game = crate::fullscreen::active();
+    // `exclusive()` is a plain atomic read, safe and fast on the hook thread.
+    let game = crate::fullscreen::exclusive();
     let action = keys::volume_key_action(key.vkCode, HUD_CUSTOM.load(Ordering::Relaxed), game);
     if action == KeyAction::PassThrough {
         VOL_SWALLOWED.fetch_and(!bit, Ordering::Relaxed); // stale bit from a lost key-up
@@ -287,7 +287,7 @@ unsafe fn on_win_combo(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
             win_a_cc: WIN_A_CC.load(Ordering::Relaxed),
             win_v_azr: WIN_V_AZR.load(Ordering::Relaxed),
         },
-        crate::fullscreen::active(),
+        crate::fullscreen::exclusive(),
     );
     if combo == Combo::None {
         COMBO_SWALLOWED.fetch_and(!bit, Ordering::Relaxed); // stale bit from a lost key-up

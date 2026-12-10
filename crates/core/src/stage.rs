@@ -95,6 +95,16 @@ pub fn needs_dock_snapshot(
     (anim && min_effect < 2) || (stage_on && minimize_to_queue)
 }
 
+/// How long a window Azr just handled ignores further minimize events.
+pub const MINIMIZE_ECHO_MS: u64 = 3000;
+
+/// A minimize event of a window Azr handled `handled_ms_ago` is Windows
+/// repeating itself (or a refused park), unless the user brought the window
+/// back since: then it is a new minimize and must go to the queue.
+pub fn minimize_is_echo(handled_ms_ago: Option<u64>, brought_back: bool) -> bool {
+    !brought_back && handled_ms_ago.is_some_and(|ms| ms < MINIMIZE_ECHO_MS)
+}
+
 /// Which minimized windows go into the queue, given `(hwnd, time_ms)` events.
 /// A window minimized within [`BURST_MS`] of another window is part of a
 /// Win+M / show-desktop burst and stays minimized.
@@ -109,6 +119,131 @@ pub fn minimizes_to_park(events: &[(isize, u64)]) -> Vec<isize> {
         }
     }
     out
+}
+
+/// Safety net only: an intent older than this was never followed by its
+/// foreground change and is forgotten. Not a guard against anything.
+pub const INTENT_TTL_MS: u64 = 3000;
+
+/// "The user (or Azr on their behalf) is about to activate this window":
+/// queue card, Dock, Alt+Tab, mission, spotlight. `app` is the app of `hwnd`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Intent {
+    pub hwnd: isize,
+    pub app: Option<String>,
+    pub age_ms: u64,
+}
+
+/// Does the foreground change to `fg` (of `fg_app`) fulfil a fresh intent?
+/// The same window or any other window of the intended app counts.
+pub fn intent_matches(intent: Option<&Intent>, fg: isize, fg_app: Option<&str>) -> bool {
+    let Some(i) = intent else { return false };
+    if i.age_ms > INTENT_TTL_MS {
+        return false;
+    }
+    i.hwnd == fg || matches!((&i.app, fg_app), (Some(a), Some(b)) if a == b)
+}
+
+/// Facts about the window that just became the foreground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fg {
+    /// A normal app window Stage manages (not own, not excluded, not refused).
+    pub managed: bool,
+    /// Sitting off-screen in the queue.
+    pub parked: bool,
+    /// Its app is already on the main screen.
+    pub in_current: bool,
+    /// Visible and not minimized.
+    pub on_screen: bool,
+    /// The user clicked or typed just before this change, after the last
+    /// minimize/close Stage saw (see [`input_is_intent`]).
+    pub recent_input: bool,
+}
+
+/// What Stage does about a foreground change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Observed {
+    /// Just record it.
+    Ignore,
+    /// A queued window got focus by accident (Windows picked the next window
+    /// after a minimize or close): hand focus back, change no model.
+    GiveFocusBack,
+    /// An explicit switch: run the Stage switch for this app.
+    Process,
+}
+
+/// Intent-only rule: a queued window never comes back on its own.
+/// Only a matching intent, or a window the user can really see and that is not
+/// on the main screen yet (a new launch, a restore from the Dock), switches.
+pub fn observe_decision(fg: &Fg, intent_matched: bool) -> Observed {
+    if !fg.managed {
+        Observed::Ignore
+    } else if intent_matched {
+        Observed::Process
+    } else if fg.parked {
+        // A queued window that took focus without an explicit Azr action (queue card,
+        // Dock, Alt+Tab, Launchpad/Spotlight, tray) never comes on screen: guessing
+        // from recent clicks brought apps in when the user closed another one.
+        Observed::GiveFocusBack
+    } else if fg.in_current || !fg.on_screen {
+        Observed::Ignore
+    } else {
+        Observed::Process
+    }
+}
+
+/// Real user input within [`INPUT_WINDOW_MS`] that happened AFTER the last
+/// minimize/close event counts as the user asking for the window. The minimize
+/// button click itself comes before its event, so it never counts.
+pub const INPUT_WINDOW_MS: u64 = 400;
+
+pub fn input_is_intent(input_age_ms: u64, disturbance_age_ms: Option<u64>) -> bool {
+    input_age_ms <= INPUT_WINDOW_MS && disturbance_age_ms.is_none_or(|d| d > input_age_ms)
+}
+
+/// Parked windows (`(hwnd, alive, still_parked)`) that something (a game's
+/// display mode, a work-area change) pulled on screen: they must be re-parked.
+pub fn reconcile_targets(parked: &[(isize, bool, bool)]) -> Vec<isize> {
+    parked
+        .iter()
+        .filter(|&&(_, alive, still)| alive && !still)
+        .map(|&(h, _, _)| h)
+        .collect()
+}
+
+/// Re-park targets minus windows already tried once: a refused re-park is
+/// never retried (it would only spam and burn CPU while a game is up).
+pub fn reconcile_targets_once(parked: &[(isize, bool, bool)], tried: &[isize]) -> Vec<isize> {
+    reconcile_targets(parked)
+        .into_iter()
+        .filter(|h| !tried.contains(h))
+        .collect()
+}
+
+/// Min gap between two reconcile passes.
+pub const RECONCILE_GAP_MS: u64 = 500;
+
+/// True when a reconcile pass may run (`last_ms` = previous pass, if any).
+pub fn reconcile_due(last_ms: Option<u64>, now_ms: u64) -> bool {
+    last_ms.is_none_or(|l| now_ms.saturating_sub(l) >= RECONCILE_GAP_MS)
+}
+
+/// Keeps only the windows Stage may manage: the fullscreen game's windows are
+/// never observed, brought, parked or reconciled.
+pub fn without_game_windows<T>(items: Vec<T>, is_game: impl Fn(&T) -> bool) -> Vec<T> {
+    items.into_iter().filter(|i| !is_game(i)).collect()
+}
+
+/// Windows saved by the previous run (`(app, alive, still_parked)`) that go
+/// back into the queue at startup: alive, still off-screen and named. Every
+/// window stays parked; [`Stage::adopt`] ignores repeated apps.
+pub fn adoptable(saved: &[(String, bool, bool)]) -> Vec<usize> {
+    saved
+        .iter()
+        .enumerate()
+        .filter(|(_, (app, alive, parked))| *alive && *parked && !app.is_empty())
+        .map(|(i, _)| i)
+        .collect()
 }
 
 pub type Group = Vec<String>;
@@ -341,6 +476,24 @@ impl Stage {
         ch
     }
 
+    /// Startup: apps whose windows are still parked from the previous run go
+    /// straight back into the queue, nothing comes on screen. Returns the apps
+    /// that do not fit the queue (the caller puts them back on screen).
+    pub fn adopt(&mut self, apps: &[String]) -> Vec<String> {
+        let mut rejected = Vec::new();
+        for a in apps {
+            if self.contains(a) {
+                continue;
+            }
+            if self.strip.len() < self.cap() {
+                self.strip.push(vec![a.clone()]);
+            } else {
+                rejected.push(a.clone());
+            }
+        }
+        rejected
+    }
+
     pub fn prune(&mut self, running: &[String]) {
         self.current.retain(|a| running.contains(a));
         for g in &mut self.strip {
@@ -352,9 +505,39 @@ impl Stage {
     }
 }
 
+/// How long a full-screen animation overlay may stay up: the animation plus a
+/// safety margin, after which it is hidden no matter what.
+pub fn overlay_deadline(anim_ms: u32) -> u32 {
+    anim_ms.saturating_add(500)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_repark_is_not_retried() {
+        let parked = [(1, true, false), (2, true, false)];
+        assert_eq!(reconcile_targets_once(&parked, &[]), vec![1, 2]);
+        assert_eq!(reconcile_targets_once(&parked, &[1]), vec![2]);
+        assert!(reconcile_due(None, 0));
+        assert!(!reconcile_due(Some(1000), 1300));
+        assert!(reconcile_due(Some(1000), 1500));
+    }
+
+    #[test]
+    fn game_window_is_never_managed_by_stage() {
+        let wins = vec![(1isize, 2308u32), (2, 11936), (3, 500)];
+        let kept = without_game_windows(wins, |(_, pid)| *pid == 11936);
+        assert_eq!(kept, vec![(1, 2308), (3, 500)]);
+    }
+
+    #[test]
+    fn overlay_always_has_a_hide_deadline_after_the_animation() {
+        assert_eq!(overlay_deadline(280), 780);
+        assert_eq!(overlay_deadline(0), 500);
+        assert_eq!(overlay_deadline(u32::MAX), u32::MAX);
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

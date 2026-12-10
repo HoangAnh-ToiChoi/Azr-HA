@@ -84,6 +84,13 @@ pub(super) fn close_button(
     s.hits.push((r, HitKind::Close));
 }
 
+/// The panel floats over busy windows, so it uses an almost opaque dark card with light text.
+pub(super) fn readable(mut look: azr_core::settings::Look) -> azr_core::settings::Look {
+    look.tint = [236, 30, 32, 38];
+    look.fg = [242, 244, 248];
+    look
+}
+
 /// Rows of an image start with this; the rest is the image id in `clipboard::images()`.
 const IMG_PREFIX: &str = "\u{1}img:";
 const PREVIEW_LINES: usize = 3;
@@ -174,6 +181,15 @@ pub(super) fn draw_row(
     let left = 22.0 * d;
     let max_w = w - left - 64.0 * d;
     let px = |v: f32| (v * d).round() as i32;
+    // Card behind the row, lighter than the panel: ~9% of fg on dark, ~5% on light.
+    let light_text = fg.iter().map(|c| *c as u32).sum::<u32>() > 384;
+    let h = row_h(row, d, 0.0);
+    s.rect(
+        area,
+        (8.0 * d, ry + 2.0 * d, w - 16.0 * d, h - 6.0 * d),
+        10.0 * d,
+        tint(fg, if light_text { 24 } else { 13 }),
+    );
     if image_id(&row.path).is_some() {
         let h = rules::row_height_dp(1, true) * d;
         let (bw, bh) = (96.0 * d, 68.0 * d);

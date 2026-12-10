@@ -86,10 +86,44 @@ pub fn activate(target: isize, dock: isize) -> bool {
     }
 }
 
+/// Milliseconds since the user last clicked or typed anywhere.
+pub fn last_input_age_ms() -> u64 {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    unsafe {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if !GetLastInputInfo(&mut info).as_bool() {
+            return u64::MAX;
+        }
+        GetTickCount().wrapping_sub(info.dwTime) as u64
+    }
+}
+
 pub fn request_close(hwnd: isize) {
     unsafe {
         let _ = PostMessageW(Some(h(hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0));
     }
+}
+
+static GAME_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Game mode on: `force_foreground` must not attach input queues or fake an
+/// Alt key, both of which can make a game lose its mouse capture.
+pub fn set_game_mode(on: bool) {
+    GAME_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// For a switch the user asked for with the keyboard (Alt+Tab out of a game):
+/// takes the foreground like Windows' own Alt+Tab, even in game mode. Leaving
+/// the game is exactly what the user wants here.
+pub fn force_foreground_user_switch(target: isize) -> bool {
+    let was = GAME_MODE.swap(false, std::sync::atomic::Ordering::Relaxed);
+    let ok = force_foreground(target);
+    GAME_MODE.store(was, std::sync::atomic::Ordering::Relaxed);
+    ok
 }
 
 pub fn force_foreground(target: isize) -> bool {
@@ -112,10 +146,14 @@ pub fn force_foreground(target: isize) -> bool {
         if GetForegroundWindow() == hwnd {
             return true;
         }
+        if GAME_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+            // Plain request only: no AttachThreadInput, no simulated Alt.
+            return SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd;
+        }
         let fg = GetForegroundWindow();
         let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(fg, None));
         let attached = other != 0 && other != me && AttachThreadInput(me, other, true).as_bool();
-        let _ = BringWindowToTop(hwnd);
+        raise_async(hwnd);
         let mut ok = SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd;
         if attached {
             let _ = AttachThreadInput(me, other, false);
@@ -123,12 +161,31 @@ pub fn force_foreground(target: isize) -> bool {
         if !ok {
             keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
             keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
-            let _ = BringWindowToTop(hwnd);
+            raise_async(hwnd);
             ok = SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd;
         }
         if !ok {
             let _ = FlashWindow(hwnd, true);
         }
         ok
+    }
+}
+
+/// Brings `hwnd` to the top without waiting for its app to answer:
+/// `BringWindowToTop` blocked Azr's UI 20-40 ms on a busy app (measured).
+fn raise_async(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE,
+    };
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_ASYNCWINDOWPOS | SWP_NOMOVE | SWP_NOSIZE,
+        );
     }
 }

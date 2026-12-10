@@ -1,5 +1,5 @@
 use super::taskbar;
-use crate::process::{wait_for_exit, WaitOutcome};
+use crate::process::WaitOutcome;
 use std::{path::Path, time::Duration};
 
 pub fn wait_and_restore(pid: u32, marker: &Path) {
@@ -9,7 +9,7 @@ pub fn wait_and_restore(pid: u32, marker: &Path) {
     crate::log::init(marker.with_file_name("Azr-guard.log"));
     crate::log::line("guard", &format!("menunggu pid {pid}"));
 
-    if wait_for_exit(pid) == WaitOutcome::Unknown {
+    if crate::diag::wait_for_exit_logged(pid) == WaitOutcome::Unknown {
         crate::log::line(
             "guard",
             "tidak bisa memastikan proses induk; keluar tanpa tindakan",

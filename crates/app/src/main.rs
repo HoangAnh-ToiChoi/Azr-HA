@@ -31,6 +31,7 @@ mod single_instance;
 mod soundmenu;
 mod spotlight;
 mod stage;
+mod stall;
 mod strip;
 mod switcher;
 mod topbar_visibility;
@@ -168,6 +169,8 @@ fn main() {
         single_instance::Role::Primary(m, e) => (m, e),
     };
     let _keep = mutex;
+    azr_platform::diag::log_startup();
+    azr_platform::diag::install_crash_log();
     log::line(
         "start",
         &format!("hide={} demo={}", args.hide_taskbar, args.demo_surface),
@@ -332,7 +335,9 @@ fn main() {
                 continue;
             }
             let _ = TranslateMessage(&msg);
+            let t = std::time::Instant::now();
             DispatchMessageW(&msg);
+            stall::note(&msg, t.elapsed());
         }
     }
     launchpad::shutdown();

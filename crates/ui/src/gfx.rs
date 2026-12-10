@@ -1,12 +1,17 @@
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::Win32::Foundation::{HMODULE, POINT};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
+};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
-use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
+    DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+};
 use windows::Win32::System::WinRT::Composition::{
     ICompositionDrawingSurfaceInterop, ICompositorInterop,
 };
@@ -44,7 +49,11 @@ impl Gfx {
 
     fn with_hardware(comp: &Compositor, prefer_hw: bool) -> Result<Gfx> {
         let (device, ctx) = if prefer_hw {
-            create_device(D3D_DRIVER_TYPE_HARDWARE)
+            // On laptops with two GPUs the default one can be the discrete GPU, whose
+            // driver alone costs tens of MB and ~20 threads; the screen runs on the
+            // power-saving GPU anyway.
+            create_low_power_device()
+                .or_else(|_| create_device(D3D_DRIVER_TYPE_HARDWARE))
                 .or_else(|_| create_device(D3D_DRIVER_TYPE_WARP))?
         } else {
             create_device(D3D_DRIVER_TYPE_WARP)
@@ -134,6 +143,19 @@ impl Gfx {
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
             DirectXAlphaMode::Premultiplied,
         )?;
+        self.fill_surface(&surface, w, h, bgra)?;
+        Ok(surface)
+    }
+
+    /// Replaces the whole content of a `w`×`h` surface made by this device.
+    pub fn fill_surface(
+        &self,
+        surface: &CompositionDrawingSurface,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+    ) -> Result<()> {
+        debug_assert_eq!(bgra.len(), (w * h * 4) as usize);
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         unsafe {
             let mut offset = POINT::default();
@@ -150,18 +172,33 @@ impl Gfx {
                 .UpdateSubresource(&tex, 0, Some(&region), bgra.as_ptr() as *const _, w * 4, 0);
             interop.EndDraw()?;
         }
-        Ok(surface)
+        Ok(())
     }
 }
 
+fn create_low_power_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let adapter: IDXGIAdapter1 = unsafe {
+        let factory: IDXGIFactory6 = CreateDXGIFactory1()?;
+        factory.EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER)?
+    };
+    create_device_on(Some(&adapter.cast()?), D3D_DRIVER_TYPE_UNKNOWN)
+}
+
 fn create_device(
+    kind: windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE,
+) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    create_device_on(None, kind)
+}
+
+fn create_device_on(
+    adapter: Option<&IDXGIAdapter>,
     kind: windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE,
 ) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     let mut device = None;
     let mut ctx = None;
     unsafe {
         D3D11CreateDevice(
-            None::<&IDXGIAdapter>,
+            adapter,
             kind,
             HMODULE::default(),
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,

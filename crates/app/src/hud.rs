@@ -87,6 +87,8 @@ struct Bar {
     popup: Popup,
     title: SpriteVisual,
     title_text: String,
+    pct: SpriteVisual,
+    pct_text: String,
     fill: SpriteVisual,
     icon: SpriteVisual,
     icon2: SpriteVisual,
@@ -247,6 +249,9 @@ impl Hud {
                 })?;
                 tv.SetOpacity(0.95)?;
                 popup.content.Children()?.InsertAtTop(&tv)?;
+                let pv = host.compositor.CreateSpriteVisual()?;
+                pv.SetOpacity(0.95)?;
+                popup.content.Children()?.InsertAtTop(&pv)?;
                 let (track_w, track_h) = (Self::track_w(dpi), 5.0 * dpi);
                 let (tx, ty) = (Self::track_x(dpi), Self::track_y(dpi));
                 let track = host.compositor.CreateSpriteVisual()?;
@@ -362,6 +367,8 @@ impl Hud {
                     popup,
                     title: tv,
                     title_text: String::new(),
+                    pct: pv,
+                    pct_text: String::new(),
                     fill,
                     icon,
                     icon2,
@@ -500,6 +507,43 @@ impl Hud {
                 });
             }
             let _ = (level, muted, &self.last_glyph, kind);
+            self.update_percent(i, shown_level);
+        }
+    }
+
+    /// "42%" at the right end of the bar's title row.
+    fn update_percent(&mut self, i: usize, level: f32) {
+        let t = format!("{}%", (level.clamp(0.0, 1.0) * 100.0).round() as i32);
+        if t == self.bars[i].pct_text {
+            return;
+        }
+        let d = self.dpi;
+        let style = Style {
+            px: (13.0 * d).round() as i32,
+            weight: 600,
+        };
+        let (tw, th) = text::measure(&t, &style);
+        let Some(bmp) = text::render(&t, &style, tw + 2, th) else {
+            return;
+        };
+        let go = || -> windows_core::Result<()> {
+            let surf = self.gfx.surface_from_bgra(bmp.w, bmp.h, &bmp.bgra)?;
+            let br = self.comp.CreateSurfaceBrushWithSurface(&surf)?;
+            br.SetStretch(CompositionStretch::None)?;
+            let pct = &self.bars[i].pct;
+            pct.SetBrush(&br)?;
+            pct.SetSize(Vector2 {
+                X: bmp.w as f32,
+                Y: bmp.h as f32,
+            })?;
+            pct.SetOffset(Vector3 {
+                X: Self::box_w(d) - 18.0 * d - bmp.w as f32,
+                Y: 10.0 * d,
+                Z: 0.0,
+            })
+        };
+        if go().is_ok() {
+            self.bars[i].pct_text = t;
         }
     }
 
@@ -524,7 +568,7 @@ impl Hud {
             weight: 600,
         };
         let (tw, th) = text::measure(&t, &style);
-        let tw = (tw + 2).min((Self::box_w(d) - 36.0 * d) as i32);
+        let tw = (tw + 2).min((Self::box_w(d) - 36.0 * d - 56.0 * d) as i32);
         let Some(bmp) = text::render(&t, &style, tw, th) else {
             return;
         };
@@ -544,7 +588,7 @@ impl Hud {
     }
 
     fn show(&mut self, i: usize) {
-        if crate::fullscreen::on_selected()
+        if crate::fullscreen::exclusive()
             || !ENABLED.load(Ordering::Relaxed)
             || Self::value_of(self.bars[i].kind).is_none()
         {
@@ -634,7 +678,7 @@ impl Hud {
     fn on_message(&mut self, m: u32, w: WPARAM, l: LPARAM) {
         match m {
             crate::fullscreen::WM_FULLSCREEN => {
-                if crate::fullscreen::on_selected() {
+                if crate::fullscreen::exclusive() {
                     self.dragging = None;
                     for bar in &mut self.bars {
                         bar.shown = false;
@@ -642,7 +686,7 @@ impl Hud {
                     }
                 }
             }
-            WM_VOLUME | WM_BRIGHT if crate::fullscreen::on_selected() => {}
+            WM_VOLUME | WM_BRIGHT if crate::fullscreen::exclusive() => {}
             WM_VOLUME => {
                 if crate::keyhook::VOL_KEY_SEEN.swap(false, Ordering::Relaxed) {
                     azr_platform::log::line("keyhook", "volume key handled by Azr");

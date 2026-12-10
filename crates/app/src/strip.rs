@@ -128,6 +128,9 @@ impl Strip {
     }
 
     pub fn set_visible(&self, on: bool) {
+        if on && crate::fullscreen::exclusive() {
+            return;
+        }
         unsafe {
             if IsWindowVisible(self.hwnd).as_bool() == on {
                 return;

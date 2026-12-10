@@ -3,6 +3,7 @@ pub mod cache;
 pub mod clip_panel;
 pub mod controls;
 pub mod dock;
+pub mod gamemode;
 pub mod genie;
 pub mod hud;
 pub mod i18n;

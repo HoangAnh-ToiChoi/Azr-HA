@@ -26,6 +26,8 @@ pub struct Parked {
     /// Workspace->screen offset used when parking; unpark converts back with
     /// the same offset so the two directions always agree.
     pub offset: (i32, i32),
+    /// Was always-on-top: parking at the bottom drops that, unpark restores it.
+    pub topmost: bool,
 }
 
 fn h(v: isize) -> HWND {
@@ -110,6 +112,10 @@ pub fn give_up_foreground(w: HWND) {
     }
 }
 
+fn is_topmost(w: HWND) -> bool {
+    unsafe { GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
 fn parked_spot(size: (i32, i32)) -> (i32, i32, i32, i32) {
     let (pw, ph) = (size.0.max(200), size.1.max(120));
     (SLIVER - pw, SLIVER - ph, pw, ph)
@@ -118,7 +124,30 @@ fn parked_spot(size: (i32, i32)) -> (i32, i32, i32, i32) {
 fn move_to_parked_spot(w: HWND, size: (i32, i32)) {
     let (x, y, pw, ph) = parked_spot(size);
     unsafe {
-        let _ = SetWindowPos(w, None, x, y, pw, ph, SWP_NOACTIVATE | SWP_NOZORDER);
+        // Bottom of the Z-order: when the focused window goes away, Windows
+        // must never pick a queued window as the next focus.
+        let _ = SetWindowPos(w, Some(HWND_BOTTOM), x, y, pw, ph, SWP_NOACTIVATE);
+    }
+}
+
+/// Puts a parked window back off-screen when something (a game's display mode,
+/// a work-area change) pulled it onto the screen. Keeps its current size.
+/// Returns false when it is gone, minimized, or still could not be parked.
+pub fn repark(hwnd: isize) -> bool {
+    unsafe {
+        let w = h(hwnd);
+        if !IsWindow(Some(w)).as_bool() || IsIconic(w).as_bool() {
+            return false;
+        }
+        if is_parked(hwnd) {
+            return true;
+        }
+        let mut cur = RECT::default();
+        if GetWindowRect(w, &mut cur).is_err() {
+            return false;
+        }
+        move_to_parked_spot(w, (cur.right - cur.left, cur.bottom - cur.top));
+        is_parked(hwnd)
     }
 }
 
@@ -133,6 +162,7 @@ pub fn park(hwnd: isize) -> Option<Parked> {
         let mut cur = RECT::default();
         GetWindowRect(w, &mut cur).ok()?;
         let offset = offset_of(w);
+        let topmost = is_topmost(w);
         let rect = if maximized {
             shift(ltrb(&wp.rcNormalPosition), offset)
         } else {
@@ -151,6 +181,7 @@ pub fn park(hwnd: isize) -> Option<Parked> {
             rect,
             maximized,
             offset,
+            topmost,
         })
     }
 }
@@ -159,6 +190,20 @@ pub fn park(hwnd: isize) -> Option<Parked> {
 /// parked spot without being activated, so it never flashes on screen.
 /// Not minimized: same as [`park`]. A window that refuses to move is put
 /// back minimized and `None` is returned.
+/// Where a minimized window will come back (its restore rect, screen coords)
+/// and whether it was maximized. Read-only: nothing is moved.
+pub fn minimized_rect(hwnd: isize) -> Option<(Ltrb, bool)> {
+    unsafe {
+        let w = h(hwnd);
+        if !IsWindow(Some(w)).as_bool() {
+            return None;
+        }
+        let wp = placement(w)?;
+        let maximized = (wp.flags.0 & WPF_RESTORETOMAXIMIZED.0) != 0;
+        Some((shift(ltrb(&wp.rcNormalPosition), offset_of(w)), maximized))
+    }
+}
+
 pub fn park_minimized(hwnd: isize) -> Option<Parked> {
     unsafe {
         let w = h(hwnd);
@@ -172,6 +217,7 @@ pub fn park_minimized(hwnd: isize) -> Option<Parked> {
         let mut wp = original;
         let maximized = (wp.flags.0 & WPF_RESTORETOMAXIMIZED.0) != 0;
         let offset = offset_of(w);
+        let topmost = is_topmost(w);
         let rect = shift(ltrb(&wp.rcNormalPosition), offset);
         let size = (rect.2 - rect.0, rect.3 - rect.1);
         let (x, y, pw, ph) = parked_spot(size);
@@ -192,6 +238,7 @@ pub fn park_minimized(hwnd: isize) -> Option<Parked> {
             rect,
             maximized,
             offset,
+            topmost,
         })
     }
 }
@@ -216,7 +263,9 @@ pub fn unpark(p: &Parked) {
             }
         }
         let (l, t, r, b) = rect;
-        let _ = SetWindowPos(w, None, l, t, r - l, b - t, SWP_NOACTIVATE | SWP_NOZORDER);
+        // Back from the bottom of the Z-order, without taking focus.
+        let above = if p.topmost { HWND_TOPMOST } else { HWND_TOP };
+        let _ = SetWindowPos(w, Some(above), l, t, r - l, b - t, SWP_NOACTIVATE);
         if p.maximized {
             let _ = ShowWindow(w, SW_MAXIMIZE);
         }
@@ -257,14 +306,21 @@ pub fn is_parked(hwnd: isize) -> bool {
 }
 
 pub fn save(path: &Path, list: &[Parked]) {
+    let with_apps: Vec<(Parked, String)> = list.iter().map(|p| (*p, String::new())).collect();
+    save_apps(path, &with_apps);
+}
+
+/// Like [`save`], and remembers each window's app key after a tab, so the next
+/// run can put the window back into the queue. Older readers skip the key.
+pub fn save_apps(path: &Path, list: &[(Parked, String)]) {
     if list.is_empty() {
         let _ = std::fs::remove_file(path);
         return;
     }
     let mut s = String::new();
-    for p in list {
+    for (p, app) in list {
         s.push_str(&format!(
-            "{} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {}",
             p.hwnd,
             p.rect.0,
             p.rect.1,
@@ -274,29 +330,54 @@ pub fn save(path: &Path, list: &[Parked]) {
             p.offset.0,
             p.offset.1
         ));
+        // Old readers only read the numbers before the first tab.
+        if !app.is_empty() || p.topmost {
+            s.push('\t');
+            s.push_str(&app.replace(['\t', '\n', '\r'], " "));
+        }
+        if p.topmost {
+            s.push_str("\ttop");
+        }
+        s.push('\n');
     }
     let _ = std::fs::write(path, s);
 }
 
 pub fn load(path: &Path) -> Vec<Parked> {
+    load_apps(path).into_iter().map(|(p, _)| p).collect()
+}
+
+/// Windows saved by [`save_apps`] with their app key (empty for old files).
+pub fn load_apps(path: &Path) -> Vec<(Parked, String)> {
     let Ok(s) = std::fs::read_to_string(path) else {
         return vec![];
     };
     s.lines()
         .filter_map(|l| {
-            let v: Vec<i64> = l
+            let (nums, rest) = l.split_once('\t').unwrap_or((l, ""));
+            let (app, topmost) = match rest.rsplit_once('\t') {
+                Some((a, "top")) => (a, true),
+                _ => (rest, false),
+            };
+            let v: Vec<i64> = nums
                 .split_whitespace()
                 .filter_map(|x| x.parse().ok())
                 .collect();
-            (v.len() == 6 || v.len() == 8).then(|| Parked {
-                hwnd: v[0] as isize,
-                rect: (v[1] as i32, v[2] as i32, v[3] as i32, v[4] as i32),
-                maximized: v[5] != 0,
-                offset: if v.len() == 8 {
-                    (v[6] as i32, v[7] as i32)
-                } else {
-                    (0, 0)
-                },
+            (v.len() == 6 || v.len() == 8).then(|| {
+                (
+                    Parked {
+                        hwnd: v[0] as isize,
+                        rect: (v[1] as i32, v[2] as i32, v[3] as i32, v[4] as i32),
+                        maximized: v[5] != 0,
+                        offset: if v.len() == 8 {
+                            (v[6] as i32, v[7] as i32)
+                        } else {
+                            (0, 0)
+                        },
+                        topmost,
+                    },
+                    app.trim().to_string(),
+                )
             })
         })
         .collect()
@@ -311,4 +392,27 @@ pub fn restore_file(path: &Path) -> usize {
     }
     let _ = std::fs::remove_file(path);
     list.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn park_file_keeps_the_app_and_still_reads_old_lines() {
+        let path = std::env::temp_dir().join("azr_park_roundtrip_test.txt");
+        let p = Parked {
+            hwnd: 77,
+            rect: (10, 20, 300, 400),
+            maximized: true,
+            offset: (0, 24),
+            topmost: true,
+        };
+        save_apps(&path, &[(p, "my apps/chrome.exe".into())]);
+        assert_eq!(load_apps(&path), vec![(p, "my apps/chrome.exe".into())]);
+        assert_eq!(load(&path), vec![p], "old readers ignore the app key");
+        std::fs::write(&path, "5 1 2 3 4 0\n").unwrap();
+        assert_eq!(load_apps(&path)[0].1, "");
+        let _ = std::fs::remove_file(&path);
+    }
 }

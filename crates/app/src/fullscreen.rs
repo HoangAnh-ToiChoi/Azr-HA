@@ -1,6 +1,8 @@
+use azr_core::visibility::fullscreen_state::{FullscreenState, Mode, Tick};
 use azr_platform::wins::{focus, overlap, tracker};
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONULL};
 use windows::Win32::UI::Shell::{
@@ -12,127 +14,39 @@ use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 pub const WM_FULLSCREEN: u32 = WM_APP + 243;
 static ACTIVE_MONITOR: AtomicIsize = AtomicIsize::new(0);
 static ACTIVE_GAME_PID: AtomicU32 = AtomicU32::new(0);
+static MODE: AtomicU8 = AtomicU8::new(0);
+static START: OnceLock<Instant> = OnceLock::new();
 
-#[derive(Default)]
-struct FullscreenDetection {
-    exclusive_owner: Option<u32>,
-    latched_pid: Option<u32>,
-    lost_since: Option<Instant>,
-    other_since: Option<Instant>,
-}
+// A Mutex, not a thread_local: `poll()` runs from the timer and from the WinEvent
+// hook, which may fire on another thread. Never held across Win32 calls.
+static STATE: Mutex<Option<FullscreenState>> = Mutex::new(None);
 
-/// One poll's view of the world, for the pure latch decision.
-struct Frame {
-    pid: u32,
-    own_pid: u32,
-    detected: bool,
-    game_alive: bool,
-    now: Instant,
-}
-
-const WINDOWED_GRACE: Duration = Duration::from_secs(1);
-/// Fullscreen games can briefly hand foreground to the shell or a helper while
-/// changing display mode. Keep Stage and other topmost layers suppressed during
-/// that handoff; a real Alt+Tab settles after this short grace period.
-const FOREGROUND_GRACE: Duration = Duration::from_millis(700);
-
-impl FullscreenDetection {
-    /// Keeps "fullscreen" once detected until the game process exits, focus has
-    /// settled on another app, or the game stays windowed for a long while.
-    /// Fullscreen transitions can replace or hide the game's HWND temporarily,
-    /// so HWND validity/iconic state is not a reliable process-lifetime signal.
-    fn latch(&mut self, f: Frame) -> bool {
-        if f.detected && f.pid != 0 && f.pid != f.own_pid {
-            self.latched_pid = Some(f.pid);
-            self.lost_since = None;
-            self.other_since = None;
-            return true;
-        }
-        let Some(game) = self.latched_pid else {
-            return f.detected && f.pid != f.own_pid;
-        };
-        if !f.game_alive {
-            self.latched_pid = None;
-            self.lost_since = None;
-            self.other_since = None;
-            self.exclusive_owner = None;
-            return false;
-        }
-        if f.pid != 0 && f.pid != f.own_pid && f.pid != game {
-            let since = *self.other_since.get_or_insert(f.now);
-            if f.now.saturating_duration_since(since) >= FOREGROUND_GRACE {
-                self.latched_pid = None;
-                self.lost_since = None;
-                self.other_since = None;
-                self.exclusive_owner = None;
-                return false;
-            }
-            return true;
-        }
-        if f.pid == 0 {
-            // Windows may briefly report no foreground window during an
-            // exclusive-mode/display-mode switch. Bound this grace so a real
-            // minimize or desktop switch still restores the normal desktop.
-            let since = *self.other_since.get_or_insert(f.now);
-            if f.now.saturating_duration_since(since) >= FOREGROUND_GRACE {
-                self.latched_pid = None;
-                self.lost_since = None;
-                self.other_since = None;
-                self.exclusive_owner = None;
-                return false;
-            }
-            self.lost_since = None;
-            return true;
-        }
-        self.other_since = None;
-        if f.pid == f.own_pid {
-            // Keep fullscreen suppression while the user interacts with Azr.
-            self.lost_since = None;
-            return true;
-        }
-        let since = *self.lost_since.get_or_insert(f.now);
-        if f.now.saturating_duration_since(since) >= WINDOWED_GRACE {
-            self.latched_pid = None;
-            self.lost_since = None;
-            return false;
-        }
-        true
-    }
-
-    fn observe(
-        &mut self,
-        foreground_pid: u32,
-        geometry: bool,
-        exclusive_signal: bool,
-        exclusive_candidate: bool,
-    ) -> bool {
-        if foreground_pid == 0 {
-            return geometry;
-        }
-        // Exclusive games can be letterboxed (for example, 4:3 inside 16:9),
-        // so their frame need not cover the full monitor rectangle. A fresh
-        // shell signal plus a large, uncaptioned foreground window is stronger
-        // evidence than a prior PID: games can hand off to a helper/recreated
-        // process while changing display mode.
-        if exclusive_signal && exclusive_candidate {
-            self.exclusive_owner = Some(foreground_pid);
-        }
-        geometry || self.exclusive_owner == Some(foreground_pid)
+fn mode_from(v: u8) -> Mode {
+    match v {
+        1 => Mode::VideoFullscreen,
+        2 => Mode::ExclusiveGame,
+        _ => Mode::Normal,
     }
 }
 
-thread_local! {
-    static DETECTION: std::cell::RefCell<FullscreenDetection> =
-        std::cell::RefCell::new(FullscreenDetection::default());
+/// Current fullscreen mode (plain atomic read, safe from any thread/hook).
+pub fn state() -> Mode {
+    mode_from(MODE.load(Ordering::Relaxed))
 }
 
+/// True while a game owns the display: Azr must show, raise and create nothing.
+pub fn exclusive() -> bool {
+    state() == Mode::ExclusiveGame
+}
+
+/// Any fullscreen (video or game): Dock/menu bar hidden.
 pub fn active() -> bool {
     ACTIVE_MONITOR.load(Ordering::Relaxed) != 0
 }
 
 /// Keep Stage from managing a process that has entered exclusive fullscreen.
 /// Retain the PID until that process exits so a delayed minimize/focus event
-/// cannot send the game through Stage after the fullscreen latch is released.
+/// cannot send the game through Stage after the fullscreen state is released.
 pub fn is_game_window(hwnd: isize) -> bool {
     let game_pid = ACTIVE_GAME_PID.load(Ordering::Relaxed);
     if game_pid == 0 || hwnd == 0 {
@@ -185,67 +99,85 @@ pub fn foreground_for_overlap() -> isize {
 
 #[path = "display_guard.rs"]
 pub mod display_guard;
+#[path = "gamemode.rs"]
+pub mod gamemode;
 
 pub fn poll() {
     display_guard::tick();
     let candidate = focus::foreground();
     let geometry = overlap::foreground_fullscreen(candidate);
-    let exclusive_signal = unsafe { SHQueryUserNotificationState() }
-        .is_ok_and(|state| matches!(state, QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_BUSY));
+    let (d3d, busy) = match unsafe { SHQueryUserNotificationState() } {
+        Ok(s) => (s == QUNS_RUNNING_D3D_FULL_SCREEN, s == QUNS_BUSY),
+        Err(_) => (false, false),
+    };
     let mut pid = 0u32;
     if candidate != 0 {
         unsafe {
             windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
-                windows::Win32::Foundation::HWND(candidate as *mut _),
+                HWND(candidate as *mut _),
                 Some(&mut pid),
             );
         }
     }
-    let exclusive_candidate =
-        exclusive_signal && overlap::foreground_exclusive_candidate(candidate);
-    if exclusive_candidate && pid != 0 && pid != std::process::id() {
-        ACTIVE_GAME_PID.store(pid, Ordering::Relaxed);
-    }
-    let protected_game = ACTIVE_GAME_PID.load(Ordering::Relaxed);
-    if protected_game != 0 && !azr_platform::process::is_alive(protected_game) {
-        let _ = ACTIVE_GAME_PID.compare_exchange(
-            protected_game,
-            0,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        );
-    }
-    let fullscreen = DETECTION.with(|state| {
-        let mut state = state.borrow_mut();
-        let detected = state.observe(pid, geometry, exclusive_signal, exclusive_candidate);
-        let game_alive = state
-            .latched_pid
-            .is_none_or(azr_platform::process::is_alive);
+    let exclusive_candidate = (d3d || busy) && overlap::foreground_exclusive_candidate(candidate);
+    let monitor = if candidate != 0 {
+        unsafe { MonitorFromWindow(HWND(candidate as *mut _), MONITOR_DEFAULTTONULL).0 as isize }
+    } else {
+        0
+    };
+    let own_pid = std::process::id();
+    let zoomed = overlap::foreground_zoomed(candidate);
+    let browser = overlap::foreground_is_browser(candidate);
+    gamemode::tick(
+        candidate,
+        ACTIVE_GAME_PID.load(Ordering::Relaxed),
+        d3d,
+        geometry,
+        browser,
+    );
+    let tracked = STATE
+        .lock()
+        .map(|g| g.as_ref().map_or(0, |s| s.tracked_pid()))
+        .unwrap_or(0);
+    let game = STATE
+        .lock()
+        .map(|g| g.as_ref().map_or(0, |s| s.game_pid()))
+        .unwrap_or(0);
+    let tracked_alive = tracked == 0 || azr_platform::process::is_alive(tracked);
+    let game_alive = game == 0 || azr_platform::process::is_alive(game);
+    let now_ms = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    let (mode, mon, game_pid) = {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let st = guard.get_or_insert_with(FullscreenState::default);
         if !game_alive {
-            state.exclusive_owner = None;
+            st.forget_game();
         }
-        let own_pid = std::process::id();
-        let latched = state.latch(Frame {
+        let mode = st.tick(Tick {
+            now_ms,
             pid,
             own_pid,
-            detected,
-            game_alive,
-            now: Instant::now(),
+            geometry,
+            d3d,
+            busy,
+            candidate: exclusive_candidate,
+            zoomed,
+            browser,
+            tracked_alive,
+            monitor,
         });
-        if detected && pid != own_pid && candidate != 0 {
-            unsafe {
-                MonitorFromWindow(HWND(candidate as *mut _), MONITOR_DEFAULTTONULL).0 as isize
-            }
-        } else if latched || (detected && pid == own_pid) {
-            ACTIVE_MONITOR.load(Ordering::Relaxed)
-        } else {
-            0
-        }
-    });
-    if ACTIVE_MONITOR.swap(fullscreen, Ordering::Relaxed) == fullscreen {
+        (mode, st.monitor(), st.game_pid())
+    };
+    ACTIVE_GAME_PID.store(game_pid, Ordering::Relaxed);
+    let prev_mode = mode_from(MODE.swap(mode as u8, Ordering::Relaxed));
+    let prev = ACTIVE_MONITOR.swap(mon, Ordering::Relaxed);
+    if prev_mode == mode && prev == mon {
         return;
     }
-    if fullscreen != 0 {
+    if prev_mode == Mode::ExclusiveGame && mode != Mode::ExclusiveGame {
+        // Surfaces asked to show during the game were ignored: one reconfigure re-syncs them.
+        display_guard::owe_reconfigure();
+    }
+    if mon != 0 {
         crate::spotlight::close_for_fullscreen();
         crate::mission::close_for_fullscreen();
         crate::controlcenter::close_for_fullscreen();
@@ -255,181 +187,11 @@ pub fn poll() {
     azr_platform::log::line(
         "fullscreen",
         &format!(
-            "{} pid={pid} exclusive={exclusive_signal} candidate={exclusive_candidate} geometry={geometry}",
-            if fullscreen != 0 { "entered" } else { "left" }
+            "{mode:?} (was {prev_mode:?}) pid={pid} d3d={d3d} busy={busy} candidate={exclusive_candidate} geometry={geometry}"
         ),
     );
     crate::prefs::broadcast_message(WM_FULLSCREEN);
-    if fullscreen == 0 {
+    if mon == 0 || (prev_mode == Mode::ExclusiveGame && mode != Mode::ExclusiveGame) {
         crate::topmost::raise_if_pending();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn leaving_f11_video_shows_azr_again_within_a_second() {
-        let mut s = FullscreenDetection::default();
-        let t = Instant::now();
-        assert!(s.latch(frame(7, true, true, t)));
-        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(100))));
-        assert!(!s.latch(frame(7, false, true, t + Duration::from_millis(1200))));
-    }
-
-    #[test]
-    fn game_flicker_shorter_than_the_grace_keeps_fullscreen() {
-        let mut s = FullscreenDetection::default();
-        let t = Instant::now();
-        assert!(s.latch(frame(7, true, true, t)));
-        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(100))));
-        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(600))));
-        assert!(s.latch(frame(7, true, true, t + Duration::from_millis(900))));
-        // detection resets the timer: a new drop gets a fresh grace
-        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(950))));
-        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(1800))));
-    }
-
-    #[test]
-    fn detected_on_azr_own_window_is_not_a_game() {
-        let mut s = FullscreenDetection::default();
-        let t = Instant::now();
-        assert!(!s.latch(frame(99, true, true, t)));
-        assert!(s.latch(frame(7, true, true, t)));
-        assert!(s.latch(frame(99, true, true, t + Duration::from_millis(50))));
-    }
-
-    #[test]
-    fn grace_is_not_measured_from_a_stale_timestamp() {
-        let mut s = FullscreenDetection::default();
-        let t = Instant::now();
-        assert!(s.latch(frame(7, true, true, t)));
-        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(100))));
-        assert!(s.latch(frame(99, false, true, t + Duration::from_millis(500))));
-        // back to the game, 1.5 s after the first drop but only 0 ms after Azr focus
-        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(1600))));
-        assert!(!s.latch(frame(7, false, true, t + Duration::from_millis(2700))));
-    }
-
-    #[test]
-    fn latch_always_recovers_once_game_is_gone_or_another_app_is_foreground() {
-        let pids = [0u32, 7, 13, 99];
-        for pid in pids {
-            let mut s = FullscreenDetection::default();
-            let t = Instant::now();
-            assert!(s.latch(frame(7, true, true, t)));
-            // game window gone and nothing detected: always released
-            assert!(!s.latch(frame(pid, false, false, t + Duration::from_millis(10))));
-            assert!(!s.latch(frame(pid, false, true, t + Duration::from_millis(20))));
-        }
-        // short focus handoffs must not release fullscreen; a settled switch does
-        let mut s = FullscreenDetection::default();
-        let t = Instant::now();
-        assert!(s.latch(frame(7, true, true, t)));
-        assert!(s.latch(frame(13, false, true, t + Duration::from_millis(10))));
-        for i in 0..50u64 {
-            let pid = [0u32, 99, 7][(i % 3) as usize];
-            assert!(s.latch(frame(pid, false, true, t + Duration::from_millis(20 + i))));
-        }
-        assert!(s.latch(frame(13, false, true, t + Duration::from_millis(1000))));
-        assert!(!s.latch(frame(13, false, true, t + Duration::from_millis(1700))));
-    }
-
-    #[test]
-    fn shell_exclusive_hint_cannot_claim_an_unconfirmed_foreground_window() {
-        let mut state = FullscreenDetection::default();
-        assert!(!state.observe(13, false, true, false));
-        assert!(state.observe(7, false, true, true));
-        assert!(!state.observe(13, false, true, false));
-    }
-
-    #[test]
-    fn exclusive_signal_does_not_follow_alt_tab_to_another_app() {
-        let mut state = FullscreenDetection::default();
-        assert!(state.observe(7, true, true, true));
-        assert!(!state.observe(13, false, true, false));
-        assert!(!state.observe(13, false, true, false));
-        assert!(state.observe(7, false, true, true));
-        assert!(!state.observe(13, false, false, false));
-    }
-
-    fn frame(pid: u32, detected: bool, alive: bool, now: Instant) -> Frame {
-        Frame {
-            pid,
-            own_pid: 99,
-            detected,
-            game_alive: alive,
-            now,
-        }
-    }
-
-    #[test]
-    fn game_stays_fullscreen_when_it_briefly_loses_foreground() {
-        let mut s = FullscreenDetection::default();
-        let t = Instant::now();
-        assert!(s.latch(frame(7, true, true, t)));
-        // foreground becomes 0 / nothing for a few hundred ms
-        assert!(s.latch(frame(0, false, true, t + Duration::from_millis(400))));
-        assert!(s.latch(frame(7, false, true, t + Duration::from_millis(900))));
-        assert!(s.latch(frame(7, true, true, t + Duration::from_millis(1200))));
-    }
-
-    #[test]
-    fn game_stays_fullscreen_when_the_shell_hint_flickers() {
-        let mut s = FullscreenDetection::default();
-        let t = Instant::now();
-        assert!(s.observe(7, true, true, true));
-        assert!(s.latch(frame(7, true, true, t)));
-        // hint flips off and geometry misses: the confirmed exclusive owner remains latched
-        assert!(s.observe(7, false, false, false));
-        assert!(s.latch(frame(7, false, true, t + Duration::from_secs(1))));
-        assert!(s.observe(7, true, true, true));
-        assert!(s.latch(frame(7, true, true, t + Duration::from_secs(2))));
-    }
-
-    #[test]
-    fn confirmed_game_fullscreen_is_released_when_another_app_takes_focus() {
-        let mut s = FullscreenDetection::default();
-        assert!(s.observe(7, true, true, true));
-        assert!(s.observe(7, false, false, false));
-        assert!(!s.observe(13, false, false, false));
-    }
-
-    #[test]
-    fn switching_to_another_app_ends_fullscreen() {
-        let mut s = FullscreenDetection::default();
-        let t = Instant::now();
-        assert!(s.latch(frame(7, true, true, t)));
-        assert!(s.latch(frame(13, false, true, t + Duration::from_millis(300))));
-        assert!(!s.latch(frame(13, false, true, t + Duration::from_millis(1000))));
-        // After the switch has settled, returning to a windowed game stays off.
-        assert!(!s.latch(frame(7, false, true, t + Duration::from_millis(1300))));
-    }
-
-    #[test]
-    fn minimizing_the_game_ends_fullscreen() {
-        let mut s = FullscreenDetection::default();
-        let t = Instant::now();
-        assert!(s.latch(frame(7, true, true, t)));
-        assert!(!s.latch(frame(0, false, false, t + Duration::from_millis(100))));
-    }
-
-    #[test]
-    fn azr_own_windows_taking_foreground_do_not_end_fullscreen() {
-        let mut s = FullscreenDetection::default();
-        let t = Instant::now();
-        assert!(s.latch(frame(7, true, true, t)));
-        assert!(s.latch(frame(99, false, true, t + Duration::from_secs(1))));
-        assert!(s.latch(frame(99, false, true, t + Duration::from_secs(30))));
-    }
-
-    #[test]
-    fn game_that_stays_windowed_for_long_stops_being_fullscreen() {
-        let mut s = FullscreenDetection::default();
-        let t = Instant::now();
-        assert!(s.latch(frame(7, true, true, t)));
-        assert!(s.latch(frame(7, false, true, t + Duration::from_secs(1))));
-        assert!(!s.latch(frame(7, false, true, t + Duration::from_secs(7))));
     }
 }

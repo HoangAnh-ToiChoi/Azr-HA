@@ -364,7 +364,11 @@ impl Notch {
             let rest = state::look(Mode::Rest, None);
             let mut n = Box::new(Notch {
                 hwnd,
-                paint: Painter::new(comp, gfx, dpi),
+                paint: {
+                    draw::prewarm_fonts(dpi);
+                    draw::set_text_notify(hwnd.0 as isize);
+                    Painter::new(comp, gfx, dpi)
+                },
                 _surface: surface,
                 body,
                 shadow,
@@ -666,6 +670,7 @@ impl Notch {
     }
 
     fn ensure_events(&mut self) {
+        let _span = crate::stall::Span::new("notch.ensure_events");
         let date = self.cal_date();
         if self.cal_events.as_ref().is_some_and(|(d, _)| *d == date) {
             return;
@@ -680,6 +685,7 @@ impl Notch {
     }
 
     fn on_agenda(&mut self) {
+        let _span = crate::stall::Span::new("notch.on_agenda");
         let Some(a) = &self.agenda else { return };
         let mut got = false;
         while let Ok(ans) = a.answers.try_recv() {
@@ -852,6 +858,7 @@ impl Notch {
     }
 
     fn dispatch(&mut self, ev: Event) {
+        let _span = crate::stall::Span::new("notch.dispatch");
         let open_on = if crate::prefs::get().notch_hover_open {
             OpenOn::Hover
         } else {
@@ -867,6 +874,7 @@ impl Notch {
     }
 
     fn refresh(&mut self) {
+        let _span = crate::stall::Span::new("notch.refresh");
         if self.overlap.fullscreen {
             return;
         }
@@ -892,6 +900,7 @@ impl Notch {
     }
 
     fn transition(&mut self, new: Look) {
+        let _span = crate::stall::Span::new("notch.transition");
         let old = self.look;
         let first = self.first;
         self.first = false;
@@ -944,6 +953,7 @@ impl Notch {
     }
 
     fn apply_size(&mut self, springy: Option<(f32, u32)>) {
+        let _span = crate::stall::Span::new("notch.apply_size");
         let (px0, pw, ph) = (self.x0(), self.size.w, self.size.h);
         let mut z = state::size(self.look, self.dpi);
         z.radius *= crate::prefs::round(crate::prefs::Role::Notch);
@@ -997,6 +1007,7 @@ impl Notch {
     }
 
     fn render(&mut self) {
+        let _span = crate::stall::Span::new("notch.render");
         if self.overlap.fullscreen {
             return;
         }
@@ -1159,6 +1170,7 @@ impl Notch {
     }
 
     fn retire_content(&mut self, ms: u32) {
+        let _span = crate::stall::Span::new("notch.retire_content");
         let go = || -> windows_core::Result<()> {
             let kids = self.body.content.Children()?;
             let old: Vec<Visual> = kids.clone().into_iter().collect();
@@ -2427,6 +2439,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     d.update_visibility();
                 }
             });
+            LRESULT(0)
+        }
+        draw::WM_TEXT_READY => {
+            with(hwnd, |d| d.paint.fill_ready());
             LRESULT(0)
         }
         WM_TIMER => {

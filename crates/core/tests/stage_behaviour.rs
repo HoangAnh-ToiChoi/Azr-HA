@@ -3,6 +3,10 @@
 //! the window-position maths used when a window leaves and re-enters the screen.
 
 use azr_core::stage::{
+    adoptable, input_is_intent, intent_matches, observe_decision, reconcile_targets, Fg, Intent,
+    Observed, INTENT_TTL_MS,
+};
+use azr_core::stage::{
     card_depth, card_turn, dock_click, is_double_click, minimize_route, minimizes_to_park,
     needs_dock_snapshot, DockClick, MinimizeRoute, MinimizeSource, Stage,
 };
@@ -883,4 +887,203 @@ fn minimized_maximized_window_slides_from_the_work_area() {
     let work = (0, 32, 1920, 1040);
     let from = minimize_slide_start((200, 150, 1000, 700), true, work);
     assert_eq!(from, work);
+}
+
+// ---- Intent-only Stage: a foreground change alone never reshuffles the queue ----
+
+fn queued_fg() -> Fg {
+    Fg {
+        managed: true,
+        parked: true,
+        in_current: false,
+        on_screen: false,
+        recent_input: false,
+    }
+}
+
+#[test]
+fn foreground_change_not_caused_by_azr_changes_nothing() {
+    // Windows hands focus to a queued window with nobody asking for it.
+    let mut st = Stage::default();
+    let running = s(&["chrome", "discord"]);
+    st.focus("chrome", &running);
+    let before = st.clone();
+    assert_eq!(
+        observe_decision(&queued_fg(), false),
+        Observed::GiveFocusBack
+    );
+    assert_eq!(st, before, "deciding must not touch the model");
+    // An unmanaged window (own popup, excluded app) never matters.
+    let own = Fg {
+        managed: false,
+        ..queued_fg()
+    };
+    assert_eq!(observe_decision(&own, true), Observed::Ignore);
+}
+
+#[test]
+fn minimizing_chrome_never_brings_a_queued_app_on_screen() {
+    let mut st = Stage::default();
+    let running = s(&["chrome", "discord"]);
+    st.focus("chrome", &running);
+    st.minimize("chrome");
+    let after_minimize = st.clone();
+    // Windows gives focus to the next window in Z-order: the parked discord.
+    assert_eq!(
+        observe_decision(&queued_fg(), false),
+        Observed::GiveFocusBack
+    );
+    assert!(st.current.is_empty());
+    assert_eq!(st, after_minimize);
+}
+
+#[test]
+fn alt_tab_intent_brings_the_app() {
+    let mut st = Stage::default();
+    let running = s(&["chrome", "discord"]);
+    st.focus("chrome", &running);
+    // Alt+Tab to the queued discord notes an intent for its window first.
+    let intent = Intent {
+        hwnd: 42,
+        app: Some("discord".into()),
+        age_ms: 20,
+    };
+    assert!(intent_matches(Some(&intent), 42, Some("discord")));
+    assert!(
+        intent_matches(Some(&intent), 43, Some("discord")),
+        "another window of the app"
+    );
+    assert!(!intent_matches(Some(&intent), 7, Some("chrome")));
+    assert!(!intent_matches(None, 42, Some("discord")));
+    let old = Intent {
+        age_ms: INTENT_TTL_MS + 1,
+        ..intent
+    };
+    assert!(
+        !intent_matches(Some(&old), 42, Some("discord")),
+        "stale intent"
+    );
+    assert_eq!(observe_decision(&queued_fg(), true), Observed::Process);
+    let ch = st.focus("discord", &running);
+    assert_eq!(st.current, s(&["discord"]));
+    assert!(ch.show.contains(&"discord".to_string()));
+}
+
+#[test]
+fn a_new_window_on_screen_counts_as_a_launch() {
+    let fresh = Fg {
+        managed: true,
+        parked: false,
+        in_current: false,
+        on_screen: true,
+        recent_input: false,
+    };
+    assert_eq!(observe_decision(&fresh, false), Observed::Process);
+    let same = Fg {
+        in_current: true,
+        ..fresh
+    };
+    assert_eq!(observe_decision(&same, false), Observed::Ignore);
+}
+
+#[test]
+fn game_exit_with_displaced_parked_windows_reparks_them() {
+    // (hwnd, alive, still_parked): 2 was pulled on screen, 3 closed meanwhile.
+    let parked = [(1, true, true), (2, true, false), (3, false, false)];
+    assert_eq!(reconcile_targets(&parked), vec![2]);
+    assert!(reconcile_targets(&[]).is_empty());
+    assert!(reconcile_targets(&[(1, true, true)]).is_empty());
+}
+
+#[test]
+fn startup_with_parked_windows_keeps_them_parked() {
+    // Saved by the previous run: (app, alive, still_parked).
+    let saved = [
+        ("chrome.exe".to_string(), true, true),
+        ("gone.exe".to_string(), false, false),
+        ("moved.exe".to_string(), true, false),
+        (String::new(), true, true),
+        ("chrome.exe".to_string(), true, true),
+    ];
+    assert_eq!(
+        adoptable(&saved),
+        vec![0, 4],
+        "only live, still-parked, named"
+    );
+    let mut st = Stage::default();
+    let rejected = st.adopt(&s(&["chrome.exe", "code.exe"]));
+    assert!(rejected.is_empty());
+    assert!(
+        st.current.is_empty(),
+        "adopting never puts anything on screen"
+    );
+    assert_eq!(st.strip.len(), 2);
+    let mut small = Stage {
+        max: 1,
+        ..Default::default()
+    };
+    assert_eq!(small.adopt(&s(&["a", "b"])), s(&["b"]));
+}
+
+#[test]
+fn opening_a_queued_app_from_launchpad_brings_it() {
+    // Launchpad/Spotlight/tray note an intent for the app, or bring it directly.
+    let intent = Intent {
+        hwnd: 9,
+        app: Some("discord".into()),
+        age_ms: 50,
+    };
+    assert!(intent_matches(Some(&intent), 11, Some("discord")));
+    assert_eq!(observe_decision(&queued_fg(), true), Observed::Process);
+    let mut st = Stage::default();
+    let running = s(&["chrome", "discord"]);
+    st.focus("chrome", &running);
+    st.focus("discord", &running);
+    assert_eq!(st.current, s(&["discord"]));
+}
+
+#[test]
+fn closing_claude_never_brings_queued_chrome_even_right_after_a_click() {
+    // A fresh click (e.g. on Claude's X, or a toast) is not an explicit Azr action:
+    // only queue card, Dock, Alt+Tab, Launchpad/Spotlight or tray opens bring an app.
+    let fg = Fg {
+        recent_input: true,
+        ..queued_fg()
+    };
+    assert_eq!(observe_decision(&fg, false), Observed::GiveFocusBack);
+}
+
+#[test]
+fn queued_app_stealing_focus_without_user_input_is_given_back() {
+    assert!(!input_is_intent(5_000, None), "old input");
+    // Minimize button: the click came BEFORE the minimize event.
+    assert!(!input_is_intent(120, Some(60)));
+    assert_eq!(
+        observe_decision(&queued_fg(), false),
+        Observed::GiveFocusBack
+    );
+}
+
+#[test]
+fn startup_keeps_all_windows_of_a_queued_app_parked() {
+    let saved = [
+        ("chrome.exe".to_string(), true, true),
+        ("chrome.exe".to_string(), true, true),
+    ];
+    assert_eq!(adoptable(&saved), vec![0, 1]);
+    let mut st = Stage::default();
+    assert!(st.adopt(&s(&["chrome.exe", "chrome.exe"])).is_empty());
+    assert_eq!(st.strip.len(), 1, "one card for the app");
+}
+
+#[test]
+fn minimizing_again_right_after_bringing_it_back_goes_to_the_queue() {
+    use azr_core::stage::minimize_is_echo;
+    // Windows repeats one minimize event: ignored for a while...
+    assert!(minimize_is_echo(Some(120), false));
+    // ...but once the user brought the window back, the next minimize is real,
+    // even a second later (it used to be ignored and the window vanished).
+    assert!(!minimize_is_echo(Some(900), true));
+    assert!(!minimize_is_echo(None, false));
+    assert!(!minimize_is_echo(Some(5_000), false), "old entries expire");
 }

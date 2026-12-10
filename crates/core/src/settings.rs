@@ -334,6 +334,7 @@ pub struct Settings {
     pub stage_speed: u8,
     pub stage_desktop_click: bool,
     pub stage_media: bool,
+    pub game_mode_pause_stage: bool,
     pub stage_icons: u8,
     pub stage_titles: bool,
     pub hide_desktop_icons: bool,
@@ -384,6 +385,8 @@ pub struct Settings {
     pub cc_style: u8,
     /// Stage queue cards tilted in perspective (left edge higher and nearer).
     pub stage_tilt: bool,
+    /// Queue cards play the app live (costs the GPU driver, ~40 MB); off = still pictures.
+    pub stage_live: bool,
     /// Win+V opens Azr's clipboard history, Ctrl+Win+V Azr's Sound panel.
     pub win_v_azr: bool,
     /// Hide Windows' snap-layouts bar that drops down when dragging a window to the top.
@@ -440,6 +443,7 @@ impl Default for Settings {
             stage_speed: 100,
             stage_desktop_click: true,
             stage_media: false,
+            game_mode_pause_stage: false,
             stage_icons: 2,
             stage_titles: true,
             hide_desktop_icons: true,
@@ -481,6 +485,7 @@ impl Default for Settings {
             win_a_cc: false,
             cc_style: 0,
             stage_tilt: false,
+            stage_live: false,
             win_v_azr: false,
             hide_snap_bar: false,
         }
@@ -521,6 +526,7 @@ impl Settings {
             stage_size: 111,
             stage_gap: 11,
             stage_media: true,
+            game_mode_pause_stage: true,
             widget_style: 1,
             overview_alt_tab: true,
             launchpad_icon: 3,
@@ -567,13 +573,15 @@ impl Settings {
                         s.stage_overflow_to_dock = b;
                     }
                 }
-                "hud_custom" | "win_a_cc" | "stage_tilt" | "win_v_azr" | "hide_snap_bar" => {
+                "hud_custom" | "win_a_cc" | "stage_tilt" | "stage_live" | "win_v_azr"
+                | "hide_snap_bar" => {
                     if let Some(b) = parse_bool(v) {
                         match k {
                             "hide_snap_bar" => s.hide_snap_bar = b,
                             "hud_custom" => s.hud_custom = b,
                             "win_a_cc" => s.win_a_cc = b,
                             "win_v_azr" => s.win_v_azr = b,
+                            "stage_live" => s.stage_live = b,
                             _ => s.stage_tilt = b,
                         }
                     }
@@ -738,6 +746,11 @@ impl Settings {
                 "stage_right" => {
                     if let Some(b) = parse_bool(v) {
                         s.stage_right = b;
+                    }
+                }
+                "game_mode_pause_stage" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.game_mode_pause_stage = b;
                     }
                 }
                 "stage_desktop_click" => {
@@ -1074,6 +1087,7 @@ stage_sequential={}
 win_a_cc={}
 cc_style={}
 stage_tilt={}
+stage_live={}
 win_v_azr={}
 hide_snap_bar={}
 ",
@@ -1081,6 +1095,7 @@ hide_snap_bar={}
             self.win_a_cc,
             self.cc_style,
             self.stage_tilt,
+            self.stage_live,
             self.win_v_azr,
             self.hide_snap_bar
         ));
@@ -1101,6 +1116,10 @@ hide_snap_bar={}
         text.push_str(&format!(
             "quick_power_actions={}\n",
             self.quick_power_actions
+        ));
+        text.push_str(&format!(
+            "game_mode_pause_stage={}\n",
+            self.game_mode_pause_stage
         ));
         text
     }
@@ -1700,9 +1719,25 @@ stage_tilt=true
 ",
         );
         assert!(t.hud_custom && t.win_a_cc && t.stage_tilt);
+
         assert_eq!(t.cc_style, 3);
         assert_eq!(Settings::parse("cc_style=9").cc_style, 3, "clamped");
         assert_eq!(Settings::parse(&t.serialize()), t);
+    }
+
+    #[test]
+    fn queue_cards_are_still_pictures_unless_live_preview_is_turned_on() {
+        // Live previews load the GPU driver into Azr (~40 MB) and keep the GPU busy.
+        for s in [
+            Settings::default(),
+            Settings::first_launch(),
+            Settings::parse(""),
+        ] {
+            assert!(!s.stage_live);
+        }
+        let on = Settings::parse("stage_live=true");
+        assert!(on.stage_live);
+        assert!(Settings::parse(&on.serialize()).stage_live);
     }
 
     #[test]
@@ -1732,6 +1767,17 @@ stage_media=true",
         assert_eq!(s.notch, Behavior::Smart);
         assert_eq!(s.launchpad_key, 1);
         assert!(s.stage && s.stage_media);
+    }
+
+    #[test]
+    fn game_mode_pause_is_off_by_default_and_round_trips() {
+        assert!(!Settings::parse("stage=true").game_mode_pause_stage);
+        assert!(Settings::first_launch().game_mode_pause_stage);
+        let mut s = Settings::default();
+        s.game_mode_pause_stage = true;
+        assert!(Settings::parse(&s.serialize()).game_mode_pause_stage);
+        s.game_mode_pause_stage = false;
+        assert!(!Settings::parse(&s.serialize()).game_mode_pause_stage);
     }
 
     #[test]

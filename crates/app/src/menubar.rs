@@ -27,6 +27,10 @@ const WM_NOTCH: u32 = WM_APP + 71;
 const WM_TEST_NET: u32 = WM_APP + 75;
 const WM_INPUT_UTILITY: u32 = WM_APP + 79;
 const WM_INPUT_SWITCH: u32 = WM_APP + 78;
+const WM_SIG_DONE: u32 = WM_APP + 80;
+/// Wi-Fi bars read by the worker: 0..=4, 255 = no Wi-Fi link.
+static SIG_BARS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+static SIG_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const T_CLOCK: usize = 1;
 const T_STATUS: usize = 2;
 const T_POWER: usize = 15;
@@ -257,6 +261,9 @@ fn apply_prefs() {
     let want = prefs::get().menubar;
     let have = BAR.with(|c| c.borrow().is_some());
     if want && !have {
+        if crate::fullscreen::display_guard::defer_if_fullscreen() {
+            return;
+        }
         let comp = CTL.with(|c| c.borrow().as_ref().map(|c| c.comp.clone()));
         if let Some(comp) = comp {
             match create(&comp) {
@@ -379,6 +386,8 @@ fn create(comp: &Compositor) -> windows_core::Result<Box<Bar>> {
         SetTimer(Some(popup.hwnd), T_STATUS, 60_000, None);
         SetTimer(Some(popup.hwnd), T_POWER, 2_000, None);
         SetTimer(Some(popup.hwnd), T_SIG, 4_000, None);
+        // First Wi-Fi reading right away, on the worker (see `T_SIG`).
+        let _ = PostMessageW(Some(popup.hwnd), WM_TIMER, WPARAM(T_SIG), LPARAM(0));
         SetTimer(Some(popup.hwnd), T_INPUT, 700, None);
     }
     let hw = popup.hwnd.0 as isize;
@@ -439,7 +448,10 @@ fn create(comp: &Compositor) -> windows_core::Result<Box<Bar>> {
         hover: None,
         tracking: false,
         wifi: None,
-        wifi_bars: azr_platform::wifi::link().map(|l| l.1),
+        wifi_bars: {
+            let bars = SIG_BARS.load(std::sync::atomic::Ordering::Relaxed);
+            (bars != 255).then_some(bars)
+        },
         bt: None,
         radios: Some(radios),
         dark_text: false,
@@ -695,6 +707,7 @@ impl Bar {
     }
 
     fn refresh_app_for(&mut self, fg: isize) -> bool {
+        let _span = crate::stall::Span::new("menubar.refresh_app");
         if fg == 0 || fg == self.popup.hwnd.0 as isize {
             return false;
         }
@@ -738,6 +751,7 @@ impl Bar {
     }
 
     fn relayout(&mut self) {
+        let _span = crate::stall::Span::new("menubar.relayout");
         let d = self.dpi;
         let pad = 11.0 * d;
         let t = |s: &str, wgt: i32| self.text_w(s, wgt) + 2.0 * pad;
@@ -854,7 +868,7 @@ impl Bar {
                     .set_rect(self.popup.rect.0, self.popup.rect.1, self.screen.0, self.h);
             let _ = self.popup.panel.set_radius(0.0);
             self.apply_bg();
-            if self.top.reserving() {
+            if self.top.reserving() && !crate::fullscreen::display_guard::defer_if_fullscreen() {
                 shell::appbar::reserve_top(self.popup.hwnd, self.screen.0, self.h);
             }
         }
@@ -1362,6 +1376,7 @@ impl Bar {
     }
 
     fn render(&mut self) {
+        let _span = crate::stall::Span::new("menubar.render");
         if self.fullscreen {
             return;
         }
@@ -2548,9 +2563,37 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             refresh_battery();
             LRESULT(0)
         }
+        // The Wi-Fi query takes 65-140 ms (measured): a short-lived thread does
+        // it, so the UI thread (and every animation on it) never waits.
         WM_TIMER if wp.0 == T_SIG => {
+            use std::sync::atomic::Ordering;
+            if !SIG_BUSY.swap(true, Ordering::Relaxed) {
+                let h = hwnd.0 as isize;
+                let spawned =
+                    std::thread::Builder::new()
+                        .name("azr-wifi".into())
+                        .spawn(move || {
+                            let v = azr_platform::wifi::link().map_or(255, |l| l.1);
+                            SIG_BARS.store(v, Ordering::Relaxed);
+                            let _ = PostMessageW(
+                                Some(HWND(h as *mut _)),
+                                WM_SIG_DONE,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        });
+                if spawned.is_err() {
+                    SIG_BUSY.store(false, Ordering::Relaxed);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SIG_DONE => {
+            use std::sync::atomic::Ordering;
+            SIG_BUSY.store(false, Ordering::Relaxed);
+            let bars = SIG_BARS.load(Ordering::Relaxed);
+            let v = (bars != 255).then_some(bars);
             with_bar(|b| {
-                let v = azr_platform::wifi::link().map(|l| l.1);
                 if v != b.wifi_bars {
                     b.wifi_bars = v;
                     b.render();

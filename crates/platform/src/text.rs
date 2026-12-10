@@ -36,15 +36,13 @@ fn supports_glyphs(face: &str, text: &str) -> bool {
     }
     let mut glyphs = vec![0; sample.len()];
     unsafe {
-        let dc = CreateCompatibleDC(None);
-        let f = font(
+        let dc = font_dc(
             &Style {
                 px: 16,
                 weight: 400,
             },
             face,
         );
-        let previous = SelectObject(dc, HGDIOBJ(f.0));
         let count = GetGlyphIndicesW(
             dc,
             windows::core::PCWSTR(sample.as_ptr()),
@@ -52,9 +50,6 @@ fn supports_glyphs(face: &str, text: &str) -> bool {
             glyphs.as_mut_ptr(),
             GGI_MARK_NONEXISTING_GLYPHS,
         );
-        SelectObject(dc, previous);
-        let _ = DeleteObject(HGDIOBJ(f.0));
-        let _ = DeleteDC(dc);
         count as usize == sample.len()
             && glyphs
                 .into_iter()
@@ -238,7 +233,77 @@ pub struct Style {
     pub weight: i32,
 }
 
+/// Fonts stay alive once made: deleting one makes Windows drop its rendered
+/// glyphs, and the next text in that size costs ~12 ms instead of ~0.3 ms
+/// (a visible hitch when the island opens). Azr uses a few dozen sizes at
+/// most, and a font may be in use on another thread, so none is ever deleted.
 fn font(style: &Style, face: &str) -> windows::Win32::Graphics::Gdi::HFONT {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use windows::Win32::Graphics::Gdi::HFONT;
+    static FONTS: Mutex<Option<HashMap<(String, i32, i32), isize>>> = Mutex::new(None);
+    let key = (face.to_owned(), style.px, style.weight);
+    let mut guard = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    let fonts = guard.get_or_insert_with(HashMap::new);
+    if let Some(&f) = fonts.get(&key) {
+        return HFONT(f as *mut _);
+    }
+    let f = create_font(style, face);
+    fonts.insert(key, f.0 as isize);
+    f
+}
+
+/// A memory DC of this thread with the font selected, kept for the life of the
+/// thread. Windows keeps a font's rendered glyphs only while it sits in a live
+/// DC: a fresh DC per call made each measure re-load the font (14-29 ms on the
+/// UI thread, a visible hitch when the island opened).
+fn font_dc(style: &Style, face: &str) -> windows::Win32::Graphics::Gdi::HDC {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use windows::Win32::Graphics::Gdi::HDC;
+    thread_local! {
+        static DCS: RefCell<HashMap<(String, i32, i32), isize>> = RefCell::new(HashMap::new());
+    }
+    let key = (face.to_owned(), style.px, style.weight);
+    DCS.with(|dcs| {
+        let mut dcs = dcs.borrow_mut();
+        let dc = *dcs.entry(key).or_insert_with(|| unsafe {
+            let dc = CreateCompatibleDC(None);
+            SelectObject(dc, HGDIOBJ(font(style, face).0));
+            dc.0 as isize
+        });
+        HDC(dc as *mut _)
+    })
+}
+
+/// Loads `faces` at the given sizes on the calling thread so the first real
+/// text in them is fast (see [`font_dc`]). For a short-lived warm-up thread
+/// the loaded glyphs stay shared through the kept fonts.
+pub fn prewarm(styles: &[Style], sample: &str) {
+    let (inter, segoe_variable) = text_font_availability();
+    let mut faces = vec![text_face(), "Segoe UI"];
+    if segoe_variable {
+        faces.push("Segoe UI Variable Text");
+    }
+    let _ = inter;
+    for face in faces {
+        for st in styles {
+            let big = Style {
+                px: st.px * SS,
+                weight: st.weight,
+            };
+            let _ = render_face(sample, st, face, 64, 24);
+            let dc = font_dc(&big, face);
+            let wide: Vec<u16> = sample.encode_utf16().collect();
+            let mut sz = SIZE::default();
+            unsafe {
+                let _ = GetTextExtentPoint32W(dc, &wide, &mut sz);
+            }
+        }
+    }
+}
+
+fn create_font(style: &Style, face: &str) -> windows::Win32::Graphics::Gdi::HFONT {
     unsafe {
         CreateFontW(
             -style.px,
@@ -261,19 +326,14 @@ fn font(style: &Style, face: &str) -> windows::Win32::Graphics::Gdi::HFONT {
 
 pub fn measure(text: &str, style: &Style) -> (i32, i32) {
     unsafe {
-        let dc = CreateCompatibleDC(None);
         let big = Style {
             px: style.px * SS,
             weight: style.weight,
         };
-        let f = font(&big, text_face_for(text));
-        let old = SelectObject(dc, HGDIOBJ(f.0));
+        let dc = font_dc(&big, text_face_for(text));
         let wide: Vec<u16> = text.encode_utf16().collect();
         let mut sz = SIZE::default();
         let _ = GetTextExtentPoint32W(dc, &wide, &mut sz);
-        SelectObject(dc, old);
-        let _ = DeleteObject(HGDIOBJ(f.0));
-        let _ = DeleteDC(dc);
         ((sz.cx + SS - 1) / SS, (sz.cy + SS - 1) / SS)
     }
 }
@@ -377,7 +437,6 @@ fn render_raw(text: &str, style: &Style, face: &str, w: i32, h: i32) -> Option<B
         }
         SelectObject(dc, old_font);
         SelectObject(dc, old_bmp);
-        let _ = DeleteObject(HGDIOBJ(f.0));
         let _ = DeleteObject(HGDIOBJ(dib.0));
         let _ = DeleteDC(dc);
         Some(Bitmap {

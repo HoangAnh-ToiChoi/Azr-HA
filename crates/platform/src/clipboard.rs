@@ -1,4 +1,7 @@
-use azr_core::clip_panel::{image_budget, thumb_size};
+use azr_core::clip_panel::{
+    image_budget, thumb_size, IMAGE_HISTORY_BYTES as MAX_IMAGE_BYTES,
+    IMAGE_HISTORY_MAX as MAX_IMAGES,
+};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,8 +24,6 @@ const CF_DIB: u32 = 8;
 const THUMB_MAX: u32 = 320;
 /// Big enough for a full 1440p screenshot (14.7 MB) so it pastes back sharp.
 const ORIGINAL_MAX: usize = 16 * 1024 * 1024;
-const MAX_IMAGES: usize = 12;
-const MAX_IMAGE_BYTES: usize = 48 * 1024 * 1024;
 const DIB_READ_MAX: usize = 256 * 1024 * 1024;
 const KEEP_SECS: i64 = 8 * 60 * 60; // matches the "last 8 hours" text in the panel
 const MAX_ITEMS: usize = 100;
@@ -91,6 +92,12 @@ fn push_image(list: &mut Vec<Image>, img: Image, max_entries: usize, max_total: 
         list.remove(i);
     }
     list.push(img);
+}
+
+/// Drops text and pictures older than the keep time (no timer: runs on each clipboard change).
+fn prune_expired(now: i64) {
+    HISTORY.lock().unwrap().retain(|e| now - e.at <= KEEP_SECS);
+    IMAGES.lock().unwrap().retain(|e| now - e.at <= KEEP_SECS);
 }
 
 /// Pictures in history, newest first.
@@ -297,6 +304,7 @@ unsafe fn read_dib() -> Option<Clip> {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_CLIPBOARDUPDATE {
+        prune_expired(now_secs());
         if ENABLED.load(Ordering::Relaxed) {
             match read_clip(hwnd) {
                 Some(Clip::Text(t)) => push(&mut HISTORY.lock().unwrap(), &t, now_secs()),

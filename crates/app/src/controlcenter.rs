@@ -553,6 +553,12 @@ impl Cc {
                 let _ = DestroyWindow(h);
             }
             self.cache.clear();
+            // Hidden panel keeps no worker threads, album art or GPU helper; open() rebuilds them.
+            self.radios = None;
+            self.media = None;
+            self.track = None;
+            self.art = None;
+            self.gfx = None;
             crate::widgets::set_control_center_area(None);
             azr_platform::sys::trim_later(5000);
         }

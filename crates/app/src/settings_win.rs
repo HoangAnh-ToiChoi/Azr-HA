@@ -233,6 +233,7 @@ enum Action {
     HideSnapBar,
     CcStyle(u8),
     StageTilt,
+    StageLive,
     LaunchpadIcon(u8),
     MenuLogoMode(u8),
     MenuLogoReset,
@@ -1916,11 +1917,11 @@ impl Win {
                             ],
                             s.min_effect as usize,
                         ),
-                        RowDef::Toggle(
-                            prefs::tr("Uniform icons (squircle)"),
-                            s.dock_plates,
-                            Action::DockPlates,
-                        ),
+                    ],
+                ),
+                (
+                    None,
+                    vec![
                         RowDef::Toggle(
                             prefs::tr("Downloads stack"),
                             s.downloads_stack,
@@ -1948,6 +1949,11 @@ impl Win {
                             prefs::tr("Glass edge refraction (Dock)"),
                             s.refraction,
                             Action::Refraction,
+                        ),
+                        RowDef::Toggle(
+                            prefs::tr("Uniform icons (squircle)"),
+                            s.dock_plates,
+                            Action::DockPlates,
                         ),
                         RowDef::Segments(
                             prefs::tr("Icon backplate"),
@@ -2034,12 +2040,12 @@ impl Win {
                             if s.notch_island { 1 } else { 0 },
                         ),
                         RowDef::Segments(prefs::tr("Behavior"), behaviors(false), beh_idx(s.notch)),
-                        RowDef::Slider(prefs::tr("Corner roundness"), s.notch_round, 3),
                         RowDef::Toggle(
                             prefs::tr("Open when the cursor is on the floating panel"),
                             s.notch_hover_open,
                             Action::HoverOpen,
                         ),
+                        RowDef::Slider(prefs::tr("Corner roundness"), s.notch_round, 3),
                     ],
                 ),
                 (Some(prefs::tr("When the floating panel is idle")), {
@@ -2167,36 +2173,6 @@ impl Win {
                                 s.menubar_tray,
                                 Action::TrayButton,
                             ),
-                            RowDef::Toggle(
-                                prefs::tr("Azr volume & brightness popup"),
-                                s.hud_custom,
-                                Action::HudCustom,
-                            ),
-                            RowDef::Toggle(
-                                prefs::tr("Win+A opens Control Center"),
-                                s.win_a_cc,
-                                Action::WinACc,
-                            ),
-                            RowDef::Toggle(
-                                prefs::tr("Win+V and Ctrl+Win+V open Azr panels"),
-                                s.win_v_azr,
-                                Action::WinVAzr,
-                            ),
-                            RowDef::Toggle(
-                                prefs::tr("Hide snap layouts when dragging to the top"),
-                                s.hide_snap_bar,
-                                Action::HideSnapBar,
-                            ),
-                            RowDef::Segments(
-                                prefs::tr("Control Center background"),
-                                vec![
-                                    (prefs::tr("Classic"), Action::CcStyle(0)),
-                                    (prefs::tr("Dark glass"), Action::CcStyle(1)),
-                                    (prefs::tr("Solid dark"), Action::CcStyle(2)),
-                                    (prefs::tr("Light"), Action::CcStyle(3)),
-                                ],
-                                s.cc_style as usize,
-                            ),
                             RowDef::Segments(
                                 prefs::tr("Battery percentage"),
                                 vec![
@@ -2209,6 +2185,41 @@ impl Win {
                                     2 => 1,
                                     _ => 2,
                                 },
+                            ),
+                        ],
+                    ),
+                    (
+                        None,
+                        vec![
+                            RowDef::Toggle(
+                                prefs::tr("Azr volume & brightness popup"),
+                                s.hud_custom,
+                                Action::HudCustom,
+                            ),
+                            RowDef::Toggle(
+                                prefs::tr("Win+A opens Control Center"),
+                                s.win_a_cc,
+                                Action::WinACc,
+                            ),
+                            RowDef::Segments(
+                                prefs::tr("Control Center background"),
+                                vec![
+                                    (prefs::tr("Classic"), Action::CcStyle(0)),
+                                    (prefs::tr("Dark glass"), Action::CcStyle(1)),
+                                    (prefs::tr("Solid dark"), Action::CcStyle(2)),
+                                    (prefs::tr("Light"), Action::CcStyle(3)),
+                                ],
+                                s.cc_style as usize,
+                            ),
+                            RowDef::Toggle(
+                                prefs::tr("Win+V and Ctrl+Win+V open Azr panels"),
+                                s.win_v_azr,
+                                Action::WinVAzr,
+                            ),
+                            RowDef::Toggle(
+                                prefs::tr("Hide snap layouts when dragging to the top"),
+                                s.hide_snap_bar,
+                                Action::HideSnapBar,
                             ),
                         ],
                     ),
@@ -2416,6 +2427,11 @@ impl Win {
                             s.mac_shortcuts,
                             Action::MacKeys,
                         ),
+                        RowDef::Toggle(
+                            prefs::tr("Use Azr window switcher for Alt+Tab"),
+                            s.overview_alt_tab,
+                            Action::SwitcherOn,
+                        ),
                     ];
                     rows.extend(self.shortcut_help_row());
                     rows
@@ -2446,17 +2462,6 @@ impl Win {
                             s.stage_minimize_to_queue as usize,
                         ),
                         RowDef::Segments(
-                            prefs::tr("Switch animation"),
-                            vec![
-                                (prefs::tr("Together"), Action::StageSequential(false)),
-                                (
-                                    prefs::tr("One after another"),
-                                    Action::StageSequential(true),
-                                ),
-                            ],
-                            s.stage_sequential as usize,
-                        ),
-                        RowDef::Segments(
                             prefs::tr("When the queue is full"),
                             vec![
                                 (
@@ -2470,16 +2475,37 @@ impl Win {
                             ],
                             s.stage_overflow_to_dock as usize,
                         ),
-                        RowDef::Toggle(
-                            prefs::tr("Use Azr window switcher for Alt+Tab"),
-                            s.overview_alt_tab,
-                            Action::SwitcherOn,
+                        RowDef::Segments(
+                            prefs::tr("Switch animation"),
+                            vec![
+                                (prefs::tr("Together"), Action::StageSequential(false)),
+                                (
+                                    prefs::tr("One after another"),
+                                    Action::StageSequential(true),
+                                ),
+                            ],
+                            s.stage_sequential as usize,
                         ),
                         RowDef::Toggle(
                             prefs::tr("Click wallpaper to hide all windows"),
                             s.stage_desktop_click,
                             Action::StageFlag(1),
                         ),
+                        RowDef::Toggle(
+                            prefs::tr("Pause media of background apps"),
+                            s.stage_media,
+                            Action::StageFlag(2),
+                        ),
+                        RowDef::Toggle(
+                            prefs::tr("Pause window manager while gaming"),
+                            s.game_mode_pause_stage,
+                            Action::StageFlag(4),
+                        ),
+                    ],
+                ),
+                (
+                    Some(prefs::tr("Window list")),
+                    vec![
                         RowDef::Toggle(
                             prefs::tr("Show window title on hover"),
                             s.stage_titles,
@@ -2491,15 +2517,10 @@ impl Win {
                             Action::StageTilt,
                         ),
                         RowDef::Toggle(
-                            prefs::tr("Pause media of background apps"),
-                            s.stage_media,
-                            Action::StageFlag(2),
+                            prefs::tr("Live previews in the queue"),
+                            s.stage_live,
+                            Action::StageLive,
                         ),
-                    ],
-                ),
-                (
-                    Some(prefs::tr("Window list")),
-                    vec![
                         RowDef::Segments(
                             prefs::tr("Window list position"),
                             vec![
@@ -3748,6 +3769,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Action::StageFlag(k)) => prefs::update(|s| match k {
                     1 => s.stage_desktop_click = !s.stage_desktop_click,
                     2 => s.stage_media = !s.stage_media,
+                    4 => s.game_mode_pause_stage = !s.game_mode_pause_stage,
                     _ => s.stage_titles = !s.stage_titles,
                 }),
                 Some(Action::StageRight(r)) => prefs::update(|s| s.stage_right = r),
@@ -3771,6 +3793,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }),
                 Some(Action::CcStyle(v)) => prefs::update(|s| s.cc_style = v),
                 Some(Action::StageTilt) => prefs::update(|s| s.stage_tilt = !s.stage_tilt),
+                Some(Action::StageLive) => prefs::update(|s| s.stage_live = !s.stage_live),
                 Some(Action::StageIcons(m)) => prefs::update(|s| s.stage_icons = m),
                 Some(Action::MacKeys) => prefs::update(|s| s.mac_shortcuts = !s.mac_shortcuts),
                 Some(Action::Accent(i)) => prefs::update(|s| s.accent = i),

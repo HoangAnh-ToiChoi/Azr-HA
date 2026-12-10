@@ -16,6 +16,15 @@ static RAISE_PENDING: AtomicBool = AtomicBool::new(false);
 fn noop() {}
 
 fn hook(ev: u32, _hwnd: isize) {
+    if ev == tracker::EV_FOREGROUND {
+        // Classify the new foreground now: waiting for the 120 ms poll would raise
+        // Dock/bar over a game that was just launched or alt-tabbed into.
+        crate::fullscreen::poll();
+    }
+    if crate::fullscreen::exclusive() {
+        RAISE_PENDING.store(true, Ordering::Relaxed);
+        return;
+    }
     if ev == tracker::EV_FOREGROUND
         || ev == tracker::EV_MOVESIZE_END
         || ev == tracker::EV_MINIMIZE_END
@@ -30,6 +39,10 @@ fn hook(ev: u32, _hwnd: isize) {
 }
 
 pub fn request_raise() {
+    if crate::fullscreen::exclusive() {
+        RAISE_PENDING.store(true, Ordering::Relaxed);
+        return;
+    }
     let h = CTL.load(Ordering::Relaxed);
     if h != 0 {
         unsafe {
@@ -118,9 +131,10 @@ fn raise(h: isize) {
     }
 }
 
-/// Azr layers must stay put while a fullscreen app owns the selected display.
-fn should_skip_raise(fullscreen_on_selected: bool) -> bool {
-    fullscreen_on_selected
+/// Azr layers must stay put while a fullscreen app owns the selected display,
+/// and never move at all while a game owns any display.
+fn should_skip_raise(fullscreen_on_selected: bool, exclusive: bool) -> bool {
+    fullscreen_on_selected || exclusive
 }
 
 /// Called when fullscreen ends: re-raise once if a raise was skipped.
@@ -131,7 +145,10 @@ pub fn raise_if_pending() {
 }
 
 pub fn raise_all() {
-    if should_skip_raise(crate::fullscreen::on_selected()) {
+    if should_skip_raise(
+        crate::fullscreen::on_selected(),
+        crate::fullscreen::exclusive(),
+    ) {
         RAISE_PENDING.store(true, Ordering::Relaxed);
         return;
     }
@@ -182,7 +199,12 @@ mod tests {
 
     #[test]
     fn azr_layers_are_not_raised_over_a_fullscreen_game() {
-        assert!(should_skip_raise(true));
-        assert!(!should_skip_raise(false));
+        assert!(should_skip_raise(true, false));
+        assert!(!should_skip_raise(false, false));
+    }
+
+    #[test]
+    fn exclusive_game_on_another_monitor_still_blocks_raising() {
+        assert!(should_skip_raise(false, true));
     }
 }

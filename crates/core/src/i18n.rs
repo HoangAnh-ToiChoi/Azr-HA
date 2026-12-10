@@ -159,6 +159,10 @@ const VI: &[(&str, &str)] = &[
         "Pause media of background apps",
         "Tạm dừng nội dung của ứng dụng nền",
     ),
+    (
+        "Pause window manager while gaming",
+        "Tạm dừng Quản lý cửa sổ khi chơi game",
+    ),
     ("Window list position", "Vị trí danh sách cửa sổ"),
     ("Left", "Trái"),
     ("Right", "Phải"),
@@ -635,6 +639,7 @@ const VI: &[(&str, &str)] = &[
     ("Remove from Shelf", "Bỏ khỏi kệ tệp"),
     ("Copy to folder", "Sao chép vào thư mục"),
     ("Hide when maximized", "Ẩn khi phóng to"),
+    ("Live previews in the queue", "Ảnh động trong hàng phải"),
     ("Apps on the main screen", "Số app trên màn hình chính"),
     ("Minimize button sends the app to", "Bấm thu nhỏ (—) thì đưa app vào"),
     ("Right queue", "Hàng bên phải"),

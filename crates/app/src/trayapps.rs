@@ -55,13 +55,16 @@ pub fn open(app: &TrayApp) -> bool {
             states()
                 .get_or_insert_with(HashMap::new)
                 .insert(h, maximized);
+            crate::stage::note_intent(h);
             if focus::force_foreground(h) {
                 return true;
             }
         }
     }
     if !app.path.is_empty() {
-        launch::open(&app.path);
+        if !crate::stage::bring_if_queued(&app.path) {
+            launch::open(&app.path);
+        }
         return true;
     }
     false

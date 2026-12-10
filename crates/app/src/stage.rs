@@ -1,6 +1,6 @@
 use crate::popup::Popup;
 use crate::{motion, paths, prefs};
-use azr_core::stage::{Change, Stage};
+use azr_core::stage::{self as rules, Change, Fg, Intent, Observed, Stage};
 use azr_platform::icons::{self, Bitmap};
 use azr_platform::log;
 use azr_platform::wins::park::{self, Parked};
@@ -26,6 +26,8 @@ use windows_numerics::{Matrix4x4, Vector2, Vector3};
 mod fx_flight;
 #[path = "stage_minimize.rs"]
 mod minimize;
+#[path = "stage_winops.rs"]
+mod winops;
 
 const WM_FG: u32 = WM_APP + 110;
 const WM_LOC: u32 = WM_APP + 111;
@@ -33,7 +35,8 @@ const WM_EDGE_IN: u32 = WM_APP + 112;
 const WM_EDGE_OUT: u32 = WM_APP + 113;
 const WM_SHOT_READY: u32 = WM_APP + 114;
 const WM_MIN: u32 = WM_APP + 115;
-const WM_CLOSED_FOREGROUND: u32 = WM_APP + 116;
+const WM_PARKED: u32 = WM_APP + 116;
+const WM_FRONT: u32 = WM_APP + 117;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const T_FG: usize = 1;
 const T_FLY: usize = 2;
@@ -121,24 +124,34 @@ struct St {
     model: Stage,
     parked: Vec<(Parked, String)>,
     shots: HashMap<String, Bitmap>,
+    /// GPU copies of `shots`, so a rebuild does not upload every card again.
+    shot_surf: HashMap<String, (u64, windows::UI::Composition::CompositionDrawingSurface)>,
     shot_worker: Option<ShotWorker>,
     shot_pending: HashMap<String, isize>,
     /// Windows whose pre-park capture came back blank: not retried.
     no_shot: std::collections::HashSet<isize>,
+    /// Windows whose re-park was already tried once (never retried).
+    repark_tried: Vec<isize>,
+    last_reconcile_ms: Option<u64>,
     shot_rebuild_pending: bool,
     icons: HashMap<String, Option<Bitmap>>,
+    /// Icons asked from the window-ops worker, not back yet.
+    icon_pending: std::collections::HashSet<String>,
     strip: Option<StripUi>,
     edge: Option<crate::strip::Strip>,
     fly: Option<Fly>,
     dying: Option<Popup>,
+    /// The last fly window, kept hidden for the next fly: making a
+    /// full-screen window costs 8-10 ms at the start of every slide.
+    fly_spare: Option<Popup>,
     hold: Vec<String>,
     sig: String,
     peek: bool,
-    want_fg: isize,
-    want_fg_until: std::time::Instant,
-    closed_foreground: Option<isize>,
+    /// Our own "give focus back" went to the desktop: that echo is not a click.
+    release_echo: Option<std::time::Instant>,
+    /// Last external foreground window (a destroy of it must be observed).
+    last_fg: isize,
     refused: Vec<String>,
-    busy_until: std::time::Instant,
     cfg: (bool, u8, u8, u8, u8, u8),
     min: minimize::MinState,
 }
@@ -185,73 +198,59 @@ fn with<R>(f: impl FnOnce(&mut St) -> R) -> Option<R> {
     ST.with(|c| c.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
 }
 
-#[derive(Default)]
-struct ForegroundHistory {
-    current: isize,
-    previous: isize,
-    changed_at_ms: u64,
-}
+/// The window an explicit switch (Dock, Alt+Tab, mission, preview click) is
+/// about to activate. Consumed by the foreground change that fulfils it.
+static INTENT: std::sync::Mutex<Option<(isize, std::time::Instant)>> = std::sync::Mutex::new(None);
 
-impl ForegroundHistory {
-    fn set_current(&mut self, hwnd: isize, now_ms: u64) {
-        if hwnd != 0 && hwnd != self.current {
-            self.previous = self.current;
-            self.current = hwnd;
-            self.changed_at_ms = now_ms;
-        }
-    }
-
-    fn was_just_closed(&self, hwnd: isize, now_ms: u64) -> bool {
-        const TRANSITION_WINDOW_MS: u64 = 1_500;
-        hwnd != 0
-            && (hwnd == self.current
-                || (hwnd == self.previous
-                    && now_ms.saturating_sub(self.changed_at_ms) <= TRANSITION_WINDOW_MS))
+/// Call right before activating `hwnd` on the user's behalf, so Stage treats
+/// the resulting foreground change as a switch instead of ignoring it.
+pub fn note_intent(hwnd: isize) {
+    if hwnd != 0 {
+        *INTENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd, std::time::Instant::now()));
     }
 }
 
-static FOREGROUND_HISTORY: std::sync::Mutex<ForegroundHistory> =
-    std::sync::Mutex::new(ForegroundHistory {
-        current: 0,
-        previous: 0,
-        changed_at_ms: 0,
-    });
+fn clear_intent() {
+    *INTENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
+/// The fresh intent (hwnd, age in ms), if any. Old ones are dropped.
+fn peek_intent() -> Option<(isize, u64)> {
+    let mut g = INTENT.lock().unwrap_or_else(|e| e.into_inner());
+    let (h, at) = (*g)?;
+    let age = at.elapsed().as_millis() as u64;
+    if age > rules::INTENT_TTL_MS {
+        *g = None;
+        return None;
+    }
+    Some((h, age))
 }
 
 fn hook(ev: u32, hwnd: isize) {
     let target = ST.with(|c| {
-        c.try_borrow()
-            .ok()
-            .and_then(|b| b.as_ref().map(|s| (s.ctl, s.active)))
+        c.try_borrow().ok().and_then(|b| {
+            b.as_ref().map(|s| {
+                let known = hwnd == s.last_fg || s.parked.iter().any(|(p, _)| p.hwnd == hwnd);
+                (s.ctl, s.active, known)
+            })
+        })
     });
-    let Some((ctl, true)) = target else { return };
+    let Some((ctl, true, known)) = target else {
+        return;
+    };
     unsafe {
         if ev == tracker::EV_FOREGROUND {
-            FOREGROUND_HISTORY
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .set_current(hwnd, now_ms());
             let _ = PostMessageW(Some(ctl), WM_FG, WPARAM(0), LPARAM(0));
-        } else if ev == tracker::EV_DESTROY {
-            let just_closed = FOREGROUND_HISTORY
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .was_just_closed(hwnd, now_ms());
-            if just_closed {
-                let _ = PostMessageW(
-                    Some(ctl),
-                    WM_CLOSED_FOREGROUND,
-                    WPARAM(hwnd as usize),
-                    LPARAM(0),
-                );
+        } else if ev == tracker::EV_DESTROY || ev == tracker::EV_HIDE {
+            // Only the windows Stage cares about: destroy/hide events are everywhere.
+            // Hide counts like a close: X on Zalo/Discord hides to the tray, and that
+            // click must not be read as "the user picked the next queued app".
+            if known {
+                DISTURBED_AT.store(tick_ms(), std::sync::atomic::Ordering::Relaxed);
+                let _ = PostMessageW(Some(ctl), WM_FG, WPARAM(0), LPARAM(0));
             }
         } else if ev == tracker::EV_MINIMIZE_START {
+            DISTURBED_AT.store(tick_ms(), std::sync::atomic::Ordering::Relaxed);
             let _ = PostMessageW(Some(ctl), WM_MIN, WPARAM(hwnd as usize), LPARAM(0));
         } else if ev == tracker::EV_LOCATION || ev == tracker::EV_MOVESIZE_END {
             let _ = PostMessageW(Some(ctl), WM_LOC, WPARAM(hwnd as usize), LPARAM(0));
@@ -260,13 +259,7 @@ fn hook(ev: u32, hwnd: isize) {
 }
 
 pub fn init(comp: &Compositor) -> windows_core::Result<()> {
-    let n = park::restore_file(&parked_file());
-    if n > 0 {
-        log::line(
-            "stage",
-            &format!("{n} jendela terparkir dari sesi lalu dikembalikan"),
-        );
-    }
+    let adopted = previous_session();
     unsafe {
         let hi: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = w!("AzrStageCtl");
@@ -299,25 +292,28 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 live: HashMap::new(),
                 active: false,
                 model: Stage::default(),
-                parked: Vec::new(),
+                parked: adopted,
                 shots: HashMap::new(),
+                shot_surf: HashMap::new(),
                 shot_worker: None,
                 shot_pending: HashMap::new(),
                 no_shot: Default::default(),
                 shot_rebuild_pending: false,
                 icons: HashMap::new(),
+                icon_pending: std::collections::HashSet::new(),
                 strip: None,
                 edge: None,
                 fly: None,
+                repark_tried: Vec::new(),
+                last_reconcile_ms: None,
                 dying: None,
+                fly_spare: None,
                 hold: Vec::new(),
                 sig: String::new(),
                 peek: false,
-                want_fg: 0,
-                want_fg_until: std::time::Instant::now(),
-                closed_foreground: None,
+                release_echo: None,
+                last_fg: 0,
                 refused: Vec::new(),
-                busy_until: std::time::Instant::now(),
                 cfg: (false, 0, 0, 0, 0, 0),
                 min: Default::default(),
             })
@@ -327,11 +323,60 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
         tracker::install_fx(hook);
     }
     sync();
-    with(|s| s.apply_icons());
+    // Stage is off: nothing may stay parked from the previous session.
+    with(|s| {
+        if !s.active {
+            s.deactivate();
+        }
+        s.apply_icons();
+    });
     Ok(())
 }
 
+/// Windows the previous run left parked stay parked: they go back into the
+/// queue instead of jumping onto the screen. Anything that cannot be put
+/// back (no app known, window gone or moved) is unparked or forgotten.
+fn previous_session() -> Vec<(Parked, String)> {
+    let saved = park::load_apps(&parked_file());
+    let facts: Vec<(String, bool, bool)> = saved
+        .iter()
+        .map(|(p, app)| {
+            (
+                app.clone(),
+                focus::is_alive(p.hwnd),
+                park::is_parked(p.hwnd),
+            )
+        })
+        .collect();
+    let keep = rules::adoptable(&facts);
+    let mut adopted = Vec::new();
+    for (i, (p, app)) in saved.into_iter().enumerate() {
+        if keep.contains(&i) {
+            adopted.push((p, app));
+        } else if facts[i].1 && facts[i].2 {
+            park::unpark(&p);
+        }
+    }
+    if !adopted.is_empty() {
+        log::line(
+            "stage",
+            &format!(
+                "{} jendela terparkir dari sesi lalu kembali ke antrean",
+                adopted.len()
+            ),
+        );
+    }
+    adopted
+}
+
 fn noop() {}
+
+/// Open windows Stage may manage: never the fullscreen game's.
+pub(crate) fn stage_windows() -> Vec<azr_core::dock::items::Win> {
+    rules::without_game_windows(enumerate::list(std::process::id()), |w| {
+        crate::fullscreen::is_game_window(w.hwnd)
+    })
+}
 
 fn running_apps(wins: &[azr_core::dock::items::Win], refused: &[String]) -> Vec<String> {
     let mut running: Vec<String> = Vec::new();
@@ -414,14 +459,67 @@ fn tilt() -> f32 {
     azr_core::stage::card_turn(prefs::get().stage_tilt)
 }
 
+/// Game mode with the user's setting on: Stage does nothing at all.
+pub(super) fn paused() -> bool {
+    crate::fullscreen::gamemode::paused()
+}
+
+/// Display mode / work area / fullscreen changed: re-park queued windows that
+/// ended up on screen. Safe to call any time.
+#[allow(dead_code)]
+pub fn reconcile() {
+    with(|s| s.reconcile());
+}
+
+/// Launchpad/Spotlight/tray open: a queued app slides in. False: not queued,
+/// the caller launches or activates it normally.
+pub fn bring_if_queued(path: &str) -> bool {
+    let key = key_of(path);
+    let queued = with(|s| s.active && s.model.strip.iter().flatten().any(|a| *a == key));
+    if queued == Some(true) {
+        bring_app(path);
+        return true;
+    }
+    false
+}
+
+/// A window was minimized or closed at this tick (ms): the focus change that
+/// follows is Windows' choice, not the user's.
+static DISTURBED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn tick_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn disturbance_age_ms() -> Option<u64> {
+    let at = DISTURBED_AT.load(std::sync::atomic::Ordering::Relaxed);
+    (at != 0).then(|| tick_ms().saturating_sub(at))
+}
+
 pub fn bring_app(path: &str) {
     log::line("stage", &format!("bring {path}"));
     with(|s| s.focus_app(&key_of(path), 0));
 }
 
+/// Game mode changed: switch Stage fully off (every window back on screen, as if
+/// the user turned it off) or back on, like the Settings toggle does.
+/// Game mode changed. Coming back from a game, Stage turns on without
+/// switching to whatever is in front (often a closing game or crash window,
+/// which would send every other app to the queue and leave the desktop empty).
+pub fn resync() {
+    QUIET_RESUME.store(true, std::sync::atomic::Ordering::Relaxed);
+    sync();
+    QUIET_RESUME.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+static QUIET_RESUME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn sync() {
     let p = prefs::get();
-    let want = p.stage;
+    let want = p.stage && !paused();
     with(|s| {
         if want && !s.active {
             s.activate();
@@ -448,6 +546,7 @@ fn sync() {
             }
         }
         s.apply_icons();
+        s.reconcile();
     });
 }
 
@@ -496,13 +595,6 @@ fn perspective(cx: f32, cy: f32, d: f32) -> Matrix4x4 {
 impl St {
     fn activate(&mut self) {
         self.active = true;
-        *FOREGROUND_HISTORY
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = ForegroundHistory {
-            current: tracker::external_foreground(),
-            previous: 0,
-            changed_at_ms: now_ms(),
-        };
         let p = prefs::get();
         self.model = Stage {
             max: p.stage_count as usize,
@@ -518,7 +610,28 @@ impl St {
             p.stage_screen_apps,
         );
         log::line("stage", "aktif");
-        self.refresh();
+        // Windows parked by the previous run are queue cards again.
+        let apps: Vec<String> = self.parked.iter().map(|(_, a)| a.clone()).collect();
+        for app in self.model.adopt(&apps) {
+            self.parked.retain(|(p, a)| {
+                if *a == app {
+                    park::unpark(p);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        self.rebuild();
+        // Turning Stage on is an explicit switch to whatever is in front now,
+        // except after a game: the next real switch decides (see `resync`).
+        if !QUIET_RESUME.load(std::sync::atomic::Ordering::Relaxed) {
+            let fg = focus::foreground();
+            if fg != 0 && !park::is_parked(fg) {
+                note_intent(fg);
+            }
+            self.observe();
+        }
         self.apply_icons();
         unsafe {
             SetTimer(Some(self.ctl), T_SHOT, 3000, None);
@@ -533,6 +646,15 @@ impl St {
             return;
         }
         self.active = false;
+        // Let queued parks finish and keep their windows, so all of them are
+        // unparked below.
+        winops::flush();
+        let _ = winops::take_shots();
+        for (_, app, p) in winops::take_parked() {
+            if let Some(p) = p {
+                self.parked.push((p, app));
+            }
+        }
         unsafe {
             let _ = KillTimer(Some(self.ctl), T_SHOT);
             let _ = KillTimer(Some(self.ctl), T_LIVE);
@@ -549,10 +671,13 @@ impl St {
         for ids in take_paused(None) {
             azr_platform::media::resume_ids(ids);
         }
-        let _ = std::fs::remove_file(parked_file());
+        // Through the same queue as `save`, so a pending write cannot bring the file back.
+        winops::send(self.ctl.0 as isize, winops::Op::Save(Vec::new()));
+        winops::flush();
         self.destroy_strip();
         self.shots.clear();
         self.min.pending.clear();
+        self.min.to_park.clear();
         self.min.capture_pending.clear();
         self.min.pre_shots.clear();
         self.min.outs.clear();
@@ -578,104 +703,116 @@ impl St {
         }
     }
 
+    /// Written on the window-ops worker: a disk write took ~6 ms on the UI thread.
     fn save(&self) {
-        let list: Vec<Parked> = self.parked.iter().map(|(p, _)| *p).collect();
-        park::save(&parked_file(), &list);
+        winops::send(self.ctl.0 as isize, winops::Op::Save(self.parked.clone()));
     }
 
-    fn refresh(&mut self) {
+    /// A foreground change happened. Stage only records it: nothing moves unless
+    /// it is an explicit switch ([`rules::observe_decision`]).
+    fn observe(&mut self) {
+        {
+            let _s = crate::stall::Span::new("observe_now");
+            self.observe_now();
+        }
+        // After deciding for the foreground window: a window about to be
+        // processed as a switch must not be re-parked first.
+        let _s = crate::stall::Span::new("reconcile");
+        self.reconcile();
+    }
+
+    fn observe_now(&mut self) {
+        if paused() {
+            return;
+        }
         if crate::fullscreen::on_selected() || crate::fullscreen::display_guard::busy() {
             // Game up or display mode still settling: its foreground/work-area
             // churn must not bring, park or unpark anything.
-            self.closed_foreground = None;
-            return;
-        }
-        let now = std::time::Instant::now();
-        if self.fly.is_some() || now < self.busy_until {
-            if self.closed_foreground.is_some() {
-                self.want_fg = 0;
-                if let Some(fly) = self.fly.as_mut() {
-                    fly.activate = 0;
-                }
-            }
-            let wait = self.busy_until.saturating_duration_since(now).as_millis() as u32 + 60;
-            unsafe {
-                SetTimer(Some(self.ctl), T_FG, wait.max(80), None);
-            }
             return;
         }
         let fg = focus::foreground();
-        if self
-            .closed_foreground
-            .take()
-            .is_some_and(|closed| fg != closed)
-        {
-            self.refresh_after_foreground_close();
-            return;
-        }
-        if crate::fullscreen::is_game_window(fg) {
-            return;
-        }
-        if self.want_fg != 0 {
-            let target = self.want_fg;
-            if fg == target {
-                self.want_fg = 0;
-            } else if std::time::Instant::now() < self.want_fg_until
-                && unsafe { IsWindow(Some(HWND(target as *mut _))).as_bool() }
-            {
-                focus::force_foreground(target);
-                if focus::foreground() == target {
-                    self.want_fg = 0;
-                } else {
-                    self.busy_until =
-                        std::time::Instant::now() + std::time::Duration::from_millis(100);
-                }
-                unsafe {
-                    SetTimer(Some(self.ctl), T_FG, 140, None);
-                }
-                return;
-            } else {
-                self.want_fg = 0;
-            }
-        }
-        if fg == 0 || is_own(fg) || self.ignore_just_minimized(fg) {
-            return;
-        }
-        let wins = enumerate::list(std::process::id());
+        let wins = {
+            let _s = crate::stall::Span::new("observe.windows");
+            stage_windows()
+        };
         fx_flight::manage(wins.iter().map(|w| (w.hwnd, !excluded(&key_of(&w.path)))));
         let running = running_apps(&wins, &self.refused);
-        self.model.prune(&running);
-        let ch = if is_desktop(fg) {
-            if !prefs::get().stage_desktop_click {
+        {
+            let _s = crate::stall::Span::new("prune_closed");
+            self.prune_closed(&running);
+        }
+        if fg == 0 || is_own(fg) || crate::fullscreen::is_game_window(fg) {
+            return;
+        }
+        self.last_fg = fg;
+        if is_desktop(fg) {
+            // Our own focus hand-back lands here once; a real click switches.
+            let echo = self
+                .release_echo
+                .take()
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1));
+            if echo || !prefs::get().stage_desktop_click {
                 return;
             }
-            self.model.desktop()
-        } else {
-            let Some(w) = wins.iter().find(|w| w.hwnd == fg) else {
-                return;
-            };
-            let app = key_of(&w.path);
-            if app.is_empty() || excluded(&app) || self.refused.contains(&app) {
-                return;
-            }
-            self.focus_model(&app, &running, fg)
+            let ch = self.model.desktop();
+            self.apply(ch, &wins, 0);
+            return;
+        }
+        let Some(w) = wins.iter().find(|w| w.hwnd == fg) else {
+            return;
         };
-        self.apply(ch, &wins, 0);
+        let app = key_of(&w.path);
+        let parked = park::is_parked(fg) || self.parked.iter().any(|(p, _)| p.hwnd == fg);
+        let intent = peek_intent().map(|(hwnd, age_ms)| Intent {
+            hwnd,
+            app: wins
+                .iter()
+                .find(|x| x.hwnd == hwnd)
+                .map(|x| key_of(&x.path)),
+            age_ms,
+        });
+        let matched = rules::intent_matches(intent.as_ref(), fg, Some(&app));
+        let facts = Fg {
+            managed: !app.is_empty() && !excluded(&app) && !self.refused.contains(&app),
+            parked,
+            in_current: self.model.current.contains(&app),
+            on_screen: !parked && !focus::is_minimized(fg),
+            recent_input: parked
+                && rules::input_is_intent(focus::last_input_age_ms(), disturbance_age_ms()),
+        };
+        match rules::observe_decision(&facts, matched) {
+            Observed::Ignore => {}
+            Observed::GiveFocusBack => self.give_focus_back(fg, &wins),
+            Observed::Process => {
+                if matched {
+                    clear_intent();
+                }
+                let ch = {
+                    let _s = crate::stall::Span::new("focus_model");
+                    self.focus_model(&app, &running, fg)
+                };
+                self.apply(ch, &wins, if parked { fg } else { 0 });
+            }
+        }
     }
 
-    /// A foreground app was destroyed. Windows may activate an underlying
-    /// window as a side effect; don't treat that event as the user's request
-    /// to switch apps and pull another queued Stage app onto the screen.
-    fn refresh_after_foreground_close(&mut self) {
-        self.want_fg = 0;
-        if let Some(fly) = self.fly.as_mut() {
-            fly.activate = 0;
-        }
-        let wins = enumerate::list(std::process::id());
-        let running = running_apps(&wins, &self.refused);
-        self.model.prune(&running);
+    /// Forgets what is gone: closed apps leave the model, closed windows leave
+    /// the parked list and the caches. Never switches anything.
+    fn prune_closed(&mut self, running: &[String]) {
+        let before = (self.model.clone(), self.parked.len());
+        self.model.prune(running);
         self.parked
             .retain(|(parked, _)| focus::is_alive(parked.hwnd));
+        self.no_shot.retain(|hwnd| focus::is_alive(*hwnd));
+        self.shot_pending.retain(|_, hwnd| focus::is_alive(*hwnd));
+        self.min.pending.retain(|(hwnd, _)| focus::is_alive(*hwnd));
+        self.min
+            .capture_pending
+            .retain(|hwnd, _| focus::is_alive(*hwnd));
+        self.min.pre_shots.retain(|hwnd, _| focus::is_alive(*hwnd));
+        if before.0 == self.model && before.1 == self.parked.len() {
+            return;
+        }
         self.shots.retain(|app, _| running.contains(app));
         // Screenshots are only drawn for apps in the strip or on screen; drop the rest.
         let wanted: std::collections::HashSet<String> = (self.model.current.iter())
@@ -685,24 +822,56 @@ impl St {
         for app in azr_core::cache::stale_keys(self.shots.keys().cloned(), &wanted) {
             self.shots.remove(&app);
         }
-        self.shot_pending.retain(|_, hwnd| focus::is_alive(*hwnd));
-        self.min.pending.retain(|(hwnd, _)| focus::is_alive(*hwnd));
-        self.min
-            .capture_pending
-            .retain(|hwnd, _| focus::is_alive(*hwnd));
-        self.min.pre_shots.retain(|hwnd, _| focus::is_alive(*hwnd));
         self.save();
         self.rebuild();
         self.apply_icons();
         self.check_overlap();
-        log::line(
-            "stage",
-            "foreground app closed; skipped automatic Stage switch",
-        );
+    }
+
+    /// Something (a game's display mode, a work-area change) pulled queued
+    /// windows onto the screen: put them back, silently. Never touches the model.
+    fn reconcile(&mut self) {
+        if paused() {
+            return;
+        }
+        let now = tick_ms();
+        if !rules::reconcile_due(self.last_reconcile_ms, now) {
+            return;
+        }
+        self.last_reconcile_ms = Some(now);
+        self.repark_tried.retain(|h| focus::is_alive(*h));
+        if !self.active
+            || self.parked.is_empty()
+            || crate::fullscreen::on_selected()
+            || crate::fullscreen::display_guard::busy()
+        {
+            return;
+        }
+        let facts: Vec<(isize, bool, bool)> = self
+            .parked
+            .iter()
+            .map(|(p, _)| (p.hwnd, focus::is_alive(p.hwnd), park::is_parked(p.hwnd)))
+            .collect();
+        for hwnd in rules::reconcile_targets_once(&facts, &self.repark_tried) {
+            self.repark_tried.push(hwnd);
+            let ok = park::repark(hwnd);
+            if !ok {
+                // refused: stop managing it, log once
+                self.parked.retain(|(p, _)| p.hwnd != hwnd);
+                log::line("stage", &format!("re-park {hwnd} refused, dropped"));
+            }
+        }
     }
 
     fn focus_app(&mut self, app: &str, _from: isize) {
-        let wins = enumerate::list(std::process::id());
+        let _span = crate::stall::Span::new("focus_app");
+        if paused() {
+            return;
+        }
+        let wins = {
+            let _s = crate::stall::Span::new("focus_app.windows");
+            stage_windows()
+        };
         let running = running_apps(&wins, &self.refused);
         let target = self
             .parked
@@ -711,6 +880,10 @@ impl St {
             .map(|(p, _)| p.hwnd)
             .or_else(|| wins.iter().find(|w| key_of(&w.path) == app).map(|w| w.hwnd))
             .unwrap_or(0);
+        if target == 0 && crate::fullscreen::active() {
+            // only the fullscreen game's windows (filtered out) would match
+            return;
+        }
         let ch = self.focus_model(app, &running, target);
         self.apply(ch, &wins, target);
     }
@@ -736,36 +909,36 @@ impl St {
 
     fn reveal_hold(&mut self) {
         let hold = std::mem::take(&mut self.hold);
-        let comp = self.comp.clone();
         let Some(s) = self.strip.as_ref() else { return };
         for sl in s
             .slots
             .iter()
             .filter(|sl| sl.apps.iter().any(|a| hold.contains(a)))
         {
-            let _ = motion::scalar(&comp, &sl.cont, "Opacity", 0.0, 1.0, 150);
+            // The flying picture lands exactly on the card and is hidden in the
+            // same frame: show the card at once, a fade would leave a blank gap.
             let _ = sl.cont.SetOpacity(1.0);
         }
     }
 
     fn apply(&mut self, ch: Change, wins: &[azr_core::dock::items::Win], activate: isize) {
-        self.finish_fly();
-        if activate != 0 {
-            self.want_fg = activate;
-            self.want_fg_until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let _span = crate::stall::Span::new("apply");
+        if paused() {
+            return;
         }
-        self.busy_until = std::time::Instant::now()
-            + std::time::Duration::from_millis(fx_flight::total_ms(2, true) as u64 + 350);
+        self.finish_fly();
         let mut items: Vec<(Bitmap, Rect, Rect)> = Vec::new();
         let mut captured = 0;
 
+        let head = crate::stall::Span::new("apply.head");
         let show_from: Option<(String, Rect)> = ch
             .show
             .iter()
             .find_map(|a| self.slot_rect_of(a).map(|r| (a.clone(), r)));
 
+        drop(head);
+        let _loop = crate::stall::Span::new("apply.loop");
         let mut outs: Vec<(String, Rect)> = std::mem::take(&mut self.min.outs);
-        let mut refused_now = false;
         let media_on = prefs::get().stage_media;
         for app in &ch.show {
             for ids in take_paused(Some(app)) {
@@ -801,19 +974,14 @@ impl St {
                     continue;
                 }
                 // Chromium/Electron apps (Claude, Discord...) stop painting once off
-                // screen, so a later capture is black: take the card image now.
-                // At most 2 per switch so the slide never waits, never the same blank window twice.
+                // screen, so a later capture is black: the card image is taken
+                // before the park, on the same window-ops queue (in order), so the
+                // UI thread never waits for PrintWindow (~15 ms for a new app).
+                // At most 2 per switch, never the same blank window twice.
                 if !self.shots.contains_key(app) && captured < 2 && !self.no_shot.contains(&w.hwnd)
                 {
                     captured += 1;
-                    match snapshot::capture(w.hwnd, 3).map(|shot| shot.bmp) {
-                        Some(b) if !blank(&b) => {
-                            self.shots.insert(app.clone(), b);
-                        }
-                        _ => {
-                            self.no_shot.insert(w.hwnd);
-                        }
-                    }
+                    winops::send(self.ctl.0 as isize, winops::Op::Shot(w.hwnd, app.clone()));
                 }
                 if self.shots.contains_key(app)
                     && outs.len() < 4
@@ -826,31 +994,26 @@ impl St {
                         ));
                     }
                 }
-                if let Some(p) = park::park(w.hwnd) {
-                    if park::is_parked(w.hwnd) {
-                        self.parked.push((p, app.clone()));
-                    } else {
-                        park::unpark(&p);
-                        if !self.refused.contains(app) {
-                            log::line("stage", &format!("{app} menolak diparkir; tidak dikelola"));
-                            self.refused.push(app.clone());
-                            refused_now = true;
-                        }
-                    }
-                }
+                // Moved on the window-ops worker; the result comes back as WM_PARKED.
+                winops::send(self.ctl.0 as isize, winops::Op::Park(w.hwnd, app.clone()));
             }
         }
+        self.prefetch_icons();
+        let tail = crate::stall::Span::new("apply.tail");
         self.dock_apps(&ch.minimize, wins);
-        if refused_now {
-            let running = running_apps(&wins, &self.refused);
-            self.model.prune(&running);
+        {
+            let _s = crate::stall::Span::new("apply.save");
+            self.save();
         }
-        self.save();
+        drop(tail);
         self.hold = outs.iter().map(|(a, _)| a.clone()).collect();
         self.rebuild();
         // Start previews as apps enter the queue, so clicking a card does not
         // race the periodic preview timer and skip its flight.
-        self.refresh_shots(true);
+        {
+            let _s = crate::stall::Span::new("apply.refresh_shots");
+            self.refresh_shots(true);
+        }
 
         for (app, from) in outs {
             if let (Some(bmp), Some(to)) = (self.shots.get(&app).cloned(), self.slot_rect_of(&app))
@@ -880,7 +1043,7 @@ impl St {
         if !fly_in {
             self.unpark_apps(&ch.show);
             if activate != 0 {
-                focus::force_foreground(activate);
+                winops::send(self.ctl.0 as isize, winops::Op::Front(activate));
             }
         }
         self.apply_icons();
@@ -888,10 +1051,16 @@ impl St {
     }
 
     fn unpark_apps(&mut self, apps: &[String]) {
+        if paused() {
+            return;
+        }
         let mut keep = Vec::new();
         for (p, a) in std::mem::take(&mut self.parked) {
             if apps.contains(&a) {
-                park::unpark(&self.landing(&p));
+                winops::send(self.ctl.0 as isize, winops::Op::Unpark(self.landing(&p)));
+                // Back on screen: its next minimize is a real one, not an echo
+                // (`core::stage::minimize_is_echo`).
+                self.min.own.retain(|(w, _)| *w != p.hwnd);
             } else {
                 keep.push((p, a));
             }
@@ -901,6 +1070,7 @@ impl St {
     }
 
     fn start_fly(&mut self, items: Vec<(Bitmap, Rect, Rect)>, show: Vec<String>, activate: isize) {
+        let _span = crate::stall::Span::new("start_fly");
         let comp = self.comp.clone();
         if self.gfx.is_none() {
             self.gfx = Gfx::shared(&comp).ok();
@@ -909,15 +1079,32 @@ impl St {
         let (sw, sh) = azr_platform::sys::screen_size();
         let flights = fx_flight::flights(items.len(), !show.is_empty());
         let total = fx_flight::total_ms(items.len(), !show.is_empty());
+        let spare = self.fly_spare.take();
+        // The queue already holds these pictures on the GPU: reuse them.
+        let cached: Vec<Option<windows::UI::Composition::CompositionDrawingSurface>> = items
+            .iter()
+            .map(|(bmp, _, _)| {
+                let k = bitmap_key(bmp);
+                self.shot_surf
+                    .values()
+                    .find(|(key, _)| *key == k)
+                    .map(|(_, s)| s.clone())
+            })
+            .collect();
         let go = || -> windows_core::Result<Popup> {
-            let base = azr_ui::glass::GlassParams::dark((10.0, 10.0), 0.0);
-            let mut popup = Popup::new(
-                &comp,
-                w!("AzrStageFly"),
-                Some(fly_proc),
-                WS_EX_TRANSPARENT,
-                base,
-            )?;
+            let mut popup = match spare {
+                Some(p) => {
+                    p.root().SetOpacity(1.0)?;
+                    p
+                }
+                None => Popup::new(
+                    &comp,
+                    w!("AzrStageFly"),
+                    Some(fly_proc),
+                    WS_EX_TRANSPARENT,
+                    azr_ui::glass::GlassParams::dark((10.0, 10.0), 0.0),
+                )?,
+            };
             popup.set_rect(0, 0, sw, sh)?;
             popup.panel.set_rect(0.0, 0.0, 0.0, 0.0)?;
             popup.content.SetTransformMatrix(perspective(
@@ -925,8 +1112,11 @@ impl St {
                 sh as f32 / 2.0,
                 1400.0,
             ))?;
-            for ((bmp, from, to), fl) in items.iter().zip(&flights) {
-                let surf = gfx.surface_from_bgra(bmp.w, bmp.h, &bmp.bgra)?;
+            for (((bmp, from, to), fl), hit) in items.iter().zip(&flights).zip(&cached) {
+                let surf = match hit {
+                    Some(s) => s.clone(),
+                    None => gfx.surface_from_bgra(bmp.w, bmp.h, &bmp.bgra)?,
+                };
                 let brush = comp.CreateSurfaceBrushWithSurface(&surf)?;
                 brush.SetStretch(CompositionStretch::Fill)?;
                 let v = comp.CreateSpriteVisual()?;
@@ -1002,13 +1192,14 @@ impl St {
                 self.reveal_hold();
                 self.unpark_apps(&show);
                 if activate != 0 {
-                    focus::force_foreground(activate);
+                    winops::send(self.ctl.0 as isize, winops::Op::Front(activate));
                 }
             }
         }
     }
 
     fn finish_fly(&mut self) {
+        let _span = crate::stall::Span::new("finish_fly");
         unsafe {
             let _ = KillTimer(Some(self.ctl), T_FLY);
         }
@@ -1016,7 +1207,7 @@ impl St {
             self.reveal_hold();
             self.unpark_apps(&f.show);
             if f.activate != 0 {
-                focus::force_foreground(f.activate);
+                winops::send(self.ctl.0 as isize, winops::Op::Front(f.activate));
             }
             if let Some(old) = self.dying.take() {
                 let h = old.hwnd;
@@ -1025,8 +1216,9 @@ impl St {
                     let _ = DestroyWindow(h);
                 }
             }
-            let _ = motion::scalar(&self.comp, f.popup.root(), "Opacity", 1.0, 0.0, 140);
+            // hide at once: a stale sprite must never linger over the screen
             let _ = f.popup.root().SetOpacity(0.0);
+            f.popup.hide();
             self.dying = Some(f.popup);
             unsafe {
                 SetTimer(Some(self.ctl), T_FLYEND, 180, None);
@@ -1039,10 +1231,44 @@ impl St {
             let _ = KillTimer(Some(self.ctl), T_FLYEND);
         }
         if let Some(old) = self.dying.take() {
-            let h = old.hwnd;
-            drop(old);
-            unsafe {
-                let _ = DestroyWindow(h);
+            if self.active && self.fly_spare.is_none() {
+                if let Ok(k) = old.content.Children() {
+                    let _ = k.RemoveAll();
+                }
+                self.fly_spare = Some(old);
+            } else {
+                let h = old.hwnd;
+                drop(old);
+                unsafe {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
+        if !self.active {
+            if let Some(spare) = self.fly_spare.take() {
+                let h = spare.hwnd;
+                drop(spare);
+                unsafe {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
+    }
+
+    /// Size of the small app icon on a queue card.
+    fn icon_px(&self) -> i32 {
+        let dpi = self.strip.as_ref().map(|s| s.dpi).unwrap_or(1.0);
+        (prefs::get().stage_size as f32 * 0.22 * dpi) as i32
+    }
+
+    /// Loads the card icons of the apps on screen in the background, before
+    /// they ever go to the queue.
+    fn prefetch_icons(&mut self) {
+        let px = self.icon_px();
+        let apps: Vec<String> = self.model.current.clone();
+        for app in apps {
+            if !self.icons.contains_key(&app) && self.icon_pending.insert(app.clone()) {
+                winops::send(self.ctl.0 as isize, winops::Op::Icon(app, px));
             }
         }
     }
@@ -1056,6 +1282,7 @@ impl St {
     }
 
     fn ensure_strip(&mut self) -> bool {
+        let _span = crate::stall::Span::new("ensure_strip");
         if self.strip.is_some() {
             return true;
         }
@@ -1088,9 +1315,11 @@ impl St {
     }
 
     fn rebuild(&mut self) {
+        let _span = crate::stall::Span::new("rebuild");
         // Apply this here as well as on preference notifications. Rebuilds can
         // be triggered by focus and capture events, and a stale multi-app
         // group must never be rendered as overlapping cards in modes 2 or 3.
+        let prep = crate::stall::Span::new("rebuild.prep");
         let screen_apps = prefs::get().stage_screen_apps.clamp(1, 3) as usize;
         self.model.set_screen_apps(screen_apps);
         let groups = self.model.strip.clone();
@@ -1098,14 +1327,18 @@ impl St {
             self.destroy_strip();
             return;
         }
+        drop(prep);
+        let ensure_span = crate::stall::Span::new("rebuild.ensure");
         if !self.ensure_strip() {
             return;
         }
+        drop(ensure_span);
         if self.gfx.is_none() {
             self.gfx = Gfx::shared(&self.comp).ok();
         }
         let dpi = self.strip.as_ref().map(|s| s.dpi).unwrap_or(1.0);
-        let icon_px = (prefs::get().stage_size as f32 * 0.22 * dpi) as i32;
+        let icon_px = self.icon_px();
+        let icons_span = crate::stall::Span::new("rebuild.icons");
         let mut icon_bmps: HashMap<String, Bitmap> = HashMap::new();
         for g in &groups {
             for a in g.iter().take(2) {
@@ -1114,6 +1347,8 @@ impl St {
                 }
             }
         }
+        drop(icons_span);
+        let _layout = crate::stall::Span::new("rebuild.after_icons");
         let comp = self.comp.clone();
         let (sw, sh) = azr_platform::sys::screen_size();
         let mut ars: HashMap<String, f32> = self
@@ -1130,6 +1365,8 @@ impl St {
             }
         }
         let shots = &self.shots;
+        let surf_cache = &mut self.shot_surf;
+        surf_cache.retain(|a, _| groups.iter().any(|g| g.contains(a)));
         let hold = self.hold.clone();
         let Some(gfx) = self.gfx.as_ref() else { return };
         let Some(strip) = self.strip.as_mut() else {
@@ -1165,9 +1402,11 @@ impl St {
         let y0 = ((sh as f32 - total) / 2.0).max(40.0 * dpi);
         let pad = 26.0 * dpi;
         let px = if right { sw - strip.w as i32 } else { 0 };
+        // Room below the last card for its title, which now sits under the card.
+        let tail = if cfg.stage_titles { 22.0 * dpi } else { 0.0 };
         let _ = strip
             .popup
-            .set_rect(px, y0 as i32, strip.w as i32, total.ceil() as i32);
+            .set_rect(px, y0 as i32, strip.w as i32, (total + tail).ceil() as i32);
         let card_x = if right { strip.w - pad - tw } else { pad };
         let show_titles = cfg.stage_titles;
         let _ = strip.popup.panel.set_rect(0.0, 0.0, 0.0, 0.0);
@@ -1175,7 +1414,7 @@ impl St {
             let _ = k.RemoveAll();
         }
         strip.slots.clear();
-        let go = |strip: &mut StripUi| -> windows_core::Result<()> {
+        let mut go = |strip: &mut StripUi| -> windows_core::Result<()> {
             for (i, g) in groups.iter().enumerate() {
                 let sy = i as f32 * (slot_h + gap);
                 let cont = comp.CreateContainerVisual()?;
@@ -1234,7 +1473,15 @@ impl St {
                     }
                     let brush: CompositionBrush = match shots.get(app) {
                         Some(b) => {
-                            let surf = gfx.surface_from_bgra(b.w, b.h, &b.bgra)?;
+                            let key = bitmap_key(b);
+                            let surf = match surf_cache.get(app) {
+                                Some((k, surf)) if *k == key => surf.clone(),
+                                _ => {
+                                    let surf = gfx.surface_from_bgra(b.w, b.h, &b.bgra)?;
+                                    surf_cache.insert(app.clone(), (key, surf.clone()));
+                                    surf
+                                }
+                            };
                             let br = comp.CreateSurfaceBrushWithSurface(&surf)?;
                             br.SetStretch(CompositionStretch::Fill)?;
                             brushes.push((app.clone(), br.clone()));
@@ -1297,9 +1544,12 @@ impl St {
                             X: lw as f32,
                             Y: lh as f32,
                         })?;
+                        // Under the front card, centred on it, a fixed 4 dp gap,
+                        // so it never sits above the card or under another window.
+                        let (fx, fy) = (front.0 - card_x, front.1 - sy);
                         v.SetOffset(Vector3 {
-                            X: (tw - lw as f32) / 2.0,
-                            Y: 0.0,
+                            X: fx + (front.2 - lw as f32) / 2.0,
+                            Y: fy + front.3 + 4.0 * dpi,
                             Z: 0.0,
                         })?;
                         v.SetOpacity(0.0)?;
@@ -1362,7 +1612,10 @@ impl St {
             }
             Ok(())
         };
-        if let Err(e) = go(strip) {
+        let go_span = crate::stall::Span::new("rebuild.visuals");
+        let r = go(strip);
+        drop(go_span);
+        if let Err(e) = r {
             log::line("stage", &format!("strip gagal: {e}"));
             return;
         }
@@ -1374,13 +1627,18 @@ impl St {
         let was_shown = strip.shown && !crate::fullscreen::on_selected();
         strip.hover = None;
         if was_shown {
+            let _s = crate::stall::Span::new("rebuild.show");
             strip.popup.show();
         }
+        let _s = crate::stall::Span::new("rebuild.sync_live");
         self.sync_live();
     }
 
     fn sync_live(&mut self) {
-        if !capture::supported() {
+        if !prefs::get().stage_live || !capture::supported() {
+            // Still pictures: release the captures and the GPU device they need.
+            self.live.clear();
+            self.live_gfx = None;
             return;
         }
         let wanted: Vec<String> = self
@@ -1458,7 +1716,7 @@ impl St {
     }
 
     fn check_overlap(&mut self) {
-        if crate::fullscreen::on_selected() {
+        if crate::fullscreen::on_selected() || paused() {
             if let Some(strip) = self.strip.as_mut() {
                 strip.shown = false;
                 strip.popup.hide();
@@ -1600,7 +1858,7 @@ impl St {
             self.shots.insert(app, bitmap);
         }
         if queue && self.fly.is_none() {
-            let wins = enumerate::list(std::process::id());
+            let wins = stage_windows();
             for app in &self.model.current {
                 if self.shots.contains_key(app) || self.shot_pending.contains_key(app) {
                     continue;
@@ -1639,25 +1897,19 @@ impl St {
         let sign = if s.right { -1.0f32 } else { 1.0 };
         let ms = motion::stage_ms(motion::CARD_HOVER_MS);
         let tilt = |sl: &Slot, on: bool| {
-            let (a, b, sc) = if on {
-                (sign * tilt(), sign * TILT_HOVER, 1.06)
+            let (b, sc) = if on {
+                (sign * TILT_HOVER, 1.06)
             } else {
-                (sign * TILT_HOVER, sign * tilt(), 1.0)
+                (sign * tilt(), 1.0)
             };
             for c in &sl.cards {
-                let _ = motion::scalar(&comp, c, "RotationAngleInDegrees", a, b, ms);
+                let _ = motion::scalar_soft(&comp, c, "RotationAngleInDegrees", b, ms);
                 let _ = c.SetRotationAngleInDegrees(b);
             }
-            let from = if on { 1.0 } else { 1.06 };
-            let _ = motion::vec3(
+            let _ = motion::vec3_soft(
                 &comp,
                 &sl.cont,
                 "Scale",
-                Vector3 {
-                    X: from,
-                    Y: from,
-                    Z: 1.0,
-                },
                 Vector3 {
                     X: sc,
                     Y: sc,
@@ -1671,8 +1923,8 @@ impl St {
                 Z: 1.0,
             });
             if let Some(l) = &sl.label {
-                let (o0, o1) = if on { (0.0, 1.0) } else { (1.0, 0.0) };
-                let _ = motion::scalar(&comp, l, "Opacity", o0, o1, ms);
+                let o1 = if on { 1.0 } else { 0.0 };
+                let _ = motion::scalar_soft(&comp, l, "Opacity", o1, ms);
                 let _ = l.SetOpacity(o1);
             }
         };
@@ -1686,6 +1938,17 @@ impl St {
     }
 }
 
+/// Identity of a screenshot: its buffer plus a few sampled pixels, so a new
+/// capture of the same app never reuses the previous card's GPU copy.
+fn bitmap_key(b: &Bitmap) -> u64 {
+    let mut k = (b.bgra.as_ptr() as u64) ^ ((b.w as u64) << 32 | b.h as u64);
+    let step = (b.bgra.len() / 61).max(1);
+    for (i, px) in b.bgra.iter().step_by(step).enumerate() {
+        k = k.rotate_left(5) ^ (*px as u64) ^ i as u64;
+    }
+    k
+}
+
 fn title_surface(
     gfx: &Gfx,
     app: &str,
@@ -1696,6 +1959,7 @@ fn title_surface(
     i32,
     i32,
 )> {
+    let _span = crate::stall::Span::new("rebuild.title");
     use azr_platform::text::{measure, render, Style};
     let stem = std::path::Path::new(app)
         .file_stem()?
@@ -1735,10 +1999,14 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let active = crate::fullscreen::on_selected();
                 if active {
                     s.finish_fly();
+                    s.kill_dying();
                     s.peek = false;
                 }
                 if let Some(edge) = &s.edge {
                     edge.set_visible(!active);
+                }
+                if !active {
+                    s.reconcile();
                 }
                 s.check_overlap();
             });
@@ -1749,13 +2017,9 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         WM_MIN => minimize::on_message(wp.0 as isize),
-        WM_CLOSED_FOREGROUND => {
-            with(|s| {
-                if s.active {
-                    s.closed_foreground = Some(wp.0 as isize);
-                }
-            });
-            SetTimer(Some(hwnd), T_FG, 140, None);
+        WM_PARKED => minimize::on_parked(),
+        WM_FRONT => {
+            focus::force_foreground(wp.0 as isize);
             LRESULT(0)
         }
         WM_FG => {
@@ -1791,7 +2055,7 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     let _ = KillTimer(Some(hwnd), T_FG);
                     with(|s| {
                         if s.active {
-                            s.refresh();
+                            s.observe();
                         }
                     });
                 }
@@ -1827,6 +2091,7 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 T_OVERLAP => {
                     let _ = KillTimer(Some(hwnd), T_OVERLAP);
                     with(|s| {
+                        s.reconcile();
                         s.check_overlap();
                         s.maximize_check();
                     });
@@ -1860,38 +2125,6 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
-    }
-}
-
-#[cfg(test)]
-mod foreground_close_tests {
-    use super::ForegroundHistory;
-
-    #[test]
-    fn recognizes_close_event_before_windows_changes_foreground() {
-        let mut history = ForegroundHistory::default();
-        history.set_current(10, 100);
-
-        assert!(history.was_just_closed(10, 200));
-    }
-
-    #[test]
-    fn recognizes_close_event_after_windows_changes_foreground() {
-        let mut history = ForegroundHistory::default();
-        history.set_current(10, 100);
-        history.set_current(20, 200);
-
-        assert!(history.was_just_closed(10, 300));
-    }
-
-    #[test]
-    fn ignores_unrelated_or_old_window_destruction() {
-        let mut history = ForegroundHistory::default();
-        history.set_current(10, 100);
-        history.set_current(20, 200);
-
-        assert!(!history.was_just_closed(30, 300));
-        assert!(!history.was_just_closed(10, 1_701));
     }
 }
 
@@ -1959,7 +2192,7 @@ unsafe extern "system" fn strip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 let apps = sl.apps.clone();
                 if shift {
                     let ch = s.model.add_to_stage(&apps[0]);
-                    let wins = enumerate::list(std::process::id());
+                    let wins = stage_windows();
                     s.apply(ch, &wins, 0);
                 } else {
                     s.focus_app(&apps[0], 0);

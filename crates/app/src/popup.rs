@@ -93,6 +93,9 @@ impl Popup {
     }
 
     pub fn show_active(&self) {
+        if crate::fullscreen::exclusive() {
+            return;
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
@@ -100,12 +103,18 @@ impl Popup {
     }
 
     pub fn show(&self) {
+        if crate::fullscreen::exclusive() {
+            return;
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
     }
 
     pub fn raise(&self) {
+        if crate::fullscreen::exclusive() {
+            return;
+        }
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
