@@ -102,6 +102,21 @@ pub fn live_preview_paints(window_class: &str) -> bool {
     !window_class.starts_with("Chrome_WidgetWin_")
 }
 
+/// The next strip app to start a live capture for: in strip order, not live
+/// yet, and not a window Windows already refused to capture (System
+/// Information does). Retrying a refused one every tick froze Azr ~50 ms each
+/// time, over and over.
+pub fn next_live_capture(
+    wanted: &[(String, isize)],
+    live: &[String],
+    refused: &[isize],
+) -> Option<(String, isize)> {
+    wanted
+        .iter()
+        .find(|(app, hwnd)| !live.contains(app) && !refused.contains(hwnd))
+        .cloned()
+}
+
 /// A window picture that shows nothing: at least 90 % of the sampled pixels
 /// share one colour (a white Chrome page that was not painting, with only its
 /// tab strip different). Such a card shows the dark placeholder instead.
@@ -538,6 +553,30 @@ pub fn overlay_deadline(anim_ms: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_window_windows_refuses_to_capture_is_not_retried_forever() {
+        let wanted = vec![("msinfo".to_string(), 7), ("notepad".to_string(), 8)];
+        // msinfo32 was refused once: go on to the next app, never back to it.
+        assert_eq!(
+            next_live_capture(&wanted, &[], &[7]),
+            Some(("notepad".to_string(), 8))
+        );
+        assert_eq!(
+            next_live_capture(&wanted, &["notepad".to_string()], &[7]),
+            None
+        );
+    }
+
+    #[test]
+    fn live_captures_start_in_strip_order() {
+        let wanted = vec![("a".to_string(), 1), ("b".to_string(), 2)];
+        assert_eq!(
+            next_live_capture(&wanted, &[], &[]),
+            Some(("a".to_string(), 1))
+        );
+        assert_eq!(next_live_capture(&[], &[], &[]), None);
+    }
+
     use super::*;
 
     #[test]

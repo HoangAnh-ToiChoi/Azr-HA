@@ -302,15 +302,21 @@ fn apply_prefs() {
         log::line("menubar", "dihancurkan");
         services::post_island(crate::prefs::WM_PREFS);
     } else if want {
-        let rescale = !crate::fullscreen::display_guard::hold()
-            && with_bar(|b| {
-                let display = crate::display::selected();
-                let want_dpi = display.dpi() * prefs::ui_scale();
-                (want_dpi - b.dpi).abs() > 0.01
-                    || b.screen != display.size()
-                    || (b.popup.rect.0, b.popup.rect.1) != display.origin()
-            })
-            .unwrap_or(false);
+        // A game is taking the screen (its mode flip sent this): touching the
+        // bar now, even a plain render, knocks the game out of its match, so
+        // it took three Alt+Tabs to get back in. The owed reconfigure redoes
+        // all of this once the game lets go.
+        if crate::fullscreen::display_guard::hold() {
+            return;
+        }
+        let rescale = with_bar(|b| {
+            let display = crate::display::selected();
+            let want_dpi = display.dpi() * prefs::ui_scale();
+            (want_dpi - b.dpi).abs() > 0.01
+                || b.screen != display.size()
+                || (b.popup.rect.0, b.popup.rect.1) != display.origin()
+        })
+        .unwrap_or(false);
         if rescale {
             let b = BAR.with(|c| c.borrow_mut().take());
             if let Some(b) = b {

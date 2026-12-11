@@ -79,6 +79,12 @@ pub fn shutdown() {
     crate::keyhook::disable(crate::keyhook::ALT_TAB);
 }
 
+/// A match is in front: the detector's game, or a window of another program
+/// covering the whole screen.
+fn in_match() -> bool {
+    FULLSCREEN.load(Ordering::Relaxed) || crate::fullscreen::game_in_front()
+}
+
 /// Runs on the hook thread: true when the key is captured and must be swallowed.
 pub(crate) unsafe fn on_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
     let alt = key.flags.contains(LLKHF_ALTDOWN);
@@ -139,6 +145,11 @@ pub(crate) unsafe fn on_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
         None
     };
     if let Some((enabled, held, msg)) = binding {
+        // Hybrid: in a match Alt+Tab is Windows' (the game lets go of the
+        // mouse and its display mode itself); on the desktop it is Azr's.
+        if down && alt && !ctrl && !held.load(Ordering::Relaxed) && in_match() {
+            return false;
+        }
         if down && alt && !ctrl && enabled.load(Ordering::Relaxed) {
             if !held.swap(true, Ordering::Relaxed) {
                 if msg == WM_OVERVIEW {

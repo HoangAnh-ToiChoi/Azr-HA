@@ -141,8 +141,67 @@ pub fn minimize_slide_start(last: Rect, maximized: bool, work: Rect) -> Rect {
     }
 }
 
+/// A game ran at a smaller display mode (LoL at 1680x1050 on a 2560x1440
+/// screen): Windows squeezed every window into it and left them small and
+/// pushed to the top-left. Back at the real size, the windows to put back:
+/// those still open whose place differs from the one remembered at the real
+/// size. Windows the user moved since (not squeezed: still fit the small
+/// screen is not a test we can trust) are the caller's to skip by not
+/// remembering them while the game ran.
+/// `small` is the game's screen size: only windows that still sit inside it
+/// were squeezed; one that is bigger or elsewhere (Stage brought it back, the
+/// user moved it) is left where it is.
+pub fn squeezed_back(
+    saved: &[(isize, Rect)],
+    now: &[(isize, Rect)],
+    small: (i32, i32),
+) -> Vec<(isize, Rect)> {
+    // Room for the invisible resize border Windows adds around a window.
+    const BORDER: i32 = 16;
+    let inside_small = |r: &Rect| {
+        r.0 >= -BORDER && r.1 >= -BORDER && r.2 <= small.0 + BORDER && r.3 <= small.1 + BORDER
+    };
+    now.iter()
+        .filter_map(|(hwnd, current)| {
+            let (_, home) = saved.iter().find(|(h, _)| h == hwnd)?;
+            (home != current && inside_small(current)).then_some((*hwnd, *home))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn windows_squeezed_by_a_game_go_back_to_their_place() {
+        let saved = [(1, (100, 100, 1900, 1300)), (2, (0, 0, 800, 600))];
+        let now = [
+            (1, (0, 0, 1680, 1010)),
+            (2, (0, 0, 800, 600)),
+            (3, (5, 5, 50, 50)),
+        ];
+        assert_eq!(
+            squeezed_back(&saved, &now, (1680, 1050)),
+            vec![(1, (100, 100, 1900, 1300))]
+        );
+    }
+
+    #[test]
+    fn claude_brought_back_by_stage_after_a_match_stays_on_screen() {
+        // Saved while Stage had Claude parked off to the side; after the match
+        // Stage put it back full size. It must not be pulled to the parked spot.
+        let saved = [(7, (2556, 200, 4917, 1495))];
+        let now = [(7, (10, 52, 2371, 1347))];
+        assert!(squeezed_back(&saved, &now, (1680, 1050)).is_empty());
+    }
+
+    #[test]
+    fn closed_windows_and_new_ones_are_left_alone() {
+        assert!(
+            squeezed_back(&[(9, (0, 0, 10, 10))], &[(3, (0, 0, 5, 5))], (1680, 1050)).is_empty()
+        );
+    }
+
     use super::*;
 
     #[test]

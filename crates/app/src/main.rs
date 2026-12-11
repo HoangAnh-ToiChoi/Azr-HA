@@ -40,6 +40,7 @@ mod topmost;
 mod trayapps;
 mod updates;
 mod widgets;
+mod window_home;
 
 use azr_core::visibility::policy::Mode;
 use azr_platform::{log, shell::taskbar};

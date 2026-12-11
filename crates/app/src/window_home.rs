@@ -1,0 +1,106 @@
+//! Puts windows back after a game squeezed them: LoL at 1680x1050 on a
+//! 2560x1440 screen makes Windows shrink every window into the small mode and
+//! push it to the top-left, and nothing grows them back. While the screen is
+//! at its real size Azr remembers where windows are; once it is back at that
+//! size after a smaller mode, the squeezed ones go back (rule:
+//! `azr_core::winrect::squeezed_back`). Driven by the fullscreen poll (120 ms).
+
+use std::cell::{Cell, RefCell};
+
+use azr_core::winrect::{squeezed_back, Rect};
+use azr_platform::wins::{enumerate, park};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, GetWindowRect, IsIconic, IsZoomed, SetWindowPos, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+};
+
+/// Remember places every ~3 s (25 polls) while nothing is going on.
+const SNAPSHOT_EVERY: u32 = 25;
+/// Wait ~1 s at the real size before putting windows back: Windows finishes
+/// its own moves first.
+const SETTLE_POLLS: u32 = 8;
+
+thread_local! {
+    static REAL: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    static SAVED: RefCell<Vec<(isize, Rect)>> = const { RefCell::new(Vec::new()) };
+    static SQUEEZED: Cell<bool> = const { Cell::new(false) };
+    /// The game's smaller mode (biggest seen while squeezed).
+    static SMALL: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    static TICKS: Cell<u32> = const { Cell::new(0) };
+}
+
+fn screen() -> (i32, i32) {
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+/// Plain (not minimized, not maximized, not parked by Stage) windows and
+/// where they are. A parked window sits off screen on purpose: remembering
+/// that spot would later pull it off screen again (Claude after a match).
+fn places() -> Vec<(isize, Rect)> {
+    enumerate::list(std::process::id())
+        .into_iter()
+        .filter_map(|w| unsafe {
+            let h = HWND(w.hwnd as *mut _);
+            if IsIconic(h).as_bool() || IsZoomed(h).as_bool() || park::is_parked(w.hwnd) {
+                return None;
+            }
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r).ok()?;
+            Some((w.hwnd, (r.left, r.top, r.right, r.bottom)))
+        })
+        .collect()
+}
+
+pub fn poll() {
+    let now = screen();
+    let real = REAL.get();
+    let area = |s: (i32, i32)| s.0 as i64 * s.1 as i64;
+    if area(now) > area(real) {
+        REAL.set(now);
+    }
+    if now != REAL.get() {
+        // A game's smaller mode: keep the places from the real size.
+        SQUEEZED.set(true);
+        let small = SMALL.get();
+        SMALL.set((small.0.max(now.0), small.1.max(now.1)));
+        TICKS.set(0);
+        return;
+    }
+    if crate::fullscreen::game_holds_screen() {
+        TICKS.set(0);
+        return;
+    }
+    let ticks = TICKS.get() + 1;
+    TICKS.set(ticks);
+    if SQUEEZED.get() {
+        if ticks < SETTLE_POLLS {
+            return;
+        }
+        SQUEEZED.set(false);
+        let small = SMALL.replace((0, 0));
+        let back = SAVED.with(|s| squeezed_back(&s.borrow(), &places(), small));
+        for (hwnd, r) in &back {
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(*hwnd as *mut _),
+                    None,
+                    r.0,
+                    r.1,
+                    r.2 - r.0,
+                    r.3 - r.1,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                );
+            }
+        }
+        if !back.is_empty() {
+            azr_platform::log::line("windows", &format!("put back {} squeezed", back.len()));
+        }
+        TICKS.set(0);
+        return;
+    }
+    if ticks >= SNAPSHOT_EVERY {
+        TICKS.set(0);
+        SAVED.with(|s| *s.borrow_mut() = places());
+    }
+}

@@ -122,6 +122,8 @@ struct St {
     gfx: Option<Gfx>,
     live_gfx: Option<Gfx>,
     live: HashMap<String, Capture>,
+    /// Windows that refused a live capture: not tried again while parked.
+    live_refused: Vec<isize>,
     active: bool,
     model: Stage,
     parked: Vec<(Parked, String)>,
@@ -292,6 +294,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 gfx: None,
                 live_gfx: None,
                 live: HashMap::new(),
+                live_refused: Vec::new(),
                 active: false,
                 model: Stage::default(),
                 parked: adopted,
@@ -1657,6 +1660,7 @@ impl St {
             return;
         }
         if self.live_gfx.is_none() {
+            let _s = crate::stall::Span::new("live.gfx");
             self.live_gfx = Gfx::new_hardware(&self.comp)
                 .ok()
                 .or_else(|| Gfx::shared(&self.comp).ok());
@@ -1669,32 +1673,39 @@ impl St {
         let Some(lg) = self.live_gfx.as_ref() else {
             return;
         };
-        for app in wanted {
-            if self.live.contains_key(&app) {
-                continue;
-            }
-            let Some(hwnd) = self
-                .parked
-                .iter()
-                .find(|(_, a)| *a == app)
-                .map(|(p, _)| p.hwnd)
-            else {
-                continue;
+        // Strip apps with a parked window that keeps painting, in strip order.
+        let candidates: Vec<(String, isize)> = wanted
+            .iter()
+            .filter_map(|app| {
+                let hwnd = self.parked.iter().find(|(_, a)| a == app)?.0.hwnd;
+                rules::live_preview_paints(&enumerate::class_of_window(hwnd))
+                    .then(|| (app.clone(), hwnd))
+            })
+            .collect();
+        // Forget refusals of windows no longer in the strip.
+        self.live_refused
+            .retain(|h| candidates.iter().any(|(_, c)| c == h));
+        let live: Vec<String> = self.live.keys().cloned().collect();
+        if let Some((app, hwnd)) = rules::next_live_capture(&candidates, &live, &self.live_refused)
+        {
+            let started = {
+                let _s = crate::stall::Span::new("live.capture");
+                Capture::start(lg, hwnd)
             };
-            if !rules::live_preview_paints(&enumerate::class_of_window(hwnd)) {
-                continue;
-            }
-            match Capture::start(lg, hwnd) {
+            match started {
                 Ok(c) => {
                     self.live.insert(app, c);
                 }
-                Err(e) => log::line("stage", &format!("tangkapan hidup gagal untuk {app}: {e}")),
+                Err(e) => {
+                    // Windows refuses this window (System Information): never retry it.
+                    self.live_refused.push(hwnd);
+                    log::line("stage", &format!("tangkapan hidup gagal untuk {app}: {e}"));
+                }
             }
             // One capture per tick; the rest on the next ones.
             unsafe {
                 SetTimer(Some(self.ctl), T_LIVE_SYNC, 30, None);
             }
-            break;
         }
         self.apply_live_brushes();
     }

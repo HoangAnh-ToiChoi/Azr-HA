@@ -232,6 +232,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_TIMER if wp.0 == TIMER_FULLSCREEN => {
             crate::fullscreen::poll();
+            crate::window_home::poll();
             LRESULT(0)
         }
         WM_TIMER if wp.0 == TIMER_EXIT => {

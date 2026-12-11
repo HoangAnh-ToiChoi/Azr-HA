@@ -147,8 +147,7 @@ pub fn force_foreground(target: isize) -> bool {
             return true;
         }
         if GAME_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-            // Plain request only: no AttachThreadInput, no simulated Alt.
-            return SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd;
+            return gentle_foreground(hwnd);
         }
         let fg = GetForegroundWindow();
         let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(fg, None));
@@ -168,6 +167,55 @@ pub fn force_foreground(target: isize) -> bool {
             let _ = FlashWindow(hwnd, true);
         }
         ok
+    }
+}
+
+/// While a game runs: never attach input queues (the game then keeps the
+/// mouse locked in its area). Ask plainly; if Windows refuses, tap Alt then
+/// Ctrl (the tap earns the foreground right, Ctrl stops Alt opening a menu)
+/// and ask again; wait a little, since the answer can lag (going back into a
+/// match took several tries before).
+fn gentle_foreground(hwnd: HWND) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+        VK_CONTROL, VK_MENU,
+    };
+    let settled = || {
+        (0..30).any(|_| unsafe {
+            if GetForegroundWindow() == hwnd {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            false
+        })
+    };
+    unsafe {
+        if SetForegroundWindow(hwnd).as_bool() && settled() {
+            return true;
+        }
+        let key = |vk: u16, up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk),
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        KEYBD_EVENT_FLAGS(0)
+                    },
+                    ..Default::default()
+                },
+            },
+        };
+        let taps = [
+            key(VK_MENU.0, false),
+            key(VK_MENU.0, true),
+            key(VK_CONTROL.0, false),
+            key(VK_CONTROL.0, true),
+        ];
+        SendInput(&taps, size_of::<INPUT>() as i32);
+        let _ = SetForegroundWindow(hwnd);
+        settled()
     }
 }
 

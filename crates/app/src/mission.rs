@@ -620,20 +620,29 @@ pub fn cancel_alt_tab() {
 }
 
 pub fn commit_switch() {
-    let target = with_mc(|m| {
+    let picked = with_mc(|m| {
         m.switch_selection
             .or(m.hover)
             .and_then(|i| m.tiles.get(i))
             .filter(|tile| tile.still_open())
-            .map(|tile| tile.hwnd)
+            .map(|tile| (tile.hwnd, tile.path.clone()))
     })
     .flatten();
+    let target_path = picked.as_ref().map(|(_, path)| path.clone());
+    let target = picked.map(|(hwnd, _)| hwnd);
     if let Some(hwnd) = target {
         crate::stage::note_intent(hwnd);
         let activated = if crate::admin_helper::front(hwnd) {
             // A game running as administrator: only the helper may raise it.
             dismiss_switch();
             true
+        } else if crate::fullscreen::is_game_window(hwnd)
+            || target_path.as_deref().is_some_and(|p| p.starts_with('?'))
+        {
+            // Back into a match: the gentle way (no attached input queues,
+            // which left the mouse locked), see `focus::force_foreground`.
+            dismiss_switch();
+            focus::force_foreground(hwnd)
         } else if focus::is_minimized(hwnd) {
             unsafe {
                 let _ = ShowWindowAsync(HWND(hwnd as *mut _), SW_RESTORE);
