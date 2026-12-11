@@ -937,8 +937,8 @@ impl Cc {
         PAD.store((m + cp).to_bits(), std::sync::atomic::Ordering::Relaxed);
         let width = (pw + 2.0 * (m + cp)).ceil() as i32;
         let height = (ph + 2.0 * (m + cp)).ceil() as i32;
-        // 4 dp + the 8 dp inner margin: the same 12 dp edge gap as the menus.
-        let x = (work.right - width - (4.0 * dpi).ceil() as i32).max(work.left);
+        // Visible panel `POPUP_EDGE_GAP` from the edge, like Sound and the widgets.
+        let x = azr_core::controls::popup_x(work.left, work.right, width, m as i32, dpi);
         let y = (work.top + self.top + (6.0 * dpi - m).round() as i32)
             .clamp(work.top, (work.bottom - height).max(work.top));
         let _ = popup.set_rect(x, y, width, height);

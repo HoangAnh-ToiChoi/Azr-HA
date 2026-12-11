@@ -140,6 +140,15 @@ pub(super) fn take_shots() -> Vec<(String, isize, Option<azr_platform::icons::Bi
     std::mem::take(&mut *SHOTS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// A park finished on the worker that Stage has not taken in yet.
+pub(super) fn park_waiting(hwnd: isize) -> bool {
+    PARKED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(h, _, _)| *h == hwnd)
+}
+
 pub(super) fn take_parked() -> Vec<(isize, String, Option<park::Parked>)> {
     std::mem::take(&mut *PARKED.lock().unwrap_or_else(|e| e.into_inner()))
 }

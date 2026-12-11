@@ -4,7 +4,7 @@ use azr_core::symbols::{self, Sym};
 use azr_platform::text::{render, Style};
 use azr_platform::{audio, icons};
 use azr_ui::gfx::Gfx;
-use azr_ui::glass::Tier;
+use azr_ui::glass::{GlassParams, Tier};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use windows::core::w;
@@ -20,8 +20,6 @@ use windows_numerics::{Vector2, Vector3};
 const WM_SOUND_CLOSE: u32 = WM_APP + 160;
 const WM_SOUND_UPDATE: u32 = WM_APP + 161;
 const CLOSE_TIMER: usize = 2;
-const WHITE: [u8; 3] = [255, 255, 255];
-const DIM: [u8; 3] = [201, 208, 219];
 const PAD: f32 = 12.0;
 const APP_LIST_TOP: f32 = 219.0;
 const OUTPUT_LIST_TOP: f32 = 110.0;
@@ -114,6 +112,8 @@ struct SoundMenu {
     show_outputs: bool,
     pending_output: Option<String>,
     master: audio::Volume,
+    ink: [u8; 3],
+    dim_ink: [u8; 3],
     scale: f32,
     height_limit: i32,
     top: i32,
@@ -191,7 +191,7 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
             w!("AzrSoundMixer"),
             Some(proc),
             WINDOW_EX_STYLE(0),
-            prefs::glass((10.0, 10.0), 28.0 * dpi, prefs::Role::Dark),
+            prefs::glass((10.0, 10.0), 28.0 * dpi, prefs::Role::Themed),
             true,
         ) else {
             return false;
@@ -208,6 +208,8 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
                 sliders: Vec::new(),
                 active: None,
                 master: audio::latest(),
+                ink: [255, 255, 255],
+                dim_ink: [201, 208, 219],
                 list_top: 0.0,
                 scroll: 0.0,
                 scroll_limit: 0.0,
@@ -236,27 +238,29 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
         s.scroll = 0.0;
         s.master = audio::latest();
         let margin = (12.0 * dpi).ceil() as i32;
+        let side_gap = (azr_core::controls::POPUP_EDGE_GAP * dpi).round() as i32;
         let y = panel_top(monitor_top(work), top, work.top, work.bottom);
         s.height_limit = (work.bottom - y - margin).max(1);
         s.scale = dpi
-            .min((work.right - work.left - margin * 2).max(1) as f32 / 346.0)
+            .min((work.right - work.left - side_gap * 2).max(1) as f32 / 346.0)
             .min(s.height_limit as f32 / 315.0);
         let width = (346.0 * s.scale).round().max(1.0) as i32;
         let height = (270.0 * s.scale).round().max(1.0) as i32;
-        let x = (work.right - margin - width).max(work.left);
+        let x = azr_core::controls::popup_x(work.left, work.right, width, 0, dpi);
         let cond = azr_platform::sys::conditions();
         let tier = if !cond.transparency || cond.battery_saver || cond.remote_session {
             Tier::Solid
         } else {
             Tier::Full
         };
-        let mut glass = prefs::glass(
-            (width as f32, height as f32),
-            28.0 * s.scale,
-            prefs::Role::Dark,
+        let look = azr_core::settings::readable_panel(prefs::look(prefs::Role::Themed));
+        s.ink = azr_core::settings::panel_ink(look.dark);
+        s.dim_ink = azr_core::settings::panel_muted_ink(look.dark);
+        let mut glass = prefs::apply(
+            GlassParams::dark((width as f32, height as f32), 28.0 * s.scale),
+            &look,
         );
         if tier == Tier::Full {
-            // Readable over any app behind (`core::settings::readable_panel`).
             glass.tint.A = glass.tint.A.max(azr_core::settings::READABLE_PANEL_ALPHA);
             glass.blur_sigma = glass.blur_sigma.min(12.0);
         }
@@ -381,14 +385,14 @@ impl SoundMenu {
         let px = r.2.round().max(1.0) as u32;
         if let Ok(surface) = self
             .gfx
-            .surface_from_bgra(px, px, &symbols::render(sym, px, WHITE))
+            .surface_from_bgra(px, px, &symbols::render(sym, px, self.ink))
         {
             self.image(parent, &surface, r);
         }
     }
 
     fn button(&self, parent: &ContainerVisual, sym: Sym, r: Rect) {
-        let _ = self.shape(parent, r, r.3 / 2.0, 45, WHITE);
+        let _ = self.shape(parent, r, r.3 / 2.0, 45, self.ink);
         let size = 17.0 * self.scale;
         self.symbol(
             parent,
@@ -407,8 +411,8 @@ impl SoundMenu {
         let th = 10.0 * s;
         let y = track.1 + (track.3 - th) / 2.0;
         let r = (track.0, y, track.2, th);
-        let _ = self.shape(parent, r, th / 2.0, 45, WHITE);
-        let Some(fill) = self.shape(parent, r, th / 2.0, 240, WHITE) else {
+        let _ = self.shape(parent, r, th / 2.0, 45, self.ink);
+        let Some(fill) = self.shape(parent, r, th / 2.0, 240, self.ink) else {
             return;
         };
         let (kw, kh) = (cc::KNOB.0 * s, cc::KNOB.1 * s);
@@ -493,7 +497,7 @@ impl SoundMenu {
             prefs::tr("Sound"),
             17.0,
             650,
-            WHITE,
+            self.ink,
             (pad + 48.0 * s, 18.0 * s, inner - 48.0 * s, 27.0 * s),
         );
         let outputs = self
@@ -512,7 +516,7 @@ impl SoundMenu {
             &current
         };
         let card = (pad, 51.0 * s, inner, 50.0 * s);
-        let _ = self.shape(&root, card, 17.0 * s, 27, WHITE);
+        let _ = self.shape(&root, card, 17.0 * s, 27, self.ink);
         self.symbol(
             &root,
             Sym::Headphones,
@@ -523,7 +527,7 @@ impl SoundMenu {
             prefs::tr("Output device"),
             11.0,
             500,
-            DIM,
+            self.dim_ink,
             (pad + 46.0 * s, 56.0 * s, inner - 82.0 * s, 18.0 * s),
         );
         self.text(
@@ -531,7 +535,7 @@ impl SoundMenu {
             output,
             13.0,
             600,
-            WHITE,
+            self.ink,
             (pad + 46.0 * s, 74.0 * s, inner - 82.0 * s, 22.0 * s),
         );
         let arrow = if self.show_outputs {
@@ -551,14 +555,14 @@ impl SoundMenu {
                 (pad, 110.0 * s, inner, 70.0 * s),
                 17.0 * s,
                 17,
-                WHITE,
+                self.ink,
             );
             self.text(
                 &root,
                 prefs::tr("Device volume"),
                 13.0,
                 600,
-                WHITE,
+                self.ink,
                 (pad + 12.0 * s, 117.0 * s, inner - 82.0 * s, 20.0 * s),
             );
             let level = format!("{}%", (self.master.level * 100.0).round() as u32);
@@ -567,7 +571,7 @@ impl SoundMenu {
                 &level,
                 12.0,
                 500,
-                DIM,
+                self.dim_ink,
                 (w - pad - 50.0 * s, 117.0 * s, 41.0 * s, 20.0 * s),
             );
             let mute = (pad + 9.0 * s, 139.0 * s, 34.0 * s, 34.0 * s);
@@ -598,7 +602,7 @@ impl SoundMenu {
                 prefs::tr("Volume mixer"),
                 14.0,
                 650,
-                WHITE,
+                self.ink,
                 (pad + 4.0 * s, 191.0 * s, inner - 4.0 * s, 22.0 * s),
             );
         }
@@ -648,7 +652,7 @@ impl SoundMenu {
                     status,
                     12.0,
                     500,
-                    DIM,
+                    self.dim_ink,
                     (pad + 6.0 * s, start, inner - 12.0 * s, 25.0 * s),
                 );
             }
@@ -663,7 +667,7 @@ impl SoundMenu {
                     r,
                     14.0 * s,
                     if output.selected { 55 } else { 27 },
-                    WHITE,
+                    self.ink,
                 );
                 self.symbol(
                     &list,
@@ -675,7 +679,7 @@ impl SoundMenu {
                     &output.name,
                     13.0,
                     550,
-                    WHITE,
+                    self.ink,
                     (pad + 41.0 * s, y + 10.0 * s, inner - 78.0 * s, 24.0 * s),
                 );
                 if output.selected {
@@ -700,9 +704,9 @@ impl SoundMenu {
                 if y + row_height <= self.list_top || y >= h - pad {
                     continue;
                 }
-                let _ = self.shape(&list, (pad, y, inner, 56.0 * s), 16.0 * s, 17, WHITE);
+                let _ = self.shape(&list, (pad, y, inner, 56.0 * s), 16.0 * s, 17, self.ink);
                 let icon = (pad + 8.0 * s, y + 11.0 * s, 34.0 * s, 34.0 * s);
-                let _ = self.shape(&list, icon, 11.0 * s, 32, WHITE);
+                let _ = self.shape(&list, icon, 11.0 * s, 32, self.ink);
                 let surface = session.image.as_ref().and_then(|path| {
                     self.icons
                         .entry(path.clone())
@@ -732,7 +736,7 @@ impl SoundMenu {
                     &session.name,
                     13.0,
                     600,
-                    WHITE,
+                    self.ink,
                     (pad + 52.0 * s, y + 5.0 * s, inner - 114.0 * s, 22.0 * s),
                 );
                 let volume = format!("{}%", (session.level * 100.0).round() as u32);
@@ -741,7 +745,7 @@ impl SoundMenu {
                     &volume,
                     11.0,
                     500,
-                    DIM,
+                    self.dim_ink,
                     (w - pad - 51.0 * s, y + 6.0 * s, 42.0 * s, 20.0 * s),
                 );
                 let mute = (w - pad - 41.0 * s, y + 23.0 * s, 30.0 * s, 30.0 * s);
@@ -782,7 +786,7 @@ impl SoundMenu {
                 prefs::tr(key),
                 13.0,
                 500,
-                DIM,
+                self.dim_ink,
                 (
                     pad + 8.0 * s,
                     start + status_height + 9.0 * s,

@@ -647,6 +647,12 @@ const VI: &[(&str, &str)] = &[
     ("Apps on the main screen", "Số app trên màn hình chính"),
     ("Minimize button sends the app to", "Bấm thu nhỏ (—) thì đưa app vào"),
     ("Right queue", "Hàng bên phải"),
+    (
+        "Minimizing one of several windows",
+        "Thu nhỏ một trong nhiều cửa sổ",
+    ),
+    ("The whole app", "Cả app"),
+    ("Only that window", "Chỉ cửa sổ đó"),
     ("When the queue is full", "Khi hàng bên phải đầy"),
     ("Back to the screen", "Đưa lại màn hình"),
     ("Down to the Dock", "Xuống Dock"),

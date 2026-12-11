@@ -371,6 +371,9 @@ pub struct Settings {
     pub stage_screen_apps: u8,
     /// Minimize button sends the app to the right queue instead of the Dock.
     pub stage_minimize_to_queue: bool,
+    /// Minimizing one window of an app that still has another on screen sends
+    /// only that window to the queue, as its own card (off: the whole app).
+    pub stage_minimize_window_alone: bool,
     /// A full queue sends its oldest app to the Dock instead of back to screen.
     pub stage_overflow_to_dock: bool,
     /// Greeting mode shows compact track info while media plays.
@@ -482,6 +485,7 @@ impl Default for Settings {
             launchpad_icon: 0,
             stage_screen_apps: 1,
             stage_minimize_to_queue: false,
+            stage_minimize_window_alone: false,
             stage_overflow_to_dock: false,
             notch_glance_media: false,
             stage_sequential: false,
@@ -571,6 +575,11 @@ impl Settings {
                 "stage_minimize_to_queue" => {
                     if let Some(b) = parse_bool(v) {
                         s.stage_minimize_to_queue = b;
+                    }
+                }
+                "stage_minimize_window_alone" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.stage_minimize_window_alone = b;
                     }
                 }
                 "stage_overflow_to_dock" => {
@@ -1078,12 +1087,14 @@ impl Settings {
         text.push_str(&format!(
             "stage_screen_apps={}
 stage_minimize_to_queue={}
+stage_minimize_window_alone={}
 stage_overflow_to_dock={}
 notch_glance_media={}
 stage_sequential={}
 ",
             self.stage_screen_apps,
             self.stage_minimize_to_queue,
+            self.stage_minimize_window_alone,
             self.stage_overflow_to_dock,
             self.notch_glance_media,
             self.stage_sequential
@@ -1162,6 +1173,24 @@ pub const READABLE_PANEL_ALPHA: u8 = 225;
 /// colours of the theme (dark or light) stay.
 pub fn readable_panel(look: Look) -> Look {
     panel_cover(look, READABLE_PANEL_ALPHA)
+}
+
+/// Text and icon colour on a theme-following panel (menus, Wi-Fi, Sound).
+pub fn panel_ink(dark: bool) -> [u8; 3] {
+    if dark {
+        [255, 255, 255]
+    } else {
+        [24, 24, 28]
+    }
+}
+
+/// Secondary text colour used on theme-following popup panels.
+pub fn panel_muted_ink(dark: bool) -> [u8; 3] {
+    if dark {
+        [201, 208, 219]
+    } else {
+        [76, 80, 89]
+    }
 }
 
 /// Control Center cover in the Crystal material: dark like the sound panel
@@ -1704,6 +1733,10 @@ mod operation_option_tests {
             assert!(
                 !s.stage_minimize_to_queue,
                 "minimize still goes to the Dock"
+            );
+            assert!(
+                !s.stage_minimize_window_alone,
+                "minimize still takes the whole app"
             );
             assert!(
                 !s.stage_overflow_to_dock,

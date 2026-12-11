@@ -20,7 +20,10 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $verdict = Join-Path $env:TEMP 'azr-gate.txt'
 
 $games = Get-Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -match '\\(Riot Games\\League of Legends\\Game|steamapps\\common|Epic Games\\|VALORANT\\live)' }
+    Where-Object {
+        $_.Path -match '\\(Riot Games\\League of Legends\\Game|steamapps\\common|Epic Games\\|VALORANT\\live)' -or
+        $_.ProcessName -match '^(League of Legends|VALORANT-Win64-Shipping|FortniteClient-Win64-Shipping)$'
+    }
 if ($games -and -not $SkipChecks) { Write-Host ('game running: ' + ($games.Name -join ', ') + ' -> not installing'); exit 3 }
 # The test moves the mouse and needs the queue and island on screen: never while the
 # user watches something fullscreen (it would disturb them and measure nothing).

@@ -558,11 +558,7 @@ impl Menu {
             .popup
             .panel
             .set_params(crate::prefs::apply(base, &look));
-        let ink: [u8; 3] = if look.dark {
-            [255, 255, 255]
-        } else {
-            [24, 24, 28]
-        };
+        let ink = azr_core::settings::panel_ink(look.dark);
         let pad = card.map_or(6.0, |c| c.pad) * d;
         let tray = azr_core::menubar::tray_menu_metrics();
         let (row_h, sep_h, text_px) = if compact {
@@ -838,7 +834,13 @@ impl Menu {
         let anchor = x;
         let x = if right_aligned { x - wi } else { x };
         // Keep clear of the screen edges (4 px looked glued to the right edge).
-        let edge = (12.0 * d).round() as i32;
+        // Card popups (Wi-Fi, Bluetooth) line up with the Sound popup and widgets.
+        let edge_dp = if card.is_some() && !compact {
+            azr_core::controls::POPUP_EDGE_GAP
+        } else {
+            12.0
+        };
+        let edge = (edge_dp * d).round() as i32;
         let px =
             self.origin.0 + (x - self.origin.0).clamp(edge, (self.screen.0 - wi - edge).max(edge));
         let py = self.origin.1

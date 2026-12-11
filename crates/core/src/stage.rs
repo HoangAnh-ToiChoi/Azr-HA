@@ -117,6 +117,18 @@ pub fn next_live_capture(
         .cloned()
 }
 
+/// Card pictures taken per app switch, before the windows are parked (each
+/// PrintWindow holds the window-ops worker ~15 ms).
+pub const SHOTS_PER_SWITCH: usize = 2;
+
+/// Whether to picture a window as it leaves the screen for the queue. Always
+/// retaken, not only when the card has none: a kept picture went stale
+/// (Chromium cards have no live preview) or showed a window that had since
+/// become its own card. A window that came out blank once is not retried.
+pub fn shoot_before_park(painted_blank_before: bool, taken_this_switch: usize) -> bool {
+    !painted_blank_before && taken_this_switch < SHOTS_PER_SWITCH
+}
+
 /// A window picture that shows nothing: at least 90 % of the sampled pixels
 /// share one colour (a white Chrome page that was not painting, with only its
 /// tab strip different). Such a card shows the dark placeholder instead.
@@ -210,6 +222,29 @@ pub enum Observed {
     GiveFocusBack,
     /// An explicit switch: run the Stage switch for this app.
     Process,
+    /// Right after a game: a window that came forward on its own joins the
+    /// screen, nothing moves (see [`quiet_observe`]).
+    Adopt,
+}
+
+/// Stage just came back after a game (`quiet`): until the user switches
+/// through Azr (Dock, card, Alt+Tab, Launchpad: `explicit`), a window that comes
+/// forward on its own (the LoL client restoring itself, Windows picking the
+/// next window when the game closes) is adopted instead of switched to, so
+/// nothing flies into the queue.
+pub fn quiet_observe(decision: Observed, quiet: bool, explicit: bool) -> Observed {
+    if quiet && !explicit && decision == Observed::Process {
+        Observed::Adopt
+    } else {
+        decision
+    }
+}
+
+/// A window the user asked for sits off screen (`off_screen`) but Stage has
+/// no record to put it back (`recorded`): bring it back anyway, or it stays
+/// unreachable (bring from the Dock did nothing after a match).
+pub fn rescue_needed(off_screen: bool, recorded: bool) -> bool {
+    off_screen && !recorded
 }
 
 /// Intent-only rule: a queued window never comes back on its own.
@@ -284,6 +319,59 @@ pub fn adoptable(saved: &[(String, bool, bool)]) -> Vec<usize> {
         .filter(|(_, (app, alive, parked))| *alive && *parked && !app.is_empty())
         .map(|(i, _)| i)
         .collect()
+}
+
+/// Card key of one window split off from its app (the setting "minimize
+/// windows separately"): `<app>#<hwnd>`. An app key is the app's path.
+pub fn window_key(app: &str, hwnd: isize) -> String {
+    format!("{app}#{hwnd}")
+}
+
+/// The app and, for a window card, its window. Only a trailing `#<number>`
+/// counts, so a path that holds a `#` stays an app key.
+pub fn split_key(key: &str) -> (&str, Option<isize>) {
+    if let Some((app, n)) = key.rsplit_once('#') {
+        if !app.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(h) = n.parse() {
+                return (app, Some(h));
+            }
+        }
+    }
+    (key, None)
+}
+
+/// Two card keys of the same app (the app itself or its split-off windows).
+pub fn same_app(a: &str, b: &str) -> bool {
+    split_key(a).0 == split_key(b).0
+}
+
+/// The card a window belongs to: its own card once split off, else its app's.
+pub fn card_key(app: &str, hwnd: isize, split: &[isize]) -> String {
+    if split.contains(&hwnd) {
+        window_key(app, hwnd)
+    } else {
+        app.to_string()
+    }
+}
+
+/// Whether the card `key` holds the window `hwnd` of `app`: a window card
+/// only its own window, an app card every window of the app not split off.
+pub fn card_owns(key: &str, app: &str, hwnd: isize, split: &[isize]) -> bool {
+    match split_key(key) {
+        (k, Some(h)) => k == app && h == hwnd,
+        (k, None) => k == app && !split.contains(&hwnd),
+    }
+}
+
+/// The card a minimize button press sends to the queue: with the setting on
+/// and another window of the app still on screen, only this window (its own
+/// card); otherwise the whole app, as before.
+pub fn minimize_key(app: &str, hwnd: isize, others_on_screen: bool, per_window: bool) -> String {
+    if per_window && others_on_screen {
+        window_key(app, hwnd)
+    } else {
+        app.to_string()
+    }
 }
 
 pub type Group = Vec<String>;
@@ -367,6 +455,27 @@ impl Stage {
         Some(self.strip.remove(i))
     }
 
+    /// Windows that have their own card (on screen or queued).
+    pub fn split_windows(&self) -> Vec<isize> {
+        self.current
+            .iter()
+            .chain(self.strip.iter().flatten())
+            .filter_map(|k| split_key(k).1)
+            .collect()
+    }
+
+    /// Another card of `key`'s app is on screen (a split window and its app).
+    fn sibling_on_screen(&self, key: &str) -> bool {
+        self.current.iter().any(|a| a != key && same_app(a, key))
+    }
+
+    /// Whether the card `key`'s windows are on screen: the card itself, or
+    /// for a window card that rejoined its app, the app.
+    pub fn on_screen(&self, key: &str) -> bool {
+        self.current.iter().any(|a| a == key)
+            || matches!(split_key(key), (app, Some(_)) if self.current.iter().any(|a| a == app))
+    }
+
     pub fn contains(&self, app: &str) -> bool {
         self.current.iter().any(|a| a == app)
             || self.strip.iter().any(|g| g.iter().any(|a| a == app))
@@ -391,7 +500,28 @@ impl Stage {
         if self.screen_apps <= 1 {
             self.maximized.clear();
         }
-        if self.screen_apps > 1 {
+        if !self.current.iter().any(|a| a == app) && self.sibling_on_screen(app) {
+            // A window of an app already on screen joins it, sending nothing
+            // away. Back beside its app it is one of the app's windows again
+            // (its card is gone: no extra screen slot, no split left behind).
+            let incoming = self
+                .take_from_strip(app)
+                .unwrap_or_else(|| vec![app.to_string()]);
+            for a in incoming {
+                let (owner, window) = split_key(&a);
+                if window.is_none() {
+                    // The app's own windows on screen rejoin it.
+                    self.current
+                        .retain(|c| !matches!(split_key(c), (o, Some(_)) if o == owner));
+                }
+                if window.is_some() && self.current.iter().any(|c| c == owner) {
+                    ch.show.push(a.clone());
+                } else if !self.current.contains(&a) {
+                    ch.show.push(a.clone());
+                    self.current.push(a);
+                }
+            }
+        } else if self.screen_apps > 1 {
             self.focus_shared(app, maximized, &mut ch);
         } else if !self.current.iter().any(|a| a == app) {
             let incoming = self
@@ -403,7 +533,11 @@ impl Stage {
             self.queue_front(prev, &mut ch);
         }
         for a in running {
-            if !self.contains(a) && !self.docked.contains(a) && self.strip.len() < self.cap() {
+            if !self.contains(a)
+                && !self.on_screen(a)
+                && !self.docked.contains(a)
+                && self.strip.len() < self.cap()
+            {
                 self.strip.push(vec![a.clone()]);
                 if !ch.park.contains(a) {
                     ch.park.push(a.clone());
@@ -465,7 +599,9 @@ impl Stage {
         }
         let on_screen = self.current.iter().position(|a| a == app);
         let group = match on_screen {
-            Some(i) if self.screen_apps > 1 => vec![self.current.remove(i)],
+            Some(i) if self.screen_apps > 1 || self.sibling_on_screen(app) => {
+                vec![self.current.remove(i)]
+            }
             Some(_) => std::mem::take(&mut self.current),
             None => vec![app.to_string()],
         };
@@ -475,6 +611,24 @@ impl Stage {
         };
         self.queue_front(group, &mut ch);
         ch
+    }
+
+    /// Stage comes back after a game: what is on screen stays on screen as it
+    /// is (queued windows stay queued). Moves nothing.
+    pub fn resume_quiet(&mut self, on_screen: &[String]) -> Change {
+        for a in on_screen {
+            self.adopt_on_screen(a);
+        }
+        Change::default()
+    }
+
+    /// `app` is on screen now without a switch: it joins the main screen,
+    /// nothing leaves.
+    pub fn adopt_on_screen(&mut self, app: &str) {
+        if !self.contains(app) {
+            self.docked.retain(|a| a != app);
+            self.current.push(app.to_string());
+        }
     }
 
     pub fn add_to_stage(&mut self, app: &str) -> Change {

@@ -88,9 +88,18 @@ pub(super) fn on_timer(ctl: HWND) {
     }
     with(|s| {
         if s.active {
-            s.park_deferred();
-            s.flush_minimizes();
-            s.release_parked_foreground();
+            {
+                let _span = crate::stall::Span::new("min.timer.park");
+                s.park_deferred();
+            }
+            {
+                let _span = crate::stall::Span::new("min.timer.flush");
+                s.flush_minimizes();
+            }
+            {
+                let _span = crate::stall::Span::new("min.timer.focus");
+                s.release_parked_foreground();
+            }
         }
     });
 }
@@ -117,6 +126,7 @@ impl St {
 
     /// Tells the model which on-screen apps really have a maximized window now.
     fn sync_maximized(&mut self) {
+        let split = self.model.split_windows();
         let zoomed: Vec<String> = stage_windows()
             .iter()
             .filter(|w| {
@@ -125,7 +135,7 @@ impl St {
                     .any(|(p, _)| p.hwnd == w.hwnd && p.maximized)
                     || unsafe { IsZoomed(HWND(w.hwnd as *mut _)).as_bool() }
             })
-            .map(|w| key_of(&w.path))
+            .map(|w| self.card_of(w, &split))
             .filter(|k| self.model.current.contains(k))
             .collect();
         self.model.set_maximized(&zoomed);
@@ -148,17 +158,17 @@ impl St {
         let Some(w) = wins.iter().find(|w| w.hwnd == fg) else {
             return;
         };
-        let app = key_of(&w.path);
+        let app = self.card_of(w, &self.model.split_windows());
         // Already known as maximized: the switch it caused is done (no feedback loop).
         if app.is_empty()
             || excluded(&app)
-            || self.refused.contains(&app)
+            || self.refused.iter().any(|r| r == app_of(&app))
             || self.model.maximized.contains(&app)
             || !self.model.current.contains(&app)
         {
             return;
         }
-        let running = running_apps(&wins, &self.refused);
+        let running = running_apps(&wins, &self.refused, &self.model.split_windows());
         let ch = self.focus_model(&app, &running, fg);
         self.apply(ch, &wins, 0);
     }
@@ -187,10 +197,11 @@ impl St {
         if self.fly.as_ref().is_some_and(|f| f.activate == fg) {
             return;
         }
+        let split = self.model.split_windows();
         let on_screen = self.model.current.iter().rev().find_map(|app| {
             wins.iter()
                 .find(|w| {
-                    key_of(&w.path) == *app
+                    Self::owns(app, w, &split)
                         && !park::is_parked(w.hwnd)
                         && !focus::is_minimized(w.hwnd)
                 })
@@ -216,7 +227,11 @@ impl St {
         if apps.is_empty() {
             return;
         }
-        for w in wins.iter().filter(|w| apps.contains(&key_of(&w.path))) {
+        let split = self.model.split_windows();
+        for w in wins
+            .iter()
+            .filter(|w| apps.iter().any(|a| Self::owns(a, w, &split)))
+        {
             if focus::is_minimized(w.hwnd) {
                 continue;
             }
@@ -296,15 +311,16 @@ impl St {
         let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) else {
             return;
         };
-        let app = key_of(&w.path);
-        if app.is_empty() || excluded(&app) || self.refused.contains(&app) {
+        let app = self.minimize_card(w, &wins);
+        if app.is_empty() || excluded(&app) || self.refused.iter().any(|r| r == app_of(&app)) {
             return;
         }
-        let running = running_apps(&wins, &self.refused);
+        let running = running_apps(&wins, &self.refused, &self.model.split_windows());
         self.model.prune(&running);
         self.model
             .set_screen_apps(prefs::get().stage_screen_apps.clamp(1, 3) as usize);
         self.model.overflow_to_dock = prefs::get().stage_overflow_to_dock;
+        self.quiet = false;
         // Whatever happens next, this window's own echo events must not re-enter.
         self.min.own.push((hwnd, Instant::now()));
         if let Some(bitmap) = self.min.pre_shots.remove(&hwnd) {
@@ -313,6 +329,20 @@ impl St {
         let before = self.model.clone();
         let ch = self.model.minimize(&app);
         if ch.park.is_empty() {
+            // A fast restore/minimize can reach us while this card is already
+            // in the queue. Keep the existing card and move the HWND out of
+            // Windows' iconic state again so it remains restorable from Stage.
+            let already_queued = self
+                .model
+                .strip
+                .iter()
+                .any(|group| group.iter().any(|queued| queued == &app));
+            if already_queued {
+                self.min.to_park.push((hwnd, app));
+                unsafe {
+                    SetTimer(Some(self.ctl), T_MIN, 1, None);
+                }
+            }
             return;
         }
         self.finish_fly();
@@ -372,7 +402,7 @@ impl St {
             match p {
                 // Brought back (queue card, Dock) before the worker finished:
                 // put it straight back on screen instead of hiding it.
-                Some(p) if self.model.current.contains(&app) => {
+                Some(p) if self.model.on_screen(&app) => {
                     winops::send(self.ctl.0 as isize, winops::Op::Unpark(self.landing(&p)));
                     self.min.own.retain(|(w, _)| *w != hwnd);
                 }
@@ -382,6 +412,7 @@ impl St {
                     log::line("stage", &format!("{app} menolak diparkir; tidak dikelola"));
                     let _ = hwnd;
                     self.model.strip.retain(|g| !g.contains(&app));
+                    let app = app_of(&app).to_string();
                     if !self.refused.contains(&app) {
                         self.refused.push(app.clone());
                     }
@@ -445,7 +476,9 @@ impl St {
         if !self.min.capture_pending.contains_key(&hwnd) {
             let wins = stage_windows();
             if let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) {
-                let app = key_of(&w.path);
+                // Filed under the card the window goes to (`<app>#<hwnd>` for a
+                // window card), so a picture landing after the park is kept.
+                let app = self.minimize_card(w, &wins);
                 if !app.is_empty()
                     && !excluded(&app)
                     && !is_own(hwnd)
@@ -492,6 +525,12 @@ impl St {
     /// Records a window parked by [`Self::park_deferred`].
     fn keep_parked(&mut self, p: park::Parked, app: &str) {
         let hwnd = p.hwnd;
+        // A queued window can be parked again after Windows briefly minimizes
+        // it. Preserve the original restore rectangle instead of adding a
+        // second entry for the same HWND.
+        if self.parked.iter().any(|(old, _)| old.hwnd == hwnd) {
+            return;
+        }
         self.parked.push((p, app.to_string()));
         if !self.shots.contains_key(app) && !self.shot_pending.contains_key(app) {
             if self.shot_worker.is_none() {

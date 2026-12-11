@@ -224,6 +224,7 @@ enum Action {
     LaunchpadKey(u8),
     StageScreenApps(u8),
     StageMinQueue(bool),
+    StageWindowAlone(bool),
     StageOverflowDock(bool),
     GlanceMedia(bool),
     StageSequential(bool),
@@ -2468,6 +2469,17 @@ impl Win {
                             s.stage_minimize_to_queue as usize,
                         ),
                         RowDef::Segments(
+                            prefs::tr("Minimizing one of several windows"),
+                            vec![
+                                (prefs::tr("The whole app"), Action::StageWindowAlone(false)),
+                                (
+                                    prefs::tr("Only that window"),
+                                    Action::StageWindowAlone(true),
+                                ),
+                            ],
+                            s.stage_minimize_window_alone as usize,
+                        ),
+                        RowDef::Segments(
                             prefs::tr("When the queue is full"),
                             vec![
                                 (
@@ -3781,6 +3793,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Action::StageRight(r)) => prefs::update(|s| s.stage_right = r),
                 Some(Action::StageScreenApps(n)) => prefs::update(|s| s.stage_screen_apps = n),
                 Some(Action::StageMinQueue(b)) => prefs::update(|s| s.stage_minimize_to_queue = b),
+                Some(Action::StageWindowAlone(b)) => {
+                    prefs::update(|s| s.stage_minimize_window_alone = b)
+                }
                 Some(Action::StageOverflowDock(b)) => {
                     prefs::update(|s| s.stage_overflow_to_dock = b)
                 }

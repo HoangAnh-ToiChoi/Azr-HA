@@ -22,10 +22,14 @@ use windows::UI::Composition::{
 };
 use windows_numerics::{Matrix4x4, Vector2, Vector3};
 
+#[path = "stage_after_game.rs"]
+mod after_game;
 #[path = "stage_fx.rs"]
 mod fx_flight;
 #[path = "stage_minimize.rs"]
 mod minimize;
+#[path = "stage_window_cards.rs"]
+mod window_cards;
 #[path = "stage_winops.rs"]
 mod winops;
 
@@ -162,6 +166,9 @@ struct St {
     /// Last external foreground window (a destroy of it must be observed).
     last_fg: isize,
     refused: Vec<String>,
+    /// Back after a game: windows that come forward on their own join the
+    /// screen until the user's own switch (`rules::quiet_observe`).
+    quiet: bool,
     cfg: (bool, u8, u8, u8, u8, u8),
     min: minimize::MinState,
 }
@@ -185,6 +192,7 @@ fn take_paused(app: Option<&str>) -> Vec<Vec<String>> {
 }
 
 fn excluded(app: &str) -> bool {
+    let app = app_of(app);
     if app
         .rsplit(['\\', '/'])
         .next()
@@ -326,6 +334,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 release_echo: None,
                 last_fg: 0,
                 refused: Vec::new(),
+                quiet: false,
                 cfg: (false, 0, 0, 0, 0, 0),
                 min: Default::default(),
             })
@@ -390,11 +399,20 @@ pub(crate) fn stage_windows() -> Vec<azr_core::dock::items::Win> {
     })
 }
 
-fn running_apps(wins: &[azr_core::dock::items::Win], refused: &[String]) -> Vec<String> {
+/// Every card with a live window: apps, plus split-off windows (`split`).
+fn running_apps(
+    wins: &[azr_core::dock::items::Win],
+    refused: &[String],
+    split: &[isize],
+) -> Vec<String> {
     let mut running: Vec<String> = Vec::new();
     for w in wins {
-        let k = key_of(&w.path);
-        if !k.is_empty() && !running.contains(&k) && !excluded(&k) && !refused.contains(&k) {
+        let k = azr_core::stage::card_key(&key_of(&w.path), w.hwnd, split);
+        if !k.is_empty()
+            && !running.contains(&k)
+            && !excluded(&k)
+            && !refused.iter().any(|r| r == app_of(&k))
+        {
             running.push(k);
         }
     }
@@ -457,7 +475,12 @@ pub fn shot_for(app: &str) -> Option<Bitmap> {
 /// own slide counts, so clicks on other apps are never held back.
 pub fn is_sliding(path: &str) -> bool {
     let app = key_of(path);
-    with(|s| s.fly.as_ref().is_some_and(|f| f.show.contains(&app))).unwrap_or(false)
+    with(|s| {
+        s.fly
+            .as_ref()
+            .is_some_and(|f| f.show.iter().any(|k| app_of(k) == app))
+    })
+    .unwrap_or(false)
 }
 
 /// Queue card turn (degrees) from core, honouring the 3D depth setting.
@@ -507,7 +530,22 @@ fn disturbance_age_ms() -> Option<u64> {
 
 pub fn bring_app(path: &str) {
     log::line("stage", &format!("bring {path}"));
-    with(|s| s.focus_app(&key_of(path), 0));
+    with(|s| {
+        // The app itself when queued, else a window card of it (the Dock's
+        // target is then that queued window), else the app on screen.
+        let app = key_of(path);
+        let queued = s.model.strip.iter().flatten();
+        let key = if queued.clone().any(|k| *k == app) {
+            app
+        } else {
+            queued
+                .clone()
+                .find(|k| app_of(k) == app)
+                .cloned()
+                .unwrap_or(app)
+        };
+        s.focus_app(&key, 0)
+    });
 }
 
 /// Game mode changed: switch Stage fully off (every window back on screen, as if
@@ -558,6 +596,11 @@ fn sync() {
 
 fn key_of(path: &str) -> String {
     path.to_ascii_lowercase()
+}
+
+/// The app path of a card key (a window card is `<app>#<hwnd>`).
+fn app_of(key: &str) -> &str {
+    azr_core::stage::split_key(key).0
 }
 
 fn is_desktop(hwnd: isize) -> bool {
@@ -630,8 +673,17 @@ impl St {
         }
         self.rebuild();
         // Turning Stage on is an explicit switch to whatever is in front now,
-        // except after a game: the next real switch decides (see `resync`).
-        if !QUIET_RESUME.load(std::sync::atomic::Ordering::Relaxed) {
+        // except after a game: what is on screen stays, nothing moves, and the
+        // user's next switch decides (see `resync`).
+        self.quiet = QUIET_RESUME.load(std::sync::atomic::Ordering::Relaxed);
+        if self.quiet {
+            let on_screen = self.on_screen_cards();
+            log::line(
+                "stage",
+                &format!("after a game: {} apps stay on screen", on_screen.len()),
+            );
+            self.model.resume_quiet(&on_screen);
+        } else {
             let fg = focus::foreground();
             if fg != 0 && !park::is_parked(fg) {
                 note_intent(fg);
@@ -641,8 +693,9 @@ impl St {
         self.apply_icons();
         unsafe {
             SetTimer(Some(self.ctl), T_SHOT, 3000, None);
-            // 10 frames/s is plenty for a small card and halves the CPU of 20/s.
-            SetTimer(Some(self.ctl), T_LIVE, 100, None);
+            // 5 frames/s keeps live cards current while limiting per-window
+            // frame copies and their CPU/GPU cost on high-DPI desktops.
+            SetTimer(Some(self.ctl), T_LIVE, 200, None);
             // Live previews on: make their GPU device now (~90 ms, once) while
             // nothing animates, not on the first minimize.
             if prefs::get().stage_live {
@@ -749,7 +802,7 @@ impl St {
             stage_windows()
         };
         fx_flight::manage(wins.iter().map(|w| (w.hwnd, !excluded(&key_of(&w.path)))));
-        let running = running_apps(&wins, &self.refused);
+        let running = running_apps(&wins, &self.refused, &self.model.split_windows());
         {
             let _s = crate::stall::Span::new("prune_closed");
             self.prune_closed(&running);
@@ -774,31 +827,44 @@ impl St {
         let Some(w) = wins.iter().find(|w| w.hwnd == fg) else {
             return;
         };
-        let app = key_of(&w.path);
+        let split = self.model.split_windows();
+        let app = self.card_of(w, &split);
         let parked = park::is_parked(fg) || self.parked.iter().any(|(p, _)| p.hwnd == fg);
         let intent = peek_intent().map(|(hwnd, age_ms)| Intent {
             hwnd,
             app: wins
                 .iter()
                 .find(|x| x.hwnd == hwnd)
-                .map(|x| key_of(&x.path)),
+                .map(|x| self.card_of(x, &split)),
             age_ms,
         });
         let matched = rules::intent_matches(intent.as_ref(), fg, Some(&app));
         let facts = Fg {
-            managed: !app.is_empty() && !excluded(&app) && !self.refused.contains(&app),
+            managed: !app.is_empty()
+                && !excluded(&app)
+                && !self.refused.iter().any(|r| r == app_of(&app)),
             parked,
             in_current: self.model.current.contains(&app),
             on_screen: !parked && !focus::is_minimized(fg),
             recent_input: parked
                 && rules::input_is_intent(focus::last_input_age_ms(), disturbance_age_ms()),
         };
-        match rules::observe_decision(&facts, matched) {
+        // Only an Azr action (Dock, card, Alt+Tab, Launchpad) counts: mouse moves
+        // and the click that closed the game must not tidy the screen.
+        let explicit = matched;
+        match rules::quiet_observe(
+            rules::observe_decision(&facts, matched),
+            self.quiet,
+            explicit,
+        ) {
             Observed::Ignore => {}
             Observed::GiveFocusBack => self.give_focus_back(fg, &wins),
+            Observed::Adopt => self.model.adopt_on_screen(&app),
             Observed::Process => {
+                self.quiet = false;
                 if matched {
                     clear_intent();
+                    self.rescue_if_stuck(fg);
                 }
                 let ch = {
                     let _s = crate::stall::Span::new("focus_model");
@@ -860,10 +926,19 @@ impl St {
         {
             return;
         }
+        // An app may be minimized by Windows while it is queued. Keep its
+        // Stage record until the minimize event can route it; treating an
+        // iconic HWND as a failed re-park would silently drop its queue card.
         let facts: Vec<(isize, bool, bool)> = self
             .parked
             .iter()
-            .map(|(p, _)| (p.hwnd, focus::is_alive(p.hwnd), park::is_parked(p.hwnd)))
+            .map(|(p, _)| {
+                (
+                    p.hwnd,
+                    focus::is_alive(p.hwnd),
+                    park::is_parked(p.hwnd) || focus::is_minimized(p.hwnd),
+                )
+            })
             .collect();
         for hwnd in rules::reconcile_targets_once(&facts, &self.repark_tried) {
             self.repark_tried.push(hwnd);
@@ -885,18 +960,25 @@ impl St {
             let _s = crate::stall::Span::new("focus_app.windows");
             stage_windows()
         };
-        let running = running_apps(&wins, &self.refused);
+        let running = running_apps(&wins, &self.refused, &self.model.split_windows());
         let target = self
             .parked
             .iter()
             .find(|(_, a)| a == app)
             .map(|(p, _)| p.hwnd)
-            .or_else(|| wins.iter().find(|w| key_of(&w.path) == app).map(|w| w.hwnd))
+            .or_else(|| {
+                let split = self.model.split_windows();
+                wins.iter()
+                    .find(|w| Self::owns(app, w, &split))
+                    .map(|w| w.hwnd)
+            })
             .unwrap_or(0);
         if target == 0 && crate::fullscreen::active() {
             // only the fullscreen game's windows (filtered out) would match
             return;
         }
+        self.quiet = false;
+        self.rescue_if_stuck(target);
         let ch = self.focus_model(app, &running, target);
         self.apply(ch, &wins, target);
     }
@@ -953,6 +1035,7 @@ impl St {
         let _loop = crate::stall::Span::new("apply.loop");
         let mut outs: Vec<(String, Rect)> = std::mem::take(&mut self.min.outs);
         let media_on = prefs::get().stage_media;
+        let split = self.model.split_windows();
         for app in &ch.show {
             for ids in take_paused(Some(app)) {
                 azr_platform::media::resume_ids(ids);
@@ -962,7 +1045,8 @@ impl St {
             if excluded(app) {
                 continue;
             }
-            if media_on {
+            // A window card leaves the app's other windows playing.
+            if media_on && azr_core::stage::split_key(app).1.is_none() {
                 let stem = std::path::Path::new(app)
                     .file_stem()
                     .map(|x| x.to_string_lossy().to_string())
@@ -978,7 +1062,9 @@ impl St {
                     });
                 }
             }
-            for w in wins.iter().filter(|w| key_of(&w.path) == *app) {
+            // One picture per card: its first window still on screen.
+            let mut card_shot = false;
+            for w in wins.iter().filter(|w| Self::owns(app, w, &split)) {
                 if focus::is_minimized(w.hwnd)
                     || unsafe { IsHungAppWindow(HWND(w.hwnd as *mut _)).as_bool() }
                     || park::is_parked(w.hwnd)
@@ -990,9 +1076,12 @@ impl St {
                 // screen, so a later capture is black: the card image is taken
                 // before the park, on the same window-ops queue (in order), so the
                 // UI thread never waits for PrintWindow (~15 ms for a new app).
-                // At most 2 per switch, never the same blank window twice.
-                if !self.shots.contains_key(app) && captured < 2 && !self.no_shot.contains(&w.hwnd)
+                // Retaken on every park so the card never keeps a stale picture
+                // (`azr_core::stage::shoot_before_park`).
+                if !card_shot
+                    && azr_core::stage::shoot_before_park(self.no_shot.contains(&w.hwnd), captured)
                 {
+                    card_shot = true;
                     captured += 1;
                     winops::send(self.ctl.0 as isize, winops::Op::Shot(w.hwnd, app.clone()));
                 }
@@ -1057,6 +1146,14 @@ impl St {
             self.unpark_apps(&ch.show);
             if activate != 0 {
                 winops::send(self.ctl.0 as isize, winops::Op::Front(activate));
+            }
+        }
+        // A window card that rejoined its app is gone: drop its old images so
+        // its next minimize takes a fresh one.
+        for k in &ch.show {
+            if azr_core::stage::split_key(k).1.is_some() && !self.model.contains(k) {
+                self.shots.remove(k);
+                self.live.remove(k);
             }
         }
         self.apply_icons();
@@ -1278,7 +1375,13 @@ impl St {
     /// they ever go to the queue.
     fn prefetch_icons(&mut self) {
         let px = self.icon_px();
-        let apps: Vec<String> = self.model.current.clone();
+        let mut apps: Vec<String> = Vec::new();
+        for k in &self.model.current {
+            let a = app_of(k).to_string();
+            if !apps.contains(&a) {
+                apps.push(a);
+            }
+        }
         for app in apps {
             if !self.icons.contains_key(&app) && self.icon_pending.insert(app.clone()) {
                 winops::send(self.ctl.0 as isize, winops::Op::Icon(app, px));
@@ -1287,6 +1390,7 @@ impl St {
     }
 
     fn icon(&mut self, app: &str, px: i32) -> Option<Bitmap> {
+        let app = app_of(app);
         if !self.icons.contains_key(app) {
             let b = icons::load(app, px);
             self.icons.insert(app.to_string(), b);
@@ -1927,13 +2031,14 @@ impl St {
         }
         if queue && self.fly.is_none() {
             let wins = stage_windows();
+            let split = self.model.split_windows();
             for app in &self.model.current {
                 if self.shots.contains_key(app) || self.shot_pending.contains_key(app) {
                     continue;
                 }
                 if let Some(w) = wins
                     .iter()
-                    .find(|w| key_of(&w.path) == *app && !park::is_parked(w.hwnd))
+                    .find(|w| Self::owns(app, w, &split) && !park::is_parked(w.hwnd))
                 {
                     if worker.requests.try_send((app.clone(), w.hwnd)).is_ok() {
                         self.shot_pending.insert(app.clone(), w.hwnd);
@@ -2029,7 +2134,7 @@ fn title_surface(
 )> {
     let _span = crate::stall::Span::new("rebuild.title");
     use azr_platform::text::{measure, render, Style};
-    let stem = std::path::Path::new(app)
+    let stem = std::path::Path::new(app_of(app))
         .file_stem()?
         .to_string_lossy()
         .to_string();

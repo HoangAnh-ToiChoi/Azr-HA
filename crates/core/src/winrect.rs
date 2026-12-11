@@ -42,6 +42,15 @@ pub fn screen_to_workspace(r: Rect, work: Rect, monitor: Rect) -> Rect {
     unshift(r, workspace_offset(work, monitor))
 }
 
+/// A window of `size` centred in `work`, shrunk to fit it (a window brought
+/// back from off screen with no saved place). Never zero or negative.
+pub fn centered_in(size: (i32, i32), work: Rect) -> Rect {
+    let (ww, wh) = ((work.2 - work.0).max(1), (work.3 - work.1).max(1));
+    let (w, h) = (size.0.clamp(1, ww), size.1.clamp(1, wh));
+    let (x, y) = (work.0 + (ww - w) / 2, work.1 + (wh - h) / 2);
+    (x, y, x + w, y + h)
+}
+
 /// Moves a window just enough that a title strip (its top [`TITLE_BAR`] px,
 /// at least [`GRAB_WIDTH`] px wide) lies inside the work area. Never resizes.
 /// Up to [`BORDER_SLACK`] px above the work area is tolerated (DWM borders).
