@@ -2187,7 +2187,9 @@ impl Notch {
                     self.hwnd,
                     self.pill_screen_rect(),
                 );
-                ov.fullscreen = crate::fullscreen::on_selected();
+                ov.fullscreen = crate::fullscreen::display_guard::hides_surfaces(
+                    crate::fullscreen::on_selected(),
+                );
                 let max = crate::topbar_visibility::maximized_here(self.vis, self.hwnd);
                 if max != self.maximized {
                     self.maximized = max;

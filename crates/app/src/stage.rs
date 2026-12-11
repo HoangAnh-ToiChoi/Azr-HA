@@ -124,6 +124,12 @@ struct St {
     live: HashMap<String, Capture>,
     /// Windows that refused a live capture: not tried again while parked.
     live_refused: Vec<isize>,
+    /// The capture being opened off the UI thread: (app, window, answer).
+    live_opening: Option<(
+        String,
+        isize,
+        std::sync::mpsc::Receiver<windows_core::Result<capture::Opened>>,
+    )>,
     active: bool,
     model: Stage,
     parked: Vec<(Parked, String)>,
@@ -295,6 +301,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 live_gfx: None,
                 live: HashMap::new(),
                 live_refused: Vec::new(),
+                live_opening: None,
                 active: false,
                 model: Stage::default(),
                 parked: adopted,
@@ -665,6 +672,7 @@ impl St {
             let _ = KillTimer(Some(self.ctl), T_LIVE);
         }
         self.live.clear();
+        self.live_opening = None;
         self.live_gfx = None;
         self.finish_fly();
         self.hold.clear();
@@ -1646,6 +1654,7 @@ impl St {
         if !prefs::get().stage_live || !capture::supported() {
             // Still pictures: release the captures and the GPU device they need.
             self.live.clear();
+            self.live_opening = None;
             self.live_gfx = None;
             return;
         }
@@ -1686,28 +1695,58 @@ impl St {
         self.live_refused
             .retain(|h| candidates.iter().any(|(_, c)| c == h));
         let live: Vec<String> = self.live.keys().cloned().collect();
-        if let Some((app, hwnd)) = rules::next_live_capture(&candidates, &live, &self.live_refused)
-        {
-            let started = {
-                let _s = crate::stall::Span::new("live.capture");
-                Capture::start(lg, hwnd)
-            };
-            match started {
-                Ok(c) => {
-                    self.live.insert(app, c);
+        // A capture being opened on its worker thread: take it when ready.
+        if let Some((app, hwnd, rx)) = self.live_opening.take() {
+            match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.live_opening = Some((app, hwnd, rx));
+                    unsafe {
+                        SetTimer(Some(self.ctl), T_LIVE_SYNC, 30, None);
+                    }
+                    return;
                 }
-                Err(e) => {
-                    // Windows refuses this window (System Information): never retry it.
-                    self.live_refused.push(hwnd);
-                    log::line("stage", &format!("tangkapan hidup gagal untuk {app}: {e}"));
+                Ok(Ok(opened)) if candidates.iter().any(|(a, _)| *a == app) => {
+                    let _s = crate::stall::Span::new("live.finish");
+                    match opened.finish(lg) {
+                        Ok(c) => {
+                            self.live.insert(app, c);
+                        }
+                        Err(e) => self.refuse_live(hwnd, &app, &e.to_string()),
+                    }
                 }
+                // Left the queue while opening: the capture closes on drop.
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => self.refuse_live(hwnd, &app, &e.to_string()),
+                Err(_) => self.refuse_live(hwnd, &app, "worker gone"),
             }
-            // One capture per tick; the rest on the next ones.
+            // Next capture (if any) on the next tick.
             unsafe {
                 SetTimer(Some(self.ctl), T_LIVE_SYNC, 30, None);
             }
+        } else if let Some((app, hwnd)) =
+            rules::next_live_capture(&candidates, &live, &self.live_refused)
+        {
+            match capture::open_on_worker(lg, hwnd) {
+                Ok(rx) => {
+                    self.live_opening = Some((app, hwnd, rx));
+                    unsafe {
+                        SetTimer(Some(self.ctl), T_LIVE_SYNC, 30, None);
+                    }
+                }
+                Err(e) => self.refuse_live(hwnd, &app, &e.to_string()),
+            }
         }
         self.apply_live_brushes();
+    }
+
+    /// Windows refused a live capture of this window (System Information
+    /// does): it keeps its still picture and is not tried again.
+    fn refuse_live(&mut self, hwnd: isize, app: &str, why: &str) {
+        self.live_refused.push(hwnd);
+        log::line(
+            "stage",
+            &format!("tangkapan hidup gagal untuk {app}: {why}"),
+        );
     }
 
     fn apply_live_brushes(&self) {

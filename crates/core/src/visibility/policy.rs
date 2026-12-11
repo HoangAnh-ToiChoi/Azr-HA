@@ -1,7 +1,7 @@
 /// How long the display mode must stay unchanged after a fullscreen game
 /// before Azr re-lays its surfaces out (games flip 2560x1440 <-> 1680x1050
 /// several times while loading or alt-tabbing).
-pub const DISPLAY_SETTLE_MS: u64 = 800;
+pub const DISPLAY_SETTLE_MS: u64 = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reconfig {
@@ -18,6 +18,19 @@ pub fn reconfigure_now(game_active: bool, deferred: bool, ms_since_last_change: 
     } else {
         Reconfig::Apply
     }
+}
+
+/// Dock, menu bar and island stay hidden while a game covers their screen
+/// and also while the rebuild owed after the game is still waiting for the
+/// display mode to settle: they show only once laid out at the real size.
+/// The owed rebuild hides surfaces only when a game caused it (its mode
+/// flips, its end), not a fullscreen video on another screen.
+pub fn owed_by_game(pending: bool, caused_by_game: bool) -> bool {
+    pending && caused_by_game
+}
+
+pub fn surfaces_hidden(fullscreen_here: bool, reconfigure_owed: bool) -> bool {
+    fullscreen_here || reconfigure_owed
 }
 
 #[cfg(test)]
@@ -50,7 +63,33 @@ mod reconfig_tests {
         for _ in 0..5 {
             assert_eq!(reconfigure_now(false, true, 0), Reconfig::Defer);
         }
-        assert_eq!(reconfigure_now(false, true, 900), Reconfig::Apply);
+        assert_eq!(
+            reconfigure_now(false, true, DISPLAY_SETTLE_MS),
+            Reconfig::Apply
+        );
+    }
+
+    #[test]
+    fn tabbing_out_shows_the_dock_only_after_the_mode_settles() {
+        // In the match: hidden.
+        assert!(surfaces_hidden(true, true));
+        // Tabbed out, the game's mode still settling (the rebuild is owed):
+        // still hidden, or the Dock shows at the game's size and then jumps.
+        assert!(surfaces_hidden(false, true));
+        // Settled and rebuilt at the real size: shown.
+        assert!(!surfaces_hidden(false, false));
+    }
+
+    #[test]
+    fn a_fullscreen_video_does_not_hide_the_dock_on_the_other_screen() {
+        assert!(!surfaces_hidden(false, owed_by_game(true, false)));
+        assert!(surfaces_hidden(false, owed_by_game(true, true)));
+    }
+
+    #[test]
+    fn the_mode_must_stand_still_a_full_second() {
+        assert_eq!(reconfigure_now(false, true, 900), Reconfig::Defer);
+        assert_eq!(reconfigure_now(false, true, 1000), Reconfig::Apply);
     }
 }
 

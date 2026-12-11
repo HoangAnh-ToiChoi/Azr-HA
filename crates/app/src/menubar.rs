@@ -686,7 +686,9 @@ impl Bar {
     }
 
     fn check_fullscreen(&mut self) {
-        let full = crate::fullscreen::on_window(self.popup.hwnd);
+        let full = crate::fullscreen::display_guard::hides_surfaces(crate::fullscreen::on_window(
+            self.popup.hwnd,
+        ));
         let (started, ended) = (full && !self.fullscreen, self.fullscreen && !full);
         self.fullscreen = full;
         if started {

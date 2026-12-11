@@ -1,78 +1,7 @@
 //! Game mode: while a game runs, Stage keeps its hands off every window.
-//! Pure rules only; the app feeds in signals of the foreground window.
+//! Pure rules only. A game is a window in exclusive fullscreen drawing with
+//! Direct3D; game mode lasts until that process exits.
 
-/// Folders where game launchers install games (lower case).
-const LIBRARIES: &[&str] = &[
-    "\\steamapps\\common\\",
-    "\\riot games\\",
-    "\\epic games\\",
-    "\\xboxgames\\",
-    "\\ea games\\",
-    "\\ubisoft game launcher\\games\\",
-    "\\battle.net\\",
-];
-
-/// Launchers and clients live in those folders but stay open after the match.
-fn is_launcher(file: &str) -> bool {
-    matches!(
-        file,
-        "steam.exe"
-            | "epicgameslauncher.exe"
-            | "riotclientservices.exe"
-            | "riot client.exe"
-            | "battle.net.exe"
-            | "eadesktop.exe"
-            | "ubisoftconnect.exe"
-    ) || file.starts_with("leagueclient")
-}
-
-/// S5: the exe sits under a game library and is not a launcher itself.
-pub fn in_game_library(exe_path: &str) -> bool {
-    let path = exe_path.replace('/', "\\").to_ascii_lowercase();
-    let file = path.rsplit('\\').next().unwrap_or(&path);
-    !is_launcher(file) && LIBRARIES.iter().any(|l| path.contains(l))
-}
-
-/// Evidence about the foreground window, one flag per signal.
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Signals {
-    /// S1: Windows' own game list knows this exe.
-    pub windows_list: bool,
-    /// S2: cursor clipped to a rect inside the window.
-    pub cursor_clipped: bool,
-    /// S3: cursor hidden.
-    pub cursor_hidden: bool,
-    /// S4: fullscreen state machine says exclusive game.
-    pub exclusive: bool,
-    /// S5: exe under a game library.
-    pub game_library: bool,
-}
-
-impl Signals {
-    /// The Windows game list is strong evidence on its own, so it weighs 2.
-    pub fn score(&self) -> u32 {
-        2 * self.windows_list as u32
-            + self.cursor_clipped as u32
-            + self.cursor_hidden as u32
-            + self.game_library as u32
-    }
-
-    /// Names of the signals that fired, for the log ("S1,S2").
-    pub fn labels(&self) -> String {
-        let all = [
-            (self.windows_list, "S1"),
-            (self.cursor_clipped, "S2"),
-            (self.cursor_hidden, "S3"),
-            (self.exclusive, "S4"),
-            (self.game_library, "S5"),
-        ];
-        let v: Vec<&str> = all.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
-        v.join(",")
-    }
-}
-
-/// Never a browser; exclusive fullscreen alone is enough; otherwise the window
-/// must cover its monitor and score at least 2.
 /// S4: the window is the one the fullscreen machine calls an exclusive game
 /// AND it draws with Direct3D now. A busy launcher that covers the screen for
 /// a moment (LeagueClientUx loading) is not enough on its own.
@@ -80,25 +9,49 @@ pub fn exclusive_signal(is_exclusive_window: bool, d3d: bool) -> bool {
     is_exclusive_window && d3d
 }
 
-pub fn is_game(s: &Signals, covers_monitor: bool, is_browser: bool) -> bool {
-    if is_browser {
-        return false;
+/// Windows' own surfaces: the Alt+Tab view, the taskbar, the desktop, Task
+/// Manager, and Start or search (a CoreWindow of the shell's own hosts; a
+/// Game Pass game also draws in a CoreWindow, so the exe decides). They cover
+/// the screen during a match (Alt+Tab while the game still hides and clips the
+/// cursor) but are never a game: explorer.exe never exits, so as "the game"
+/// it kept game mode on after the match.
+pub fn shell_window(class: &str, exe_file: &str) -> bool {
+    match class {
+        "XamlExplorerHostIslandWindow"
+        | "MultitaskingViewFrame"
+        | "ForegroundStaging"
+        | "TaskManagerWindow"
+        | "Shell_TrayWnd"
+        | "Shell_SecondaryTrayWnd"
+        | "Progman"
+        | "WorkerW" => true,
+        "Windows.UI.Core.CoreWindow" => {
+            let f = exe_file.to_ascii_lowercase();
+            matches!(
+                f.as_str(),
+                "startmenuexperiencehost.exe"
+                    | "searchhost.exe"
+                    | "searchapp.exe"
+                    | "shellexperiencehost.exe"
+                    | "explorer.exe"
+            )
+        }
+        _ => false,
     }
-    s.exclusive || (covers_monitor && s.score() >= 2)
 }
 
-/// Exe paths already judged to be games this session (instant on re-launch).
-#[derive(Default, Debug, Clone)]
-pub struct Judged(std::collections::HashSet<String>);
+/// Game mode starts only for a window in exclusive fullscreen drawing with
+/// Direct3D (`exclusive_signal`) that is not a browser; the caller has
+/// already left out Windows' own surfaces (`shell_window`).
+pub fn starts_game(exclusive: bool, front_class: &str) -> bool {
+    exclusive && !browser_like(front_class)
+}
 
-impl Judged {
-    pub fn remember(&mut self, exe_path: &str) {
-        self.0.insert(exe_path.to_ascii_lowercase());
-    }
-
-    pub fn is_known(&self, exe_path: &str) -> bool {
-        self.0.contains(&exe_path.to_ascii_lowercase())
-    }
+/// Chromium/Electron (Chrome, Discord, Claude) and Firefox. Windows'
+/// fullscreen flag lags after Alt+Tab, so one of these can be in front while
+/// it still reads "D3D fullscreen"; it must never become the game.
+pub fn browser_like(class: &str) -> bool {
+    matches!(class, "Chrome_WidgetWin_1" | "MozillaWindowClass")
 }
 
 /// The game processes seen so far. Game mode is on while any of them lives.
@@ -142,98 +95,88 @@ pub fn stage_is_paused(setting_on: bool, game_mode: bool) -> bool {
 mod tests {
     use super::*;
 
-    const LEAGUE: &str = r"C:\Riot Games\League of Legends\Game\League of Legends.exe";
-
-    fn sig(f: impl FnOnce(&mut Signals)) -> Signals {
-        let mut s = Signals::default();
-        f(&mut s);
-        s
-    }
-
     #[test]
-    fn league_match_window_is_a_game_by_clip_and_library() {
-        let s = sig(|s| {
-            s.cursor_clipped = true;
-            s.game_library = in_game_library(LEAGUE);
-        });
-        assert!(s.game_library);
-        assert!(is_game(&s, true, false));
-        assert_eq!(s.labels(), "S2,S5");
-    }
-
-    #[test]
-    fn steam_launcher_is_not_a_game() {
-        for p in [
-            r"C:\Program Files (x86)\Steam\steam.exe",
-            r"C:\Riot Games\Riot Client\RiotClientServices.exe",
-            r"C:\Riot Games\League of Legends\LeagueClientUx.exe",
-            r"C:\Program Files\Epic Games\Launcher\EpicGamesLauncher.exe",
-            r"C:\Program Files (x86)\Battle.net\Battle.net.exe",
-        ] {
-            assert!(!in_game_library(p), "{p}");
-        }
-        assert!(in_game_library(
-            r"D:\SteamLibrary\steamapps\common\Foooo.exe"
+    fn only_an_exclusive_d3d_window_starts_game_mode() {
+        assert!(starts_game(exclusive_signal(true, true), "RiotWindowClass"));
+        // LeagueClientUx covering the screen while busy loading: no Direct3D.
+        assert!(!starts_game(exclusive_signal(true, false), "RCLIENT"));
+        // A borderless or maximized window is not a game any more.
+        assert!(!starts_game(
+            exclusive_signal(false, true),
+            "Chrome_WidgetWin_1"
         ));
-        // launcher: a covering window with only the cursor clipped is still one signal.
-        assert!(!is_game(&sig(|s| s.cursor_clipped = true), true, false));
     }
 
     #[test]
-    fn chrome_fullscreen_video_is_never_a_game() {
-        let all = Signals {
-            windows_list: true,
-            cursor_clipped: true,
-            cursor_hidden: true,
-            exclusive: true,
-            game_library: true,
-        };
-        assert!(!is_game(&all, true, true));
+    fn alt_tab_view_during_a_match_is_never_taken_for_a_game() {
+        for class in [
+            "XamlExplorerHostIslandWindow",
+            "MultitaskingViewFrame",
+            "Windows.UI.Core.CoreWindow",
+            "TaskManagerWindow",
+            "Shell_TrayWnd",
+            "Progman",
+            "WorkerW",
+        ] {
+            assert!(shell_window(class, "explorer.exe"), "{class}");
+        }
     }
 
     #[test]
-    fn windowed_app_with_clipped_cursor_is_not_a_game_unless_fullscreen() {
-        let s = sig(|s| {
-            s.cursor_clipped = true;
-            s.game_library = true;
-        });
-        assert!(!is_game(&s, false, false));
-        assert!(is_game(&s, true, false));
+    fn alt_tab_to_chrome_while_windows_still_says_fullscreen_is_not_a_game() {
+        // Windows' D3D-fullscreen flag lags a moment after Alt+Tab: Chrome,
+        // Discord or Claude in front then must not keep game mode on.
+        for class in ["Chrome_WidgetWin_1", "MozillaWindowClass"] {
+            assert!(!starts_game(true, class), "{class}");
+        }
     }
 
     #[test]
-    fn lol_client_busy_loading_fullscreen_is_not_a_game() {
-        // LeagueClientUx briefly covered the screen while busy (no Direct3D):
-        // it turned game mode on for as long as the client stayed open.
-        assert!(!exclusive_signal(true, false));
-        assert!(exclusive_signal(true, true));
-        assert!(!exclusive_signal(false, true));
+    fn a_game_pass_game_in_fullscreen_is_still_a_game() {
+        // UWP games draw in a CoreWindow, like Start; only the exe tells them apart.
+        assert!(!shell_window("Windows.UI.Core.CoreWindow", "GameApp.exe"));
+        assert!(starts_game(true, "ApplicationFrameWindow"));
+        assert!(shell_window(
+            "Windows.UI.Core.CoreWindow",
+            "StartMenuExperienceHost.exe"
+        ));
+        assert!(shell_window("Windows.UI.Core.CoreWindow", "searchhost.exe"));
     }
 
     #[test]
-    fn exclusive_d3d_alone_is_a_game() {
-        let s = sig(|s| s.exclusive = true);
-        assert!(is_game(&s, false, false));
-        assert!(!is_game(&Signals::default(), true, false));
+    fn chrome_never_becomes_the_fullscreen_game() {
+        assert!(browser_like("Chrome_WidgetWin_1"));
+        assert!(!browser_like("RiotWindowClass"));
     }
 
     #[test]
-    fn windows_game_list_plus_fullscreen_is_a_game() {
-        let s = sig(|s| s.windows_list = true);
-        assert!(is_game(&s, true, false));
-        assert!(!is_game(&s, false, false));
+    fn the_alt_tab_view_never_becomes_the_fullscreen_game() {
+        assert!(shell_window("XamlExplorerHostIslandWindow", "explorer.exe"));
+        assert!(shell_window("Progman", "explorer.exe"));
+        assert!(!shell_window("RiotWindowClass", "League of Legends.exe"));
     }
 
     #[test]
-    fn judged_exes_are_remembered_for_relaunch() {
-        let mut j = Judged::default();
-        assert!(!j.is_known(LEAGUE));
-        j.remember(LEAGUE);
-        assert!(j.is_known(&LEAGUE.to_ascii_uppercase()));
+    fn explorer_never_keeps_game_mode_on() {
+        // LoL (pid 27776) in a match, Alt+Tab shows explorer's view (pid 12924),
+        // then the match ends: game mode ends with the game.
+        let mut s = GameSession::default();
+        // The fullscreen poll treats shell windows as nothing in front, so
+        // only the game reaches `starts_game`.
+        for (pid, class, exe) in [
+            (27776, "RiotWindowClass", "League of Legends.exe"),
+            (12924, "XamlExplorerHostIslandWindow", "explorer.exe"),
+        ] {
+            if !shell_window(class, exe) && starts_game(true, class) {
+                s.mark(pid);
+            }
+        }
+        let explorer_alive = |p: u32| p == 12924;
+        assert!(!s.refresh(explorer_alive));
     }
 
     #[test]
-    fn game_mode_stays_on_while_any_game_process_lives() {
+    fn game_mode_ends_when_the_game_process_exits() {
         let mut s = GameSession::default();
         assert!(!s.active());
         s.mark(10);

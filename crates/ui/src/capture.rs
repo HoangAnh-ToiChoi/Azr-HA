@@ -27,34 +27,106 @@ pub struct Capture {
     pub has_frame: bool,
 }
 
-impl Capture {
-    pub fn start(gfx: &Gfx, hwnd: isize) -> Result<Capture> {
-        let interop = windows_core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(HWND(hwnd as *mut _))? };
-        let size = item.Size()?;
-        if size.Width <= 0 || size.Height <= 0 {
-            return Err(windows_core::Error::empty());
+/// A capture opened off the UI thread, waiting for its drawing surface
+/// (`finish`, on the UI thread). Opening one blocks ~100 ms in Windows
+/// (CreateForWindow, StartCapture): on the UI thread that froze Azr each time
+/// a window went into the queue.
+pub struct Opened {
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    device: IDirect3DDevice,
+    size: SizeInt32,
+    /// Became a `Capture`, which closes the session itself.
+    handed_over: bool,
+}
+
+impl Drop for Opened {
+    /// Never finished (the window left the queue meanwhile): stop capturing.
+    fn drop(&mut self) {
+        if !self.handed_over {
+            let _ = self.session.Close();
+            let _ = self.pool.Close();
         }
-        let device = gfx.d3d_device()?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &device,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
-            size,
-        )?;
-        let session = pool.CreateCaptureSession(&item)?;
-        let _ = session.SetIsCursorCaptureEnabled(false);
-        let _ = session.SetIsBorderRequired(false);
-        session.StartCapture()?;
-        let surface = gfx.new_surface(size.Width as u32, size.Height as u32)?;
+    }
+}
+
+// SAFETY: the WinRT capture objects (free-threaded frame pool, its session)
+// and the WinRT Direct3D device are agile: usable from any thread.
+unsafe impl Send for Opened {}
+
+/// Opens a live capture of `hwnd` on the calling thread (meant for a worker
+/// thread; needs a COM apartment, see `open_on_worker`).
+pub fn open(device: IDirect3DDevice, hwnd: isize) -> Result<Opened> {
+    let interop = windows_core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+    let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(HWND(hwnd as *mut _))? };
+    let size = item.Size()?;
+    if size.Width <= 0 || size.Height <= 0 {
+        return Err(windows_core::Error::empty());
+    }
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+        &device,
+        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        2,
+        size,
+    )?;
+    let session = pool.CreateCaptureSession(&item)?;
+    let _ = session.SetIsCursorCaptureEnabled(false);
+    let _ = session.SetIsBorderRequired(false);
+    session.StartCapture()?;
+    Ok(Opened {
+        pool,
+        session,
+        device,
+        size,
+        handed_over: false,
+    })
+}
+
+/// Opens a live capture of `hwnd` on a short-lived worker thread; the answer
+/// arrives on the returned channel. The UI thread only waits for it with
+/// `try_recv`, never blocks.
+pub fn open_on_worker(gfx: &Gfx, hwnd: isize) -> Result<std::sync::mpsc::Receiver<Result<Opened>>> {
+    struct SendDevice(IDirect3DDevice);
+    // SAFETY: the WinRT Direct3D device is agile.
+    unsafe impl Send for SendDevice {}
+    let device = SendDevice(gfx.d3d_device()?);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("azr-capture-open".into())
+        .spawn(move || {
+            let device = device;
+            unsafe {
+                let _ = windows::Win32::System::WinRT::RoInitialize(
+                    windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
+                );
+            }
+            let _ = tx.send(open(device.0, hwnd));
+        })
+        .map_err(|_| windows_core::Error::empty())?;
+    Ok(rx)
+}
+
+impl Opened {
+    /// UI thread: adds the drawing surface the frames are copied into.
+    pub fn finish(mut self, gfx: &Gfx) -> Result<Capture> {
+        let surface = gfx.new_surface(self.size.Width as u32, self.size.Height as u32)?;
+        self.handed_over = true;
         Ok(Capture {
-            pool,
-            session,
-            device,
-            size,
+            pool: self.pool.clone(),
+            session: self.session.clone(),
+            device: self.device.clone(),
+            size: self.size,
             surface,
             has_frame: false,
         })
+    }
+}
+
+impl Capture {
+    /// Opens a capture on the calling thread (blocks ~100 ms: prefer
+    /// `open_on_worker` from the UI thread).
+    pub fn start(gfx: &Gfx, hwnd: isize) -> Result<Capture> {
+        open(gfx.d3d_device()?, hwnd)?.finish(gfx)
     }
 
     pub fn size(&self) -> (i32, i32) {

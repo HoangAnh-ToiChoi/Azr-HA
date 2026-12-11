@@ -969,7 +969,9 @@ impl Dock {
     }
 
     pub fn refresh_windows(&mut self) {
-        self.fullscreen = crate::fullscreen::on_window(self.hwnd) || crate::fullscreen::exclusive();
+        self.fullscreen = crate::fullscreen::display_guard::hides_surfaces(
+            crate::fullscreen::on_window(self.hwnd) || crate::fullscreen::exclusive(),
+        );
         if self.fullscreen {
             self.update_visibility();
             return;
