@@ -332,6 +332,7 @@ pub struct Menu {
     screen: (i32, i32),
     origin: (i32, i32),
     card: Option<Card>,
+    panel_look: Option<azr_core::settings::Look>,
     closing: bool,
     pop_at: Vector3,
 }
@@ -382,6 +383,7 @@ impl Menu {
             screen,
             origin: (0, 0),
             card: None,
+            panel_look: None,
             closing: false,
             pop_at: Vector3 {
                 X: 0.0,
@@ -393,6 +395,10 @@ impl Menu {
 
     pub fn set_card(&mut self, card: Option<Card>) {
         self.card = card;
+    }
+
+    pub fn set_panel_look(&mut self, look: azr_core::settings::Look) {
+        self.panel_look = Some(look);
     }
 
     pub fn set_work_area(&mut self, rect: windows::Win32::Foundation::RECT) {
@@ -421,7 +427,7 @@ impl Menu {
             comp,
             self.popup.root(),
             self.pop_at,
-            0.55,
+            0.92,
             crate::motion::CC_CLOSE_MS,
         )
         .is_ok()
@@ -551,8 +557,9 @@ impl Menu {
         let compact = card_override.is_some();
         let radius = card.map_or(13.0, |c| c.radius) * d;
         // Readable over any app behind (`core::settings::readable_panel`).
-        let look =
-            azr_core::settings::readable_panel(crate::prefs::look(crate::prefs::Role::Themed));
+        let look = self.panel_look.unwrap_or_else(|| {
+            azr_core::settings::readable_panel(crate::prefs::look(crate::prefs::Role::Themed))
+        });
         let base = GlassParams::dark((10.0, 10.0), radius);
         let _ = self
             .popup
@@ -615,8 +622,17 @@ impl Menu {
                 r
             })
             .fold(80.0f32, f32::max);
+        // Keep room for the shared edge gap even on narrow displays. The
+        // preferred card width may shrink, but never pushes the popup off-screen.
+        let edge_dp = if card.is_some() && !compact {
+            azr_core::controls::POPUP_EDGE_GAP
+        } else {
+            12.0
+        };
+        let max_w = (self.screen.0 - (edge_dp * d).round() as i32 * 2).max(1) as f32;
         let w = (widest + pad + 12.0 * d)
-            .max(card.map_or(if rich { 270.0 } else { 170.0 }, |c| c.min_w) * d);
+            .max(card.map_or(if rich { 270.0 } else { 170.0 }, |c| c.min_w) * d)
+            .min(max_w);
         let mut rows = Vec::new();
         let mut cy = pad;
         for it in items {
@@ -835,11 +851,6 @@ impl Menu {
         let x = if right_aligned { x - wi } else { x };
         // Keep clear of the screen edges (4 px looked glued to the right edge).
         // Card popups (Wi-Fi, Bluetooth) line up with the Sound popup and widgets.
-        let edge_dp = if card.is_some() && !compact {
-            azr_core::controls::POPUP_EDGE_GAP
-        } else {
-            12.0
-        };
         let edge = (edge_dp * d).round() as i32;
         let px =
             self.origin.0 + (x - self.origin.0).clamp(edge, (self.screen.0 - wi - edge).max(edge));
@@ -898,9 +909,9 @@ impl Menu {
                 comp,
                 self.popup.root(),
                 self.pop_at,
-                0.45,
-                1.025,
-                40,
+                0.92,
+                1.02,
+                0,
                 crate::motion::CC_OPEN_MS,
             );
             for (i, (rb, cy)) in boxes.iter().enumerate() {
@@ -912,10 +923,10 @@ impl Menu {
                         Y: *cy,
                         Z: 0.0,
                     },
-                    0.7,
-                    1.04,
-                    80 + i as u32 * crate::motion::CC_STAGGER_MS,
-                    360,
+                    0.95,
+                    1.01,
+                    18 + i as u32 * crate::motion::CC_STAGGER_MS,
+                    160,
                 );
             }
         } else {

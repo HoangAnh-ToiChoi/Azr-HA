@@ -25,6 +25,7 @@ mod popup;
 mod power;
 mod prefs;
 mod services;
+mod settings_help;
 mod settings_win;
 mod shortcuts;
 mod showdesktop;

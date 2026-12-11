@@ -145,8 +145,8 @@ pub fn close(back_to_panel: bool) {
             Y: 0.0,
             Z: 0.0,
         };
-        if motion::pop_out(&s.comp, s.popup.root(), center, 0.75, 150).is_ok()
-            && unsafe { SetTimer(Some(hwnd), CLOSE_TIMER, 165, None) } != 0
+        if motion::pop_out(&s.comp, s.popup.root(), center, 0.92, motion::CC_CLOSE_MS).is_ok()
+            && unsafe { SetTimer(Some(hwnd), CLOSE_TIMER, motion::CC_CLOSE_MS + 20, None) } != 0
         {
             return Some((None, dragging));
         }
@@ -242,9 +242,14 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
         let y = panel_top(monitor_top(work), top, work.top, work.bottom);
         s.height_limit = (work.bottom - y - margin).max(1);
         s.scale = dpi
-            .min((work.right - work.left - side_gap * 2).max(1) as f32 / 346.0)
+            .min(
+                (work.right - work.left - side_gap * 2).max(1) as f32
+                    / azr_core::controls::QUICK_PANEL_WIDTH,
+            )
             .min(s.height_limit as f32 / 315.0);
-        let width = (346.0 * s.scale).round().max(1.0) as i32;
+        let width = (azr_core::controls::QUICK_PANEL_WIDTH * s.scale)
+            .round()
+            .max(1.0) as i32;
         let height = (270.0 * s.scale).round().max(1.0) as i32;
         let x = azr_core::controls::popup_x(work.left, work.right, width, 0, dpi);
         let cond = azr_platform::sys::conditions();
@@ -257,7 +262,10 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
         s.ink = azr_core::settings::panel_ink(look.dark);
         s.dim_ink = azr_core::settings::panel_muted_ink(look.dark);
         let mut glass = prefs::apply(
-            GlassParams::dark((width as f32, height as f32), 28.0 * s.scale),
+            GlassParams::dark(
+                (width as f32, height as f32),
+                azr_core::controls::QUICK_PANEL_RADIUS * s.scale,
+            ),
             &look,
         );
         if tier == Tier::Full {
@@ -266,7 +274,10 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
         }
         let _ = s.popup.panel.set_params(glass);
         let _ = s.popup.panel.set_tier(tier);
-        let _ = s.popup.panel.set_radius(28.0 * s.scale);
+        let _ = s
+            .popup
+            .panel
+            .set_radius(azr_core::controls::QUICK_PANEL_RADIUS * s.scale);
         if s.popup.set_rect(x, y, width, height).is_err() {
             return false;
         }
@@ -280,7 +291,19 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
             );
         }));
         s.render();
-        s.popup.fade_in(&s.comp, true);
+        let _ = motion::pop_in(
+            &s.comp,
+            s.popup.root(),
+            Vector3 {
+                X: width as f32 / 2.0,
+                Y: 0.0,
+                Z: 0.0,
+            },
+            0.92,
+            1.02,
+            0,
+            motion::CC_OPEN_MS,
+        );
         s.popup.show_active();
         s.popup.raise();
         let (_, _, width, height) = s.popup.rect;

@@ -662,6 +662,7 @@ const VI: &[(&str, &str)] = &[
     ("One after another", "Lần lượt"),
     ("Small music tile", "Ô nhạc nhỏ"),
     ("Compact track info", "Thông tin bài gọn"),
+    ("Icon color scheme", "Màu biểu tượng"),
 ];
 pub fn is_known(src: &str) -> bool {
     VI.iter().any(|(k, _)| *k == src)

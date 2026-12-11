@@ -30,9 +30,9 @@ pub enum Anchor {
 }
 
 const CARD: Card = Card {
-    radius: 28.0,
+    radius: azr_core::controls::QUICK_PANEL_RADIUS,
     pad: 10.0,
-    min_w: 300.0,
+    min_w: azr_core::controls::QUICK_PANEL_WIDTH,
 };
 
 const ID_TOGGLE: usize = 1;
@@ -441,6 +441,9 @@ impl Net {
                 .ok()
                 .map(|mut m| {
                     m.set_card(Some(CARD));
+                    m.set_panel_look(crate::prefs::clipboard_panel_look(crate::prefs::look(
+                        crate::prefs::Role::Dock,
+                    )));
                     m
                 });
         }

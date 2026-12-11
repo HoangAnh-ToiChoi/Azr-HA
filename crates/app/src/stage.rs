@@ -759,6 +759,8 @@ impl St {
     }
 
     fn destroy_strip(&mut self) {
+        self.release_live_previews();
+        self.shot_surf.clear();
         self.edge = None;
         if let Some(s) = self.strip.take() {
             let h = s.popup.hwnd;
@@ -1755,23 +1757,28 @@ impl St {
     }
 
     fn sync_live(&mut self) {
-        if !prefs::get().stage_live || !capture::supported() {
+        if !prefs::get().stage_live
+            || !capture::supported()
+            || !self.strip.as_ref().is_some_and(|strip| strip.shown)
+        {
             // Still pictures: release the captures and the GPU device they need.
-            self.live.clear();
-            self.live_opening = None;
-            self.live_gfx = None;
+            self.release_live_previews();
             return;
         }
+        // A global cap keeps the number of full-resolution capture surfaces
+        // bounded even when a group contains several windows.
         let wanted: Vec<String> = self
             .model
             .strip
             .iter()
-            .flat_map(|g| g.iter().take(3).cloned())
+            .flat_map(|group| group.iter().cloned())
+            .take(3)
             .collect();
-        self.live.retain(|a, _| wanted.contains(a));
-        if wanted.is_empty() && self.live_gfx.is_some() {
+        if wanted.is_empty() {
+            self.release_live_previews();
             return;
         }
+        self.live.retain(|a, _| wanted.contains(a));
         if self.live_gfx.is_none() {
             let _s = crate::stall::Span::new("live.gfx");
             self.live_gfx = Gfx::new_hardware(&self.comp)
@@ -1843,6 +1850,23 @@ impl St {
         self.apply_live_brushes();
     }
 
+    /// Drop live capture sessions and their large surfaces, restoring the
+    /// small cached stills before releasing the capture device.
+    fn release_live_previews(&mut self) {
+        if let Some(strip) = &self.strip {
+            for slot in &strip.slots {
+                for (app, brush) in &slot.brushes {
+                    if let Some((_, surface)) = self.shot_surf.get(app) {
+                        let _ = brush.SetSurface(surface);
+                    }
+                }
+            }
+        }
+        self.live.clear();
+        self.live_opening = None;
+        self.live_gfx = None;
+    }
+
     /// Windows refused a live capture of this window (System Information
     /// does): it keeps its still picture and is not tried again.
     fn refuse_live(&mut self, hwnd: isize, app: &str, why: &str) {
@@ -1893,6 +1917,7 @@ impl St {
                 strip.shown = false;
                 strip.popup.hide();
             }
+            self.release_live_previews();
             return;
         }
         let fg = focus::foreground();
@@ -1951,6 +1976,7 @@ impl St {
             if show {
                 let _ = KillTimer(Some(self.ctl), T_HIDE);
                 s.popup.show();
+                SetTimer(Some(self.ctl), T_LIVE_SYNC, 15, None);
             } else {
                 SetTimer(
                     Some(self.ctl),
@@ -1985,7 +2011,20 @@ impl St {
                 .iter()
                 .any(|(p, key)| key == &app && p.hwnd == hwnd);
             if minimizing && !parked {
-                self.min.pre_shots.insert(hwnd, bitmap);
+                // The pre-minimize worker can finish after `on_minimize` has
+                // already consumed `pre_shots` and put this card in the strip.
+                // In that case keep the fresh frame instead of stranding it
+                // until the app is restored from the queue.
+                if self.model.strip.iter().any(|group| group.contains(&app)) {
+                    self.shots.insert(app.clone(), bitmap);
+                    if self.fly.is_some() {
+                        self.shot_rebuild_pending = true;
+                    } else {
+                        need_rebuild = true;
+                    }
+                } else {
+                    self.min.pre_shots.insert(hwnd, bitmap);
+                }
                 continue;
             }
             if !parked && !self.model.current.contains(&app) {
@@ -2058,6 +2097,39 @@ impl St {
         }
         if need_rebuild && self.fly.is_none() {
             self.rebuild();
+        }
+    }
+
+    /// Refresh cached cards for windows that are still on screen. The regular
+    /// queue-fill path intentionally skips existing images; without this
+    /// periodic pass, an early blank/stale frame can survive until the app is
+    /// switched out and captured again as part of another Stage transition.
+    fn refresh_current_shots(&mut self) {
+        if crate::fullscreen::on_selected() {
+            return;
+        }
+        if self.shot_worker.is_none() {
+            self.shot_worker = ShotWorker::start(self.ctl.0 as isize);
+        }
+        let Some(worker) = &self.shot_worker else {
+            return;
+        };
+        let wins = stage_windows();
+        let split = self.model.split_windows();
+        for app in &self.model.current {
+            if self.shot_pending.contains_key(app) {
+                continue;
+            }
+            let Some(w) = wins.iter().find(|w| {
+                Self::owns(app, w, &split)
+                    && !park::is_parked(w.hwnd)
+                    && !focus::is_minimized(w.hwnd)
+            }) else {
+                continue;
+            };
+            if worker.requests.try_send((app.clone(), w.hwnd)).is_ok() {
+                self.shot_pending.insert(app.clone(), w.hwnd);
+            }
         }
     }
 
@@ -2267,6 +2339,7 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     with(|s| {
                         if s.active {
                             s.refresh_shots(true);
+                            s.refresh_current_shots();
                         }
                     });
                 }
@@ -2281,10 +2354,12 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 T_HIDE => {
                     let _ = KillTimer(Some(hwnd), T_HIDE);
                     with(|s| {
-                        if let Some(st) = &s.strip {
-                            if !st.shown {
+                        let hidden = s.strip.as_ref().is_some_and(|st| !st.shown);
+                        if hidden {
+                            if let Some(st) = &s.strip {
                                 st.popup.hide();
                             }
+                            s.release_live_previews();
                         }
                     });
                 }

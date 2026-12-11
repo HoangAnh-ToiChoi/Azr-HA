@@ -35,6 +35,31 @@ impl Popup {
         glass: GlassParams,
         activatable: bool,
     ) -> Result<Popup> {
+        Self::create(comp, class, proc, ex_extra, glass, activatable, true, false)
+    }
+
+    /// A regular app window: interactive, taskbar-visible, and not always on top.
+    pub fn new_app_window(
+        comp: &Compositor,
+        class: PCWSTR,
+        proc: WNDPROC,
+        ex_extra: WINDOW_EX_STYLE,
+        glass: GlassParams,
+        activatable: bool,
+    ) -> Result<Popup> {
+        Self::create(comp, class, proc, ex_extra, glass, activatable, false, true)
+    }
+
+    fn create(
+        comp: &Compositor,
+        class: PCWSTR,
+        proc: WNDPROC,
+        ex_extra: WINDOW_EX_STYLE,
+        glass: GlassParams,
+        activatable: bool,
+        topmost: bool,
+        app_window: bool,
+    ) -> Result<Popup> {
         unsafe {
             let hi: HINSTANCE = GetModuleHandleW(None)?.into();
             RegisterClassW(&WNDCLASSW {
@@ -44,16 +69,20 @@ impl Popup {
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 ..Default::default()
             });
+            let mut ex_style = WS_EX_NOREDIRECTIONBITMAP | ex_extra;
+            if topmost {
+                ex_style |= WS_EX_TOPMOST;
+            }
+            if app_window {
+                ex_style |= WS_EX_APPWINDOW;
+            } else {
+                ex_style |= WS_EX_TOOLWINDOW;
+            }
+            if !activatable {
+                ex_style |= WS_EX_NOACTIVATE;
+            }
             let hwnd = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP
-                    | WS_EX_TOPMOST
-                    | WS_EX_TOOLWINDOW
-                    | if activatable {
-                        WINDOW_EX_STYLE(0)
-                    } else {
-                        WS_EX_NOACTIVATE
-                    }
-                    | ex_extra,
+                ex_style,
                 class,
                 PCWSTR::null(),
                 WS_POPUP,

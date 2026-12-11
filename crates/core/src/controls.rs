@@ -401,6 +401,9 @@ pub fn cc_ink(light_text: bool, rgb: [u8; 3], on_accent: bool) -> [u8; 3] {
 /// Wi-Fi/Bluetooth and Control Center popups: the widget column's inset, so
 /// every right-side panel lines up.
 pub const POPUP_EDGE_GAP: f32 = 20.0;
+/// Shared minimum width for the Sound, Wi-Fi, and Bluetooth quick panels.
+pub const QUICK_PANEL_WIDTH: f32 = 400.0;
+pub const QUICK_PANEL_RADIUS: f32 = 28.0;
 
 /// Window x of a right-aligned popup `width` px wide whose visible panel sits
 /// `inner_pad` px inside the window (shadow margin), [`POPUP_EDGE_GAP`] from
