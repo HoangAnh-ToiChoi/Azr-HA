@@ -8,6 +8,9 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 static PENDING: AtomicBool = AtomicBool::new(false);
+/// The owed reconfigure comes from a game (its mode flips or its end), not
+/// from a fullscreen video: only then do the surfaces wait hidden for it.
+static OWED_BY_GAME: AtomicBool = AtomicBool::new(false);
 static LAST_CHANGE_MS: AtomicU64 = AtomicU64::new(0);
 static START: OnceLock<Instant> = OnceLock::new();
 
@@ -34,6 +37,7 @@ fn mark_pending() {
 pub fn note_change() {
     LAST_CHANGE_MS.store(now_ms(), Ordering::Relaxed);
     if game_owns_screen() {
+        OWED_BY_GAME.store(true, Ordering::Relaxed);
         mark_pending();
     }
 }
@@ -50,6 +54,7 @@ pub fn hold() -> bool {
 
 /// Owe one WM_PREFS reconfigure (fired by `tick` after fullscreen ends and settles).
 pub fn owe_reconfigure() {
+    OWED_BY_GAME.store(true, Ordering::Relaxed);
     mark_pending();
 }
 
@@ -70,6 +75,20 @@ pub fn defer_if_fullscreen() -> bool {
     }
 }
 
+/// Whether a surface must stay hidden: the game covers it, or the rebuild
+/// owed after the game has not run yet (`tick` fires it, then WM_PREFS shows
+/// the surfaces again at the real size).
+pub fn hides_surfaces(fullscreen_here: bool) -> bool {
+    use azr_core::visibility::policy::{owed_by_game, surfaces_hidden};
+    surfaces_hidden(
+        fullscreen_here,
+        owed_by_game(
+            PENDING.load(Ordering::Relaxed),
+            OWED_BY_GAME.load(Ordering::Relaxed),
+        ),
+    )
+}
+
 /// True while Azr should leave Stage/windows alone (game up, or mode unsettled).
 pub fn busy() -> bool {
     game_owns_screen() || PENDING.load(Ordering::Relaxed)
@@ -81,6 +100,7 @@ pub fn tick() {
         && decision() == Reconfig::Apply
         && PENDING.swap(false, Ordering::Relaxed)
     {
+        OWED_BY_GAME.store(false, Ordering::Relaxed);
         azr_platform::log::line("fullscreen", "reconfigure applied");
         crate::prefs::broadcast_message(crate::prefs::WM_PREFS);
     }

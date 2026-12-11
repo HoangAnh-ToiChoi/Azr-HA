@@ -647,6 +647,12 @@ const VI: &[(&str, &str)] = &[
     ("Apps on the main screen", "Số app trên màn hình chính"),
     ("Minimize button sends the app to", "Bấm thu nhỏ (—) thì đưa app vào"),
     ("Right queue", "Hàng bên phải"),
+    (
+        "Minimizing one of several windows",
+        "Thu nhỏ một trong nhiều cửa sổ",
+    ),
+    ("The whole app", "Cả app"),
+    ("Only that window", "Chỉ cửa sổ đó"),
     ("When the queue is full", "Khi hàng bên phải đầy"),
     ("Back to the screen", "Đưa lại màn hình"),
     ("Down to the Dock", "Xuống Dock"),
@@ -656,6 +662,7 @@ const VI: &[(&str, &str)] = &[
     ("One after another", "Lần lượt"),
     ("Small music tile", "Ô nhạc nhỏ"),
     ("Compact track info", "Thông tin bài gọn"),
+    ("Icon color scheme", "Màu biểu tượng"),
 ];
 pub fn is_known(src: &str) -> bool {
     VI.iter().any(|(k, _)| *k == src)

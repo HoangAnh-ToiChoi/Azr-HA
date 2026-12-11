@@ -13,15 +13,24 @@ using System; using System.Text; using System.Runtime.InteropServices;
 [StructLayout(LayoutKind.Sequential)] public struct RC { public int L, T, R, B; }
 public static class S {
   [DllImport("user32")] public static extern int GetSystemMetrics(int i);
-  // The queue hides while a window covers the right edge; touching the edge peeks it.
-  public static void PeekQueue() { SetCursorPos(GetSystemMetrics(0) - 1, GetSystemMetrics(1) / 2); }
+  // Use Azr's edge window as the screen coordinate source. System metrics can
+  // be DPI-virtualized in the elevated test process and miss the real edge.
+  public static void PeekQueue() {
+    var edge = Visible("AzrEdgeStrip"); RC r;
+    if (edge != IntPtr.Zero && GetWindowRect(edge, out r)) {
+      SetCursorPos(r.L + (r.R - r.L) / 2, r.T + (r.B - r.T) / 2); return;
+    }
+    SetCursorPos(GetSystemMetrics(0) - 1, GetSystemMetrics(1) / 2);
+  }
   public delegate bool CB(IntPtr h, IntPtr l);
   [DllImport("user32")] public static extern bool SetProcessDPIAware();
   [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32")] static extern bool EnumWindows(CB c, IntPtr l);
+  [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
   [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32")] public static extern bool GetWindowRect(IntPtr h, out RC r);
+  [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32")] public static extern bool IsIconic(IntPtr h);
@@ -32,6 +41,12 @@ public static class S {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => { var s = new StringBuilder(64); GetClassNameW(h, s, 64);
       if (s.ToString() == cls && IsWindowVisible(h)) { found = h; return false; } return true; }, IntPtr.Zero);
+    return found;
+  }
+  public static IntPtr WindowForProcess(int pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => { int owner; GetWindowThreadProcessId(h, out owner);
+      if (owner == pid && IsWindowVisible(h)) { found = h; return false; } return true; }, IntPtr.Zero);
     return found;
   }
 }
@@ -49,13 +64,32 @@ function Glide($x0, $y0, $x1, $y1, $ms) {
         Start-Sleep -Milliseconds 8
     }
 }
+function OnScreen($h) {
+    $r = New-Object RC; [S]::GetWindowRect($h, [ref]$r) | Out-Null
+    $edge = [S]::Visible('AzrEdgeStrip')
+    if ($edge -ne [IntPtr]::Zero) {
+        $e = New-Object RC; [S]::GetWindowRect($edge,[ref]$e) | Out-Null
+        $sw = $e.R; $sh = $e.B
+    } else { $sw = [S]::GetSystemMetrics(0); $sh = [S]::GetSystemMetrics(1) }
+    return ($r.R -gt 0 -and $r.B -gt 0 -and $r.L -lt $sw -and $r.T -lt $sh)
+}
 $done = @()
 $lost = @()
 
 $opened = @()
 if ($Populate) {
     foreach ($app in 'charmap.exe', 'msinfo32.exe') { $opened += Start-Process $app -PassThru; Start-Sleep -Milliseconds 2000 }
-    $win = [S]::GetForegroundWindow()
+    # Target a window created by this measurement. The foreground can still be
+    # Azr or another app when msinfo32 starts slowly, which made the old test
+    # minimize one HWND and then try to restore a different one.
+    $win = [IntPtr]::Zero
+    for ($attempt = 0; $attempt -lt 20 -and $win -eq [IntPtr]::Zero; $attempt++) {
+        $win = [S]::WindowForProcess($opened[-1].Id)
+        if ($win -eq [IntPtr]::Zero) { $win = [S]::WindowForProcess($opened[0].Id) }
+        if ($win -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 250 }
+    }
+    if ($win -eq [IntPtr]::Zero) { $lost += 'quick re-minimize: test window did not open'; $done += 'minimize to queue' }
+    else {
     [S]::ShowWindow($win, 6) | Out-Null   # minimize: flies to the queue
     Start-Sleep -Milliseconds 1500
     $done += 'minimize to queue'
@@ -64,15 +98,43 @@ if ($Populate) {
     $q = [S]::Visible('AzrStageStrip')
     if ($q -ne [IntPtr]::Zero) {
         $r = New-Object RC; [S]::GetWindowRect($q, [ref]$r) | Out-Null
-        $cx = [int](($r.L + $r.R) / 2)
-        for ($y = $r.T + 60; $y -lt $r.B -and [S]::GetForegroundWindow() -ne $win; $y += 70) {
+        $edge = [S]::Visible('AzrEdgeStrip')
+        if ($edge -ne [IntPtr]::Zero) {
+            $e = New-Object RC; [S]::GetWindowRect($edge,[ref]$e) | Out-Null
+            $sw = $e.R; $sh = $e.B
+        } else { $sw = [S]::GetSystemMetrics(0); $sh = [S]::GetSystemMetrics(1) }
+        # AzrStageStrip can temporarily report a screen-sized hit-test window.
+        # In that case its HWND center is the middle of the desktop (often Dock),
+        # not the visible card at the right edge.
+        if (($r.R - $r.L) -gt $sw * 0.8 -or ($r.B - $r.T) -gt $sh * 0.8) {
+            $cfg = Join-Path $env:APPDATA 'Azr\settings.cfg'
+            $size = 111
+            if (Test-Path $cfg) {
+                $m = Select-String -Path $cfg -Pattern '^stage_size=(\d+)$' | Select-Object -First 1
+                if ($m) { $size = [int]$m.Matches[0].Groups[1].Value }
+            }
+            $dpi = [math]::Max(96, [S]::GetDpiForWindow($q)) / 96.0
+            $cx = [int]($sw - (26 + $size / 2) * $dpi)
+            $ys = @(($sh / 2 - 260), ($sh / 2 - 190), ($sh / 2 - 120), ($sh / 2 - 50), ($sh / 2 + 20), ($sh / 2 + 90), ($sh / 2 + 160), ($sh / 2 + 230))
+        } else {
+            $cx = [int](($r.L + $r.R) / 2)
+            $ys = @(); for ($y = $r.T + 30; $y -lt $r.B; $y += 70) { $ys += $y }
+        }
+        foreach ($y in $ys) {
+            # The target can be restored without becoming foreground yet; its
+            # non-iconic state is the reliable signal that its queue card worked.
+            if (-not [S]::IsIconic($win) -and (OnScreen $win)) { break }
             [S]::Click($cx, $y); Start-Sleep -Milliseconds 350
         }
         Start-Sleep -Milliseconds 400
-        [S]::ShowWindow($win, 6) | Out-Null
-        Start-Sleep -Milliseconds 1500
-        if ([S]::IsWindow($win) -and [S]::IsIconic($win)) { $lost += 'quick re-minimize: window left minimized (lost, not in the queue)' }
+        if (-not [S]::IsIconic($win) -and (OnScreen $win)) {
+            Start-Sleep -Milliseconds 500
+            [S]::ShowWindow($win, 6) | Out-Null
+            Start-Sleep -Milliseconds 1500
+            if ([S]::IsWindow($win) -and [S]::IsIconic($win)) { $lost += 'quick re-minimize: window left minimized (lost, not in the queue)' }
+        } else { $lost += 'quick re-minimize: queue click did not restore the test window' }
         $done += 'quick re-minimize'
+    }
     }
 }
 
@@ -80,10 +142,28 @@ if ($Populate) {
 $strip = [S]::Visible('AzrStageStrip')
 if ($strip -ne [IntPtr]::Zero) {
     $r = New-Object RC; [S]::GetWindowRect($strip, [ref]$r) | Out-Null
-    $cx = [int](($r.L + $r.R) / 2)
+    $edge = [S]::Visible('AzrEdgeStrip')
+    if ($edge -ne [IntPtr]::Zero) {
+        $e = New-Object RC; [S]::GetWindowRect($edge,[ref]$e) | Out-Null
+        $sw = $e.R; $sh = $e.B
+    } else { $sw = [S]::GetSystemMetrics(0); $sh = [S]::GetSystemMetrics(1) }
+    if (($r.R - $r.L) -gt $sw * 0.8 -or ($r.B - $r.T) -gt $sh * 0.8) {
+        $cfg = Join-Path $env:APPDATA 'Azr\settings.cfg'
+        $size = 111
+        if (Test-Path $cfg) {
+            $m = Select-String -Path $cfg -Pattern '^stage_size=(\d+)$' | Select-Object -First 1
+            if ($m) { $size = [int]$m.Matches[0].Groups[1].Value }
+        }
+        $dpi = [math]::Max(96, [S]::GetDpiForWindow($strip)) / 96.0
+        $cx = [int]($sw - (26 + $size / 2) * $dpi)
+        $top = [int]($sh / 2 - 250); $bottom = [int]($sh / 2 + 250)
+    } else {
+        $cx = [int](($r.L + $r.R) / 2)
+        $top = $r.T + 20; $bottom = $r.B - 20
+    }
     for ($n = 0; $n -lt 3; $n++) {
-        Glide $cx ($r.T + 20) $cx ($r.B - 20) 1200
-        Glide $cx ($r.B - 20) $cx ($r.T + 20) 1200
+        Glide $cx $top $cx $bottom 1200
+        Glide $cx $bottom $cx $top 1200
     }
     $done += 'queue hover'
 } else { Write-Host 'queue: not on screen, skipped' }

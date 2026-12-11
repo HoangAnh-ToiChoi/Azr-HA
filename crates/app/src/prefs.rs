@@ -117,6 +117,14 @@ pub fn look(role: Role) -> Look {
     }
 }
 
+/// The shared charcoal surface used by clipboard history and compact network menus.
+pub fn clipboard_panel_look(mut look: Look) -> Look {
+    look.dark = true;
+    look.tint = [236, 30, 32, 38];
+    look.fg = [242, 244, 248];
+    look
+}
+
 fn c(a: [u8; 4]) -> Color {
     Color {
         A: a[0],

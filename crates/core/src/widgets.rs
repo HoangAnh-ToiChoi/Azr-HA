@@ -151,7 +151,7 @@ pub fn from_text(t: &str) -> Vec<Placed> {
 pub type Rect = (i32, i32, i32, i32);
 
 const TOP_INSET: f32 = 44.0;
-const SIDE_INSET: f32 = 20.0;
+const SIDE_INSET: f32 = crate::controls::POPUP_EDGE_GAP;
 const BOTTOM_INSET: f32 = 120.0;
 
 pub fn fit_dpi((width, height): (i32, i32), dpi: f32) -> f32 {

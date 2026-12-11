@@ -10,7 +10,6 @@ pub mod diag;
 pub mod dlwatch;
 pub mod downloads;
 pub mod filesearch;
-pub mod gamesignals;
 pub mod iconpack;
 pub mod icons;
 pub mod ime;

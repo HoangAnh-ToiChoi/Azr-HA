@@ -186,6 +186,31 @@ pub fn park(hwnd: isize) -> Option<Parked> {
     }
 }
 
+/// A window sitting at the parked spot with no saved place (its record was
+/// lost): centred on its nearest screen, same size, without taking focus.
+/// False when it is not parked or cannot move.
+pub fn rescue(hwnd: isize) -> bool {
+    unsafe {
+        let w = h(hwnd);
+        let mut cur = RECT::default();
+        if !IsWindow(Some(w)).as_bool()
+            || GetWindowRect(w, &mut cur).is_err()
+            || !rect_is_parked(&cur)
+        {
+            return false;
+        }
+        // The parked spot can touch a monitor left of the main one: always
+        // come back on the main screen.
+        let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let Some((work, _)) = areas(primary) else {
+            return false;
+        };
+        let size = (cur.right - cur.left, cur.bottom - cur.top);
+        let (l, t, r, b) = azr_core::winrect::centered_in(size, work);
+        SetWindowPos(w, Some(HWND_TOP), l, t, r - l, b - t, SWP_NOACTIVATE).is_ok()
+    }
+}
+
 /// Parks a window the user just minimized: it is restored straight to the
 /// parked spot without being activated, so it never flashes on screen.
 /// Not minimized: same as [`park`]. A window that refuses to move is put

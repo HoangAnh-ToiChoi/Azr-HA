@@ -85,10 +85,8 @@ pub(super) fn close_button(
 }
 
 /// The panel floats over busy windows, so it uses an almost opaque dark card with light text.
-pub(super) fn readable(mut look: azr_core::settings::Look) -> azr_core::settings::Look {
-    look.tint = [236, 30, 32, 38];
-    look.fg = [242, 244, 248];
-    look
+pub(super) fn readable(look: azr_core::settings::Look) -> azr_core::settings::Look {
+    crate::prefs::clipboard_panel_look(look)
 }
 
 /// Rows of an image start with this; the rest is the image id in `clipboard::images()`.
@@ -152,11 +150,30 @@ pub(super) fn fill(s: &mut Spot, q: &str) {
 }
 
 /// Puts the row's content back on the clipboard (a picture or text).
-pub(super) fn copy(path: &str) {
+pub(super) fn copy(path: &str) -> bool {
     match image_id(path) {
         Some(id) => clipboard::copy_image(id),
         None => clipboard::copy_text(path),
-    };
+    }
+}
+
+/// Replaces the clipboard, restores the window that was focused before Quick Search,
+/// then sends Ctrl+V. If focus cannot be restored, the content still remains copied.
+pub(super) fn paste(path: &str, target: isize) {
+    if !copy(path) {
+        azr_platform::log::line("clipboard", "selected item could not be copied");
+        return;
+    }
+    if !azr_platform::wins::focus::is_alive(target)
+        || !azr_platform::wins::focus::force_foreground(target)
+        || azr_platform::wins::focus::foreground() != target
+    {
+        azr_platform::log::line("clipboard", "copied item; paste target unavailable");
+        return;
+    }
+    if !azr_platform::keys::paste() {
+        azr_platform::log::line("clipboard", "copied item; Ctrl+V input was not accepted");
+    }
 }
 
 /// Height of a row: clipboard rows follow their content, every other row is `base`.

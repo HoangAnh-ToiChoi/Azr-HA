@@ -142,6 +142,35 @@ pub fn poll() {
             );
         }
     }
+    // Windows' own surfaces (the Alt+Tab view covering the screen during a
+    // match, Start, the desktop) are never the fullscreen game: explorer.exe
+    // never exits, so as "the game" it kept game mode on and the Dock hidden.
+    // The fullscreen machine sees them as nothing in front. A browser is never
+    // the game either (Windows' D3D flag lags after Alt+Tab to Chrome), but
+    // keeps its geometry so a fullscreen video is still seen.
+    let class = if candidate != 0 {
+        azr_platform::wins::enumerate::class_of_window(candidate)
+    } else {
+        String::new()
+    };
+    let shell = candidate != 0 && {
+        // Only a CoreWindow needs the exe (Start vs a Game Pass game).
+        let exe = if class == "Windows.UI.Core.CoreWindow" {
+            azr_platform::wins::enumerate::exe_path_of_pid(pid).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let file = exe.rsplit(['\\', '/']).next().unwrap_or("");
+        azr_core::gamemode::shell_window(&class, file)
+    };
+    let browser_front = azr_core::gamemode::browser_like(&class);
+    let (pid, geometry, d3d, busy) = if shell {
+        (0, false, false, false)
+    } else if browser_front {
+        (pid, geometry, false, false)
+    } else {
+        (pid, geometry, d3d, busy)
+    };
     let exclusive_candidate = (d3d || busy) && overlap::foreground_exclusive_candidate(candidate);
     let monitor = if candidate != 0 {
         unsafe { MonitorFromWindow(HWND(candidate as *mut _), MONITOR_DEFAULTTONULL).0 as isize }
@@ -151,13 +180,7 @@ pub fn poll() {
     let own_pid = std::process::id();
     let zoomed = overlap::foreground_zoomed(candidate);
     let browser = overlap::foreground_is_browser(candidate);
-    gamemode::tick(
-        candidate,
-        ACTIVE_GAME_PID.load(Ordering::Relaxed),
-        d3d,
-        geometry,
-        browser,
-    );
+    gamemode::tick(candidate, ACTIVE_GAME_PID.load(Ordering::Relaxed), d3d);
     let tracked = STATE
         .lock()
         .map(|g| g.as_ref().map_or(0, |s| s.tracked_pid()))

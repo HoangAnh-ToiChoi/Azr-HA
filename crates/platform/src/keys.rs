@@ -139,3 +139,14 @@ pub fn chord(vks: &[u16]) {
         SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
     }
 }
+
+/// Sends Ctrl+V to the current foreground window.
+pub fn paste() -> bool {
+    let seq = [
+        key(CTRL, false),
+        key(b'V' as u16, false),
+        key(b'V' as u16, true),
+        key(CTRL, true),
+    ];
+    unsafe { SendInput(&seq, std::mem::size_of::<INPUT>() as i32) == seq.len() as u32 }
+}

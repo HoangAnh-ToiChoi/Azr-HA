@@ -144,6 +144,7 @@ enum Run {
     Open(String),
     Action(&'static str),
     Copy(String),
+    PasteClip(String, isize),
     Admin(String),
     Reveal(String),
     Properties(String),
@@ -180,6 +181,7 @@ struct Spot {
     backdrop_luma: Option<f32>,
     screen: (i32, i32),
     mode: Mode,
+    return_hwnd: isize,
     query: String,
     query_selected: bool,
     rows: Vec<Row>,
@@ -484,8 +486,10 @@ fn toggle_mode_with_fullscreen(mode: Mode, allow_fullscreen: bool) {
     }
     let comp = CTL.with(|c| c.borrow().as_ref().map(|c| c.comp.clone()));
     let Some(comp) = comp else { return };
+    let return_hwnd = azr_platform::wins::focus::foreground();
     match create(&comp, mode == Mode::Clipboard) {
-        Ok(s) => {
+        Ok(mut s) => {
+            s.return_hwnd = return_hwnd;
             let prepared = started.elapsed();
             SPOT.with(|c| *c.borrow_mut() = Some(s));
             with_spot(|s| {
@@ -678,6 +682,7 @@ fn create(comp: &Compositor, compact: bool) -> windows_core::Result<Box<Spot>> {
         backdrop_luma,
         screen,
         mode: Mode::Search,
+        return_hwnd: 0,
         query: String::new(),
         query_selected: false,
         rows: vec![],
@@ -2894,7 +2899,7 @@ impl Spot {
             RKind::Web | RKind::File => Run::Open(r.path),
             RKind::Calc => Run::Nothing,
             RKind::Action(i) => Run::Action(ACTIONS[i].id),
-            RKind::Clip => Run::Copy(r.path),
+            RKind::Clip => Run::PasteClip(r.path, self.return_hwnd),
         }
     }
 
@@ -3105,7 +3110,10 @@ fn perform(r: Run) {
         Run::Reveal(path) => launch::run("explorer.exe", &format!(r#"/select,"{path}""#)),
         Run::Properties(path) => launch::file_properties(&path),
         Run::Native(menu, id) => menu.invoke(id),
-        Run::Copy(t) => clip_panel::copy(&t),
+        Run::Copy(t) => {
+            clip_panel::copy(&t);
+        }
+        Run::PasteClip(t, target) => clip_panel::paste(&t, target),
     }
 }
 

@@ -916,7 +916,10 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
     let screen = display.size();
     let (ox, oy) = display.origin();
     let mut wins = enumerate::list_for_switcher(std::process::id());
-    if switch_only && wins.is_empty() {
+    // Mission Control's background covers the full display. Showing it with no
+    // windows leaves a dark, empty overlay over the desktop until a later click
+    // or activation dismisses it.
+    if wins.is_empty() {
         return Ok(None);
     }
     wins.sort_by_key(|w| std::cmp::Reverse(tracker::recent(w.hwnd)));

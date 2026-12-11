@@ -2,7 +2,10 @@
 # Exit 1 when private memory > 50 MB or CPU > 0.3 %; exit 2 when azr.exe is not running.
 param([int]$Seconds = 20, [double]$MaxMb = 50, [double]$MaxCpu = 0.3)
 
-$p = Get-Process -Name azr -ErrorAction SilentlyContinue | Select-Object -First 1
+# Azr may run a small elevated helper with the same executable name. Measure
+# the main UI process, which owns the queue and the live previews.
+$p = Get-Process -Name azr -ErrorAction SilentlyContinue |
+    Sort-Object PrivateMemorySize64 -Descending | Select-Object -First 1
 if (-not $p) { Write-Host "azr.exe is not running"; exit 2 }
 
 $cores = [Environment]::ProcessorCount

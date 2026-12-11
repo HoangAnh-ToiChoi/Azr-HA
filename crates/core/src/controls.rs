@@ -397,6 +397,22 @@ pub fn cc_ink(light_text: bool, rgb: [u8; 3], on_accent: bool) -> [u8; 3] {
     }
 }
 
+/// Gap (dp) between the right screen edge and the visible edge of the Sound,
+/// Wi-Fi/Bluetooth and Control Center popups: the widget column's inset, so
+/// every right-side panel lines up.
+pub const POPUP_EDGE_GAP: f32 = 20.0;
+/// Shared minimum width for the Sound, Wi-Fi, and Bluetooth quick panels.
+pub const QUICK_PANEL_WIDTH: f32 = 400.0;
+pub const QUICK_PANEL_RADIUS: f32 = 28.0;
+
+/// Window x of a right-aligned popup `width` px wide whose visible panel sits
+/// `inner_pad` px inside the window (shadow margin), [`POPUP_EDGE_GAP`] from
+/// `work_right`; never left of `work_left`.
+pub fn popup_x(work_left: i32, work_right: i32, width: i32, inner_pad: i32, dpi: f32) -> i32 {
+    let gap = (POPUP_EDGE_GAP * dpi).round() as i32;
+    (work_right - gap + inner_pad - width).max(work_left)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_CONTROL,
+    VK_CONTROL, VK_RETURN, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Color;
@@ -155,6 +155,9 @@ fn frame_pixels(
 
 #[derive(Clone, Copy, Debug)]
 enum Action {
+    Help(&'static str, f32, f32),
+    DismissHelp,
+    IgnoreHelp,
     ShowChoices(&'static str),
     EditText(u8),
     CaptureShortcut(ShortcutCommand),
@@ -165,7 +168,6 @@ enum Action {
     LyricsOnline,
     LyricsDir,
     Close,
-    Minimize,
     ProjectRepo,
     CheckUpdates,
     InstallUpdate,
@@ -224,6 +226,7 @@ enum Action {
     LaunchpadKey(u8),
     StageScreenApps(u8),
     StageMinQueue(bool),
+    StageWindowAlone(bool),
     StageOverflowDock(bool),
     GlanceMedia(bool),
     StageSequential(bool),
@@ -322,7 +325,7 @@ fn row_label(r: &RowDef) -> &'static str {
         | RowDef::Swatches(l, ..)
         | RowDef::Thumbs(l, ..)
         | RowDef::Text(l, ..) => l,
-        RowDef::Radios(..) => "",
+        RowDef::Radios(..) => prefs::tr("Icon color scheme"),
     }
 }
 
@@ -412,6 +415,8 @@ struct Win {
     edit_buf: String,
     recording_shortcut: Option<ShortcutCommand>,
     shortcut_error: Option<&'static str>,
+    help: Option<(&'static str, f32, f32)>,
+    help_focus: Option<&'static str>,
     frame: Option<windows::UI::Composition::SpriteVisual>,
     frame_key: (i32, i32, bool),
 }
@@ -426,7 +431,7 @@ pub fn open(comp: &Compositor) {
         unsafe {
             let _ = SetWindowPos(
                 h,
-                Some(HWND_TOPMOST),
+                Some(HWND_NOTOPMOST),
                 0,
                 0,
                 0,
@@ -493,7 +498,7 @@ fn fitted_dpi(hwnd: HWND) -> f32 {
 
 fn create(comp: &Compositor) -> windows_core::Result<()> {
     let glass = side_glass(prefs::glass((10.0, 10.0), SIDE_RADIUS, Role::Themed));
-    let popup = Popup::new_with(
+    let popup = Popup::new_app_window(
         comp,
         w!("AzrSettings"),
         Some(proc),
@@ -545,6 +550,8 @@ fn create(comp: &Compositor) -> windows_core::Result<()> {
         edit_buf: String::new(),
         recording_shortcut: None,
         shortcut_error: None,
+        help: None,
+        help_focus: None,
         frame: None,
         frame_key: (0, 0, false),
     });
@@ -1137,10 +1144,17 @@ impl Win {
             RowDef::Swatches(..) => 50.0,
         };
         let label_height = lines.len() as f32 * 18.0;
-        let layout = if matches!(
-            r,
-            RowDef::Brand | RowDef::ProjectLink(..) | RowDef::Radios(..)
-        ) {
+        let layout = if matches!(r, RowDef::Radios(..)) {
+            RowLayout {
+                label_y: 0.0,
+                label_h: 18.0,
+                control_x: 0.0,
+                control_y: 24.0,
+                control_w: width,
+                height: control_height + 36.0,
+                stacked: true,
+            }
+        } else if matches!(r, RowDef::Brand | RowDef::ProjectLink(..)) {
             RowLayout {
                 label_y: 0.0,
                 label_h: 0.0,
@@ -1193,7 +1207,7 @@ impl Win {
             if index > 0 && !matches!(r, RowDef::Radios(..)) {
                 self.rect(c, lx, y, cw - 32.0 * d, 1.0, 0.0, col(look.fg, 28));
             }
-            if !matches!(r, RowDef::ProjectLink(..) | RowDef::Radios(..)) {
+            if !matches!(r, RowDef::ProjectLink(..)) {
                 let limit = if matches!(r, RowDef::Slider(..)) {
                     inner - 64.0
                 } else if !m.stacked && matches!(r, RowDef::Toggle(..)) {
@@ -1215,6 +1229,53 @@ impl Win {
                         0,
                     );
                 }
+            }
+            let help_label = row_label(r);
+            if !help_label.is_empty() && !matches!(r, RowDef::ProjectLink(..) | RowDef::Brand) {
+                let text_limit = if matches!(r, RowDef::Slider(..)) {
+                    inner - 64.0
+                } else if !m.stacked && matches!(r, RowDef::Toggle(..)) {
+                    inner - 62.0
+                } else {
+                    inner
+                };
+                let text_width = lines
+                    .first()
+                    .map_or(0.0, |line| self.measured(line, 13.5, 400));
+                let hx = (lx + (text_width.min((text_limit - 22.0).max(0.0)) + 4.0) * d)
+                    .min(rx - 18.0 * d);
+                let hy = y + (m.label_y + 1.0) * d;
+                let focused = self.help_focus == Some(help_label);
+                self.rect(
+                    c,
+                    hx,
+                    hy,
+                    16.0 * d,
+                    16.0 * d,
+                    8.0 * d,
+                    col(
+                        if focused { accent } else { look.fg },
+                        if focused { 100 } else { 28 },
+                    ),
+                );
+                self.text(
+                    c,
+                    "?",
+                    hx + 8.0 * d,
+                    hy + 1.0 * d,
+                    10.5,
+                    700,
+                    if focused { accent } else { look.fg },
+                    1.0,
+                    1,
+                );
+                self.region(
+                    hx - 2.0 * d,
+                    hy - 2.0 * d,
+                    20.0 * d,
+                    20.0 * d,
+                    Action::Help(help_label, hx + 8.0 * d, hy + 8.0 * d),
+                );
             }
             let cy = y + m.control_y * d;
             match r {
@@ -2468,6 +2529,17 @@ impl Win {
                             s.stage_minimize_to_queue as usize,
                         ),
                         RowDef::Segments(
+                            prefs::tr("Minimizing one of several windows"),
+                            vec![
+                                (prefs::tr("The whole app"), Action::StageWindowAlone(false)),
+                                (
+                                    prefs::tr("Only that window"),
+                                    Action::StageWindowAlone(true),
+                                ),
+                            ],
+                            s.stage_minimize_window_alone as usize,
+                        ),
+                        RowDef::Segments(
                             prefs::tr("When the queue is full"),
                             vec![
                                 (
@@ -2649,27 +2721,21 @@ impl Win {
         let look = prefs::look(Role::Themed);
         let c = &content;
 
-        for (i, rgb) in [[255u8, 95, 87], [254, 188, 46], [40, 200, 64]]
-            .iter()
-            .enumerate()
-        {
-            let (cx, cy) = ((26.0 + i as f32 * 20.0) * d, 27.0 * d);
-            self.rect(
-                c,
-                cx - 6.0 * d,
-                cy - 6.0 * d,
-                12.0 * d,
-                12.0 * d,
-                6.0 * d,
-                col(*rgb, 255),
-            );
-        }
+        let (cx, cy) = (26.0 * d, 27.0 * d);
+        self.rect(
+            c,
+            cx - 6.0 * d,
+            cy - 6.0 * d,
+            12.0 * d,
+            12.0 * d,
+            6.0 * d,
+            col([255, 95, 87], 255),
+        );
         self.region_fixed(18.0 * d, 17.0 * d, 17.0 * d, 20.0 * d, Action::Close);
-        self.region_fixed(37.0 * d, 17.0 * d, 17.0 * d, 20.0 * d, Action::Minimize);
         self.text(
             c,
             prefs::tr("Settings"),
-            84.0 * d,
+            52.0 * d,
             19.0 * d,
             13.0,
             700,
@@ -3053,6 +3119,101 @@ impl Win {
         }
 
         self.frame();
+        if let Some((label, anchor_x, anchor_y)) = self.help {
+            let content = self.popup.content.clone();
+            self.draw_help(&content, label, anchor_x, anchor_y, &look);
+        }
+    }
+
+    fn draw_help(
+        &mut self,
+        content: &ContainerVisual,
+        label: &'static str,
+        anchor_x: f32,
+        anchor_y: f32,
+        look: &azr_core::settings::Look,
+    ) {
+        let d = self.dpi;
+        let description = crate::settings_help::description(label);
+        let lines = self.wrapped(&description, 270.0, 12.5, 400);
+        let layout = crate::settings_help::popover_layout(
+            (anchor_x, anchor_y),
+            d,
+            (W * d, H * d),
+            lines.len(),
+            look.dark,
+        );
+        let (x, y, w, h) = (layout.x, layout.y, layout.w, layout.h);
+        self.region_fixed(0.0, 0.0, W * d, H * d, Action::DismissHelp);
+        self.rect(
+            content,
+            0.0,
+            0.0,
+            W * d,
+            H * d,
+            0.0,
+            Color {
+                A: 18,
+                R: 0,
+                G: 0,
+                B: 0,
+            },
+        );
+        self.rect(
+            content,
+            x,
+            y,
+            w,
+            h,
+            14.0 * d,
+            Color {
+                A: 250,
+                R: layout.background[0],
+                G: layout.background[1],
+                B: layout.background[2],
+            },
+        );
+        self.region_fixed(x, y, w, h, Action::IgnoreHelp);
+        self.text_fit(
+            content,
+            label,
+            x + 15.0 * d,
+            y + 12.0 * d,
+            w - 52.0 * d,
+            13.0,
+            650,
+            look.fg,
+            1.0,
+            0,
+        );
+        self.glyph_icon(
+            content,
+            "\u{E711}",
+            x + w - 18.0 * d,
+            y + 17.0 * d,
+            10.0,
+            look.fg,
+        );
+        self.region_fixed(
+            x + w - 34.0 * d,
+            y + 3.0 * d,
+            30.0 * d,
+            28.0 * d,
+            Action::DismissHelp,
+        );
+        for (i, line) in lines.iter().enumerate() {
+            self.text(
+                content,
+                line,
+                x + 15.0 * d,
+                y + (39.0 + i as f32 * 18.0) * d,
+                12.5,
+                400,
+                look.fg,
+                0.94,
+                0,
+            );
+        }
     }
 
     fn frame(&mut self) {
@@ -3126,6 +3287,9 @@ impl Win {
         let used = self.card(body, y, rows, look);
         for r in self.regions[before..].iter_mut() {
             r.y += vt;
+            if let Action::Help(label, x, y) = r.a {
+                r.a = Action::Help(label, x, y + vt - self.scroll);
+            }
         }
         used
     }
@@ -3133,21 +3297,29 @@ impl Win {
     fn hit(&self, x: f32, y: f32) -> Option<Action> {
         let d = self.dpi;
         let (vt, vb) = (VIEW_TOP * d, (H - 10.0) * d);
-        self.regions
-            .iter()
-            .rev()
-            .find(|r| {
-                let yy = if r.scroll {
-                    if y < vt || y > vb {
-                        return false;
-                    }
-                    y + self.scroll
-                } else {
-                    y
-                };
-                x >= r.x && x < r.x + r.w && yy >= r.y && yy < r.y + r.h
-            })
-            .map(|r| r.a)
+        let contains = |r: &&Region| {
+            let yy = if r.scroll {
+                if y < vt || y > vb {
+                    return false;
+                }
+                y + self.scroll
+            } else {
+                y
+            };
+            x >= r.x && x < r.x + r.w && yy >= r.y && yy < r.y + r.h
+        };
+        if self.help.is_none() {
+            if let Some(region) = self
+                .regions
+                .iter()
+                .rev()
+                .filter(|r| matches!(r.a, Action::Help(..)))
+                .find(contains)
+            {
+                return Some(region.a);
+            }
+        }
+        self.regions.iter().rev().find(contains).map(|r| r.a)
     }
 
     fn draw_slider(&mut self, id: u8, view: &SliderView) {
@@ -3496,6 +3668,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                     return;
                 }
+                if let Some((label, _, _)) = w.help {
+                    if vk == 0x1B {
+                        w.help = None;
+                        w.render();
+                    } else if vk == 0x0D {
+                        w.help = None;
+                        w.render();
+                    }
+                    let _ = label;
+                    return;
+                }
                 if w.edit.is_some() {
                     match vk {
                         0x08 => {
@@ -3510,6 +3693,37 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         _ => {}
                     }
                     return;
+                }
+                if !w.search_focus && vk == VK_TAB.0 {
+                    let items: Vec<_> = w
+                        .regions
+                        .iter()
+                        .filter_map(|r| match r.a {
+                            Action::Help(label, x, y) => Some((label, x, y)),
+                            _ => None,
+                        })
+                        .collect();
+                    if !items.is_empty() {
+                        let current = w
+                            .help_focus
+                            .and_then(|label| items.iter().position(|item| item.0 == label));
+                        let next = current.map_or(0, |i| (i + 1) % items.len());
+                        w.help_focus = Some(items[next].0);
+                        w.render();
+                    }
+                    return;
+                }
+                if !w.search_focus && vk == VK_RETURN.0 {
+                    if let Some(label) = w.help_focus {
+                        if let Some((_, x, y)) = w.regions.iter().find_map(|r| match r.a {
+                            Action::Help(found, x, y) if found == label => Some((found, x, y)),
+                            _ => None,
+                        }) {
+                            w.help = Some((label, x, y));
+                            w.render();
+                        }
+                        return;
+                    }
                 }
                 if vk == b'F' as u16 && GetKeyState(VK_CONTROL.0 as i32) < 0 {
                     w.search_focus = true;
@@ -3610,6 +3824,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 });
             }
             match act {
+                Some(Action::Help(label, x, y)) => {
+                    with_win(|w| {
+                        w.help = Some((label, x, y));
+                        w.help_focus = Some(label);
+                        w.render();
+                    });
+                }
+                Some(Action::DismissHelp) => {
+                    with_win(|w| {
+                        w.help = None;
+                        w.render();
+                    });
+                }
+                Some(Action::IgnoreHelp) => {}
                 Some(Action::ShowChoices(label)) => {
                     with_win(|w| {
                         if let Err(err) = w.show_choices(label) {
@@ -3743,9 +3971,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Action::ProjectSupport) => {
                     azr_platform::launch::open("https://ericismee.github.io/Azr/")
                 }
-                Some(Action::Minimize) => {
-                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
-                }
                 Some(Action::Close) => {
                     let _ = PostMessageW(Some(hwnd), WM_CLOSE_SELF, WPARAM(0), LPARAM(0));
                 }
@@ -3781,6 +4006,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Action::StageRight(r)) => prefs::update(|s| s.stage_right = r),
                 Some(Action::StageScreenApps(n)) => prefs::update(|s| s.stage_screen_apps = n),
                 Some(Action::StageMinQueue(b)) => prefs::update(|s| s.stage_minimize_to_queue = b),
+                Some(Action::StageWindowAlone(b)) => {
+                    prefs::update(|s| s.stage_minimize_window_alone = b)
+                }
                 Some(Action::StageOverflowDock(b)) => {
                     prefs::update(|s| s.stage_overflow_to_dock = b)
                 }
@@ -3923,7 +4151,7 @@ unsafe fn choose_logo(hwnd: HWND, launchpad: bool) {
     );
     let _ = SetWindowPos(
         hwnd,
-        Some(HWND_TOPMOST),
+        Some(HWND_NOTOPMOST),
         0,
         0,
         0,
