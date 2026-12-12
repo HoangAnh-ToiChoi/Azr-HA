@@ -409,8 +409,17 @@ impl St {
                 // Brought back (queue card, Dock) before the worker finished:
                 // put it straight back on screen instead of hiding it.
                 Some(p) if self.model.on_screen(&app) => {
-                    winops::send(self.ctl.0 as isize, winops::Op::Unpark(self.landing(&p)));
-                    self.min.own.retain(|(w, _)| *w != hwnd);
+                    let showing = self.fly.as_ref().map(|f| f.show.as_slice());
+                    if incoming_flight(showing, &app) {
+                        // A queued app can be clicked before its original park
+                        // operation returns. Keep that late result parked until
+                        // the fly-in finishes; otherwise its real HWND appears
+                        // under the moving cards and sticks out of the flight.
+                        self.keep_parked(p, &app);
+                    } else {
+                        winops::send(self.ctl.0 as isize, winops::Op::Unpark(self.landing(&p)));
+                        self.min.own.retain(|(w, _)| *w != hwnd);
+                    }
                 }
                 Some(p) => self.keep_parked(p, &app),
                 None => {

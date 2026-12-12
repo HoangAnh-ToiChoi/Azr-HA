@@ -10,6 +10,18 @@ pub fn value_at(pos: f32, start: f32, len: f32, inverted: bool) -> f32 {
     }
 }
 
+/// Map the pointer using the same travel range as a slider with a thumb.
+/// `len` is the track length, while `thumb` is the thumb length along that axis.
+pub fn value_at_thumb(pos: f32, start: f32, len: f32, thumb: f32, inverted: bool) -> f32 {
+    let travel = (len - thumb).max(1.0);
+    let value = ((pos - start - thumb / 2.0) / travel).clamp(0.0, 1.0);
+    if inverted {
+        1.0 - value
+    } else {
+        value
+    }
+}
+
 pub fn pos_of(v: f32, start: f32, len: f32, inverted: bool) -> f32 {
     let v = v.clamp(0.0, 1.0);
     start + len * if inverted { 1.0 - v } else { v }
@@ -52,5 +64,14 @@ mod tests {
         assert_eq!(value_at(5.0, 0.0, 0.0, false), 0.0);
         assert_eq!(percent(0.756), 76);
         assert_eq!(percent(2.0), 100);
+    }
+
+    #[test]
+    fn thumb_travel_matches_control_center_at_both_ends_and_midpoint() {
+        assert_eq!(value_at_thumb(21.0, 0.0, 100.0, 42.0, false), 0.0);
+        assert_eq!(value_at_thumb(50.0, 0.0, 100.0, 42.0, false), 0.5);
+        assert_eq!(value_at_thumb(79.0, 0.0, 100.0, 42.0, false), 1.0);
+        assert_eq!(value_at_thumb(21.0, 0.0, 100.0, 42.0, true), 1.0);
+        assert_eq!(value_at_thumb(79.0, 0.0, 100.0, 42.0, true), 0.0);
     }
 }

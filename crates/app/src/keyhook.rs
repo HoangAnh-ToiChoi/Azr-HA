@@ -219,7 +219,9 @@ unsafe fn on_volume_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
         return VOL_SWALLOWED.fetch_and(!bit, Ordering::Relaxed) & bit != 0;
     }
     // `exclusive()` is a plain atomic read, safe and fast on the hook thread.
-    let game = crate::fullscreen::exclusive();
+    // Release volume keys as soon as the game is no longer foreground, without
+    // waiting for fullscreen detection hysteresis to expire.
+    let game = crate::fullscreen::game_in_front();
     let action = keys::volume_key_action(key.vkCode, HUD_CUSTOM.load(Ordering::Relaxed), game);
     if action == KeyAction::PassThrough {
         VOL_SWALLOWED.fetch_and(!bit, Ordering::Relaxed); // stale bit from a lost key-up

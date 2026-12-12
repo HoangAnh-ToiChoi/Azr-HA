@@ -62,7 +62,7 @@ fn sync() {
     let settings = prefs::get();
     OVERVIEW_KEY.store(settings.overview_alt_tab, Ordering::Relaxed);
     CYCLE_KEY.store(settings.mac_shortcuts, Ordering::Relaxed);
-    if settings.admin_games && settings.overview_alt_tab {
+    if settings.overview_alt_tab {
         crate::admin_helper::ensure_running();
     } else {
         crate::admin_helper::stop();
@@ -82,7 +82,9 @@ pub fn shutdown() {
 /// A match is in front: the detector's game, or a window of another program
 /// covering the whole screen.
 fn in_match() -> bool {
-    FULLSCREEN.load(Ordering::Relaxed) || crate::fullscreen::game_in_front()
+    // Fullscreen detection keeps hysteresis for display-mode changes. Alt+Tab
+    // follows the foreground game immediately when the user leaves it.
+    crate::fullscreen::game_in_front()
 }
 
 /// Runs on the hook thread: true when the key is captured and must be swallowed.

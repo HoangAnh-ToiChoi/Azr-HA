@@ -238,7 +238,6 @@ enum Action {
     CcStyle(u8),
     StageTilt,
     StageLive,
-    AdminGames,
     LaunchpadIcon(u8),
     MenuLogoMode(u8),
     MenuLogoReset,
@@ -2500,11 +2499,6 @@ impl Win {
                             s.overview_alt_tab,
                             Action::SwitcherOn,
                         ),
-                        RowDef::Toggle(
-                            prefs::tr("Switch back into games run as administrator"),
-                            s.admin_games,
-                            Action::AdminGames,
-                        ),
                     ];
                     rows.extend(self.shortcut_help_row());
                     rows
@@ -4037,7 +4031,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Action::CcStyle(v)) => prefs::update(|s| s.cc_style = v),
                 Some(Action::StageTilt) => prefs::update(|s| s.stage_tilt = !s.stage_tilt),
                 Some(Action::StageLive) => prefs::update(|s| s.stage_live = !s.stage_live),
-                Some(Action::AdminGames) => prefs::update(|s| s.admin_games = !s.admin_games),
                 Some(Action::StageIcons(m)) => prefs::update(|s| s.stage_icons = m),
                 Some(Action::MacKeys) => prefs::update(|s| s.mac_shortcuts = !s.mac_shortcuts),
                 Some(Action::Accent(i)) => prefs::update(|s| s.accent = i),

@@ -94,8 +94,21 @@ struct Fly {
     activate: isize,
 }
 
+fn incoming_flight(show: Option<&[String]>, app: &str) -> bool {
+    show.is_some_and(|apps| apps.iter().any(|shown| shown == app))
+}
+
 type ShotRequest = (String, isize);
 type ShotResult = (String, isize, Option<Bitmap>);
+type DisplayLayout = (i32, i32, i32, i32, u32);
+
+fn display_layout() -> DisplayLayout {
+    let display = crate::display::selected();
+    let (width, height) = display.size();
+    let (left, top) = display.origin();
+    let dpi = display.dpi() * prefs::ui_scale();
+    (width, height, left, top, dpi.to_bits())
+}
 
 struct ShotWorker {
     requests: SyncSender<ShotRequest>,
@@ -193,6 +206,9 @@ struct St {
     /// screen until the user's own switch (`rules::quiet_observe`).
     quiet: bool,
     cfg: (bool, u8, u8, u8, u8, u8),
+    /// Stage's popup and slots are screen-sized; rebuild them after game mode
+    /// changes the selected display resolution or DPI.
+    layout: Option<DisplayLayout>,
     min: minimize::MinState,
 }
 
@@ -363,6 +379,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 refused: Vec::new(),
                 quiet: false,
                 cfg: (false, 0, 0, 0, 0, 0),
+                layout: None,
                 min: Default::default(),
             })
         });
@@ -610,13 +627,21 @@ fn sync() {
                 p.stage_titles as u8 | (p.stage_tilt as u8) << 1,
                 p.stage_screen_apps,
             );
-            if cfg != s.cfg {
+            let layout = display_layout();
+            if cfg != s.cfg || s.layout != Some(layout) {
+                // A display mode can still be switching in a game. Leave the
+                // old composition windows hidden and rebuild once the new
+                // desktop mode has settled.
+                if crate::fullscreen::display_guard::hold() {
+                    return;
+                }
                 s.cfg = cfg;
                 s.model.max = p.stage_count as usize;
                 s.model.set_screen_apps(p.stage_screen_apps as usize);
                 s.edge = None;
                 s.destroy_strip();
                 s.rebuild();
+                s.layout = Some(layout);
                 s.check_overlap();
             }
         }
@@ -703,6 +728,7 @@ impl St {
             });
         }
         self.rebuild();
+        self.layout = Some(display_layout());
         // Turning Stage on is an explicit switch to whatever is in front now,
         // except after a game: what is on screen stays, nothing moves, and the
         // user's next switch decides (see `resync`).
@@ -967,6 +993,12 @@ impl St {
             self.shots.remove(&app);
         }
         self.save();
+        if self.fly.is_some() {
+            // Keep the current cards stable through the active handoff. The
+            // rebuilt strip is applied as soon as the flight finishes.
+            self.shot_rebuild_pending = true;
+            return;
+        }
         self.rebuild();
         self.apply_icons();
         self.check_overlap();
@@ -1016,10 +1048,10 @@ impl St {
         }
     }
 
-    fn focus_app(&mut self, app: &str, _from: isize) {
+    fn focus_app(&mut self, app: &str, _from: isize) -> bool {
         let _span = crate::stall::Span::new("focus_app");
         if paused() {
-            return;
+            return false;
         }
         let wins = {
             let _s = crate::stall::Span::new("focus_app.windows");
@@ -1040,12 +1072,13 @@ impl St {
             .unwrap_or(0);
         if target == 0 && crate::fullscreen::active() {
             // only the fullscreen game's windows (filtered out) would match
-            return;
+            return false;
         }
         self.quiet = false;
         self.rescue_if_stuck(target);
         let ch = self.focus_model(app, &running, target);
         self.apply(ch, &wins, target);
+        true
     }
 
     fn slot_rect_of(&self, app: &str) -> Option<Rect> {
@@ -1877,6 +1910,10 @@ impl St {
     }
 
     fn sync_live(&mut self) {
+        if crate::fullscreen::display_guard::busy() {
+            self.release_live_previews();
+            return;
+        }
         if !prefs::get().stage_live || !capture::supported() {
             // Still pictures: release the captures and the GPU device they need.
             self.release_live_previews();
@@ -2037,7 +2074,7 @@ impl St {
     }
 
     fn activate_strip_at(&mut self, x: f32, y: f32, shift: bool) {
-        let apps = self.strip.as_ref().and_then(|strip| {
+        let selected = self.strip.as_ref().and_then(|strip| {
             strip
                 .slots
                 .iter()
@@ -2047,15 +2084,21 @@ impl St {
                         && y >= slot.rect.1
                         && y < slot.rect.1 + slot.rect.3
                 })
-                .map(|slot| slot.apps.clone())
+                .map(|slot| (slot.apps.clone(), slot.cont.clone()))
         });
-        let Some(apps) = apps else { return };
+        let Some((apps, cont)) = selected else { return };
         if shift {
             let ch = self.model.add_to_stage(&apps[0]);
             let wins = stage_windows();
             self.apply(ch, &wins, 0);
         } else {
-            self.focus_app(&apps[0], 0);
+            // Remove the selected preview from view as soon as the click is
+            // handled. Its cached image still supplies the fly-in animation;
+            // the real HWND stays parked until that animation hands it over.
+            let _ = cont.SetOpacity(0.0);
+            if !self.focus_app(&apps[0], 0) {
+                let _ = cont.SetOpacity(1.0);
+            }
         }
     }
 
@@ -2085,6 +2128,10 @@ impl St {
     }
 
     fn poll_live(&mut self) {
+        if crate::fullscreen::display_guard::busy() {
+            self.release_live_previews();
+            return;
+        }
         if self.live.is_empty() || !self.strip.as_ref().is_some_and(|s| s.shown) {
             return;
         }
@@ -2181,7 +2228,7 @@ impl St {
     }
 
     fn refresh_shots(&mut self, queue: bool) {
-        if crate::fullscreen::on_selected() {
+        if crate::fullscreen::display_guard::busy() {
             return;
         }
         if self.shot_worker.is_none() {
@@ -2297,7 +2344,7 @@ impl St {
     /// periodic pass, an early blank/stale frame can survive until the app is
     /// switched out and captured again as part of another Stage transition.
     fn refresh_current_shots(&mut self) {
-        if crate::fullscreen::on_selected() {
+        if crate::fullscreen::display_guard::busy() {
             return;
         }
         if self.shot_worker.is_none() {
@@ -2505,6 +2552,8 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         if s.active {
                             if std::mem::take(&mut s.shot_rebuild_pending) {
                                 s.rebuild();
+                                s.apply_icons();
+                                s.check_overlap();
                             }
                             s.refresh_shots(true);
                         }
@@ -2667,7 +2716,7 @@ unsafe extern "system" fn strip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 
 #[cfg(test)]
 mod rapid_restore_tests {
-    use super::strip_interaction_locked;
+    use super::{incoming_flight, strip_interaction_locked};
 
     #[test]
     fn stage_strip_locks_input_during_flight_handoff_and_reflow() {
@@ -2675,5 +2724,13 @@ mod rapid_restore_tests {
         assert!(strip_interaction_locked(false, true, false));
         assert!(strip_interaction_locked(false, false, true));
         assert!(!strip_interaction_locked(false, false, false));
+    }
+
+    #[test]
+    fn late_park_result_waits_only_for_the_app_flying_in() {
+        let show = vec!["chrome.exe".to_string()];
+        assert!(incoming_flight(Some(&show), "chrome.exe"));
+        assert!(!incoming_flight(Some(&show), "code.exe"));
+        assert!(!incoming_flight(None, "chrome.exe"));
     }
 }

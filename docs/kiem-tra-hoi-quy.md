@@ -16,7 +16,9 @@ Trước khi cài: `cargo test --locked --workspace` xanh **và** `scripts/insta
 | Azr ăn RAM / CPU (mục tiêu ≤ 50 MB, < 0,3 %) | cổng kiểm: `measure-ram.ps1` |
 | Ảnh động hàng phải nạp driver GPU (~40 MB) | `queue_cards_are_still_pictures_unless_live_preview_is_turned_on` |
 | Cài bản mới khi đang chơi game làm Azr chết giữa trận | cổng kiểm từ chối khi có tiến trình game |
+| HUD sáng/âm lượng trễ hoặc không kéo hết; Stage giữ bố cục theo độ phân giải game | So thao tác slider HUD với Control Center ở hai đầu/giữa; Alt+Tab khỏi game sau khi đổi độ phân giải rồi kiểm tra hàng phải trước lần thu nhỏ tiếp theo |
 | Thu nhỏ → bấm thẻ hàng phải → thu nhỏ lại ngay thì cửa sổ biến mất | `minimizing_again_right_after_bringing_it_back_goes_to_the_queue` + cổng kiểm ca "quick re-minimize" (LOST = trượt) |
+| Bấm app trong hàng phải khi lệnh park của nó chưa trả về làm cửa sổ thật ló dưới animation | `late_park_result_waits_only_for_the_app_flying_in`; kiểm tay: bấm khôi phục liên tiếp sau khi app vừa vào hàng |
 | Client LoL bận tải làm bật chế độ game (Stage tắt suốt lúc mở client) | `lol_client_busy_loading_fullscreen_is_not_a_game` |
 | Cứ 4 giây giao diện đứng 65–140 ms (hỏi Wi-Fi trên luồng giao diện) | log `stall` không còn dòng `AzrMenuBar wp=5` |
 
@@ -61,3 +63,5 @@ Trước khi cài: `cargo test --locked --workspace` xanh **và** `scripts/insta
 
 | Bấm liên tiếp thẻ Stage lúc cửa sổ vừa trượt vào | test named repeated_stage_clicks_are_ignored_until_the_restore_handoff_finishes; kiểm tay: đợi cửa sổ vào màn hình rồi bấm thẻ cuối 3–5 lần, không app khác nhảy lên |
 | Kéo thanh sáng/âm lượng bị trễ hoặc thumb vượt vị trí click | kiểm tay: click gần hai đầu và kéo nhanh; thanh dừng đúng vị trí, giá trị cuối không bị lệnh cũ ghi đè |
+| Fill thanh trượt đứng ở vị trí ban đầu khi kéo vượt mốc đó | Clip bo góc được resize cùng visual; kiểm tay cả Control Center và menu Âm thanh: kéo 0→50→100 rồi 100→50→0 |
+| Cửa sổ đóng khi Stage đang bay vào, hoặc game đổi độ phân giải | Đợi flight kết thúc rồi mới dựng lại hàng; trong game không refresh ảnh động; kiểm tay đóng app lúc bay và Alt+Tab khỏi game sau khi đổi độ phân giải |

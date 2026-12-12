@@ -18,7 +18,7 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Color;
@@ -111,39 +111,53 @@ pub struct Hud {
     last_glyph: [String; 2],
 }
 
-fn xy_y(lp: LPARAM) -> f32 {
-    (lp.0 as i16) as f32
+fn xy_x(lp: LPARAM) -> f32 {
+    (lp.0 as u16 as i16) as f32
 }
 
 unsafe extern "system" fn bar_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ctl = HWND(CTL.load(Ordering::Relaxed) as *mut _);
     let idx = GetWindowLongPtrW(h, GWLP_USERDATA) as usize;
-    let post = |kind: usize, y: f32| {
-        let _ = PostMessageW(
-            Some(ctl),
+    let dispatch = |kind: usize, x: f32| {
+        // Both popups and the controller share Azr's UI thread. Handle the
+        // pointer event inline, like Control Center, so queued WM_MOUSEMOVE
+        // messages cannot trail behind the user's drag.
+        let _ = SendMessageW(
+            ctl,
             HUD_MOUSE,
-            WPARAM(((idx.saturating_sub(1)) << 8) | kind),
-            LPARAM(y as isize),
+            Some(WPARAM(((idx.saturating_sub(1)) << 8) | kind)),
+            Some(LPARAM(x as isize)),
         );
     };
     match m {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE if idx > 0 => {
-            post(K_MOVE, xy_y(l));
+            dispatch(K_MOVE, xy_x(l));
             LRESULT(0)
         }
         WM_MOUSELEAVE if idx > 0 => {
-            post(K_LEAVE, 0.0);
+            dispatch(K_LEAVE, 0.0);
             LRESULT(0)
         }
         WM_LBUTTONDOWN if idx > 0 => {
             SetCapture(h);
-            post(K_DOWN, xy_y(l));
+            dispatch(K_DOWN, xy_x(l));
             LRESULT(0)
         }
         WM_LBUTTONUP if idx > 0 => {
+            dispatch(K_UP, xy_x(l));
             let _ = ReleaseCapture();
-            post(K_UP, xy_y(l));
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED if idx > 0 => {
+            dispatch(K_UP, 0.0);
+            LRESULT(0)
+        }
+        WM_CANCELMODE if idx > 0 => {
+            if GetCapture() == h {
+                let _ = ReleaseCapture();
+            }
+            dispatch(K_UP, 0.0);
             LRESULT(0)
         }
         _ => DefWindowProcW(h, m, w, l),
@@ -598,7 +612,7 @@ impl Hud {
     }
 
     fn show(&mut self, i: usize) {
-        if crate::fullscreen::exclusive()
+        if crate::fullscreen::game_in_front()
             || !ENABLED.load(Ordering::Relaxed)
             || Self::value_of(self.bars[i].kind).is_none()
         {
@@ -673,12 +687,18 @@ impl Hud {
         }
     }
 
-    fn value_from_y(&self, x: f32) -> f32 {
-        slider::value_at(x, Self::track_x(self.dpi), Self::track_w(self.dpi), false)
+    fn value_from_x(&self, x: f32) -> f32 {
+        slider::value_at_thumb(
+            x,
+            Self::track_x(self.dpi),
+            Self::track_w(self.dpi),
+            42.0 * self.dpi,
+            false,
+        )
     }
 
-    fn apply_drag(&mut self, i: usize, y: f32) {
-        let v = self.value_from_y(y);
+    fn apply_drag(&mut self, i: usize, x: f32) {
+        let v = self.value_from_x(x);
         // Render synchronously with the pointer; the OS service applies the
         // requested value asynchronously and may notify us a frame later.
         self.show_level(i, v, false);
@@ -691,7 +711,7 @@ impl Hud {
     fn on_message(&mut self, m: u32, w: WPARAM, l: LPARAM) {
         match m {
             crate::fullscreen::WM_FULLSCREEN => {
-                if crate::fullscreen::exclusive() {
+                if crate::fullscreen::game_in_front() {
                     self.dragging = None;
                     for bar in &mut self.bars {
                         bar.shown = false;
@@ -699,7 +719,7 @@ impl Hud {
                     }
                 }
             }
-            WM_VOLUME | WM_BRIGHT if crate::fullscreen::exclusive() => {}
+            WM_VOLUME | WM_BRIGHT if crate::fullscreen::game_in_front() => {}
             WM_VOLUME => {
                 if crate::keyhook::VOL_KEY_SEEN.swap(false, Ordering::Relaxed) {
                     azr_platform::log::line("keyhook", "volume key handled by Azr");
@@ -721,7 +741,7 @@ impl Hud {
             }
             HUD_MOUSE => {
                 let (i, kind) = (w.0 >> 8, w.0 & 0xFF);
-                let y = l.0 as f32;
+                let x = l.0 as f32;
                 if i >= self.bars.len() {
                     return;
                 }
@@ -741,13 +761,13 @@ impl Hud {
                             self.hold(i);
                         }
                         if self.dragging == Some(i) {
-                            self.apply_drag(i, y);
+                            self.apply_drag(i, x);
                         }
                     }
                     K_DOWN => {
                         self.dragging = Some(i);
                         self.hold(i);
-                        self.apply_drag(i, y);
+                        self.apply_drag(i, x);
                     }
                     K_UP => {
                         self.dragging = None;

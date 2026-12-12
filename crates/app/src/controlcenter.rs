@@ -25,7 +25,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Color;
 use windows::UI::Composition::{
-    CompositionDrawingSurface, CompositionStretch, Compositor, ContainerVisual, SpriteVisual,
+    CompositionDrawingSurface, CompositionRoundedRectangleGeometry, CompositionStretch, Compositor,
+    ContainerVisual, SpriteVisual,
 };
 const WM_MOUSELEAVE: u32 = 0x02A3;
 use windows_core::Interface;
@@ -99,6 +100,7 @@ struct Mod {
     rect: Rect,
     track: Option<Rect>,
     fill: Option<SpriteVisual>,
+    fill_clip: Option<CompositionRoundedRectangleGeometry>,
     thumb: Vec<SpriteVisual>,
     btns: Vec<(Rect, u8)>,
     badge: Rect,
@@ -788,6 +790,39 @@ impl Cc {
         go().ok()
     }
 
+    /// The slider fill changes size as the user drags it. Keep its rounded
+    /// clip geometry so `place_slider` can resize the clip with the visual.
+    fn slider_fill(
+        &self,
+        parent: &ContainerVisual,
+        r: Rect,
+        radius: f32,
+        c: Color,
+    ) -> Option<(SpriteVisual, CompositionRoundedRectangleGeometry)> {
+        let go = || -> windows_core::Result<_> {
+            let v = self.comp.CreateSpriteVisual()?;
+            v.SetSize(Vector2 { X: r.2, Y: r.3 })?;
+            v.SetOffset(Vector3 {
+                X: r.0,
+                Y: r.1,
+                Z: 0.0,
+            })?;
+            v.SetBrush(&self.comp.CreateColorBrushWithColor(c)?)?;
+            let geometry = self.comp.CreateRoundedRectangleGeometry()?;
+            geometry.SetSize(Vector2 { X: r.2, Y: r.3 })?;
+            geometry.SetCornerRadius(Vector2 {
+                X: radius,
+                Y: radius,
+            })?;
+            let clip = self.comp.CreateGeometricClip()?;
+            clip.SetGeometry(&geometry)?;
+            v.SetClip(&clip)?;
+            parent.Children()?.InsertAtTop(&v)?;
+            Ok((v, geometry))
+        };
+        go().ok()
+    }
+
     fn glass(&self, parent: &ContainerVisual, r: Rect, radius: f32) -> Option<GlassPanel> {
         let mut look = prefs::look(prefs::Role::Dark);
         cc_look::tile_look(&mut look, prefs::get().cc_style);
@@ -1240,6 +1275,7 @@ impl Cc {
             rect: r,
             track: None,
             fill: None,
+            fill_clip: None,
             thumb: vec![],
             btns: vec![],
             badge: (r.0 - 6.0 * dpi, r.1 - 6.0 * dpi, 24.0 * dpi, 24.0 * dpi),
@@ -1292,7 +1328,7 @@ impl Cc {
                 };
                 let (kw, kh) = (KNOB.1 * dpi, KNOB.0 * dpi);
                 let ky = (top + th * (1.0 - frac)).clamp(top + kh / 2.0, top + th - kh / 2.0);
-                let fill = self.rrect(
+                let fill = self.slider_fill(
                     c,
                     (tx, ky, tw, (top + th - ky).max(tw)),
                     tw / 2.0,
@@ -1333,7 +1369,10 @@ impl Cc {
                 }
                 m.thumb = thumb;
                 m.track = Some((tx - 14.0 * dpi, top, tw + 28.0 * dpi, th));
-                m.fill = fill;
+                if let Some((visual, clip)) = fill {
+                    m.fill = Some(visual);
+                    m.fill_clip = Some(clip);
+                }
                 m.vertical = true;
             }
             Kind::Display | Kind::Sound => {
@@ -1395,7 +1434,7 @@ impl Cc {
                 };
                 let (kw, kh) = (KNOB.0 * dpi, KNOB.1 * dpi);
                 let kx = (tx + tw * frac).clamp(tx + kw / 2.0, tx + tw - kw / 2.0);
-                let fill = self.rrect(
+                let fill = self.slider_fill(
                     c,
                     (tx, ty, (kx - tx).max(th), th),
                     th / 2.0,
@@ -1477,7 +1516,10 @@ impl Cc {
                 }
                 m.thumb = thumb;
                 m.track = Some((tx, ty - 10.0 * dpi, tw, th + 20.0 * dpi));
-                m.fill = fill;
+                if let Some((visual, clip)) = fill {
+                    m.fill = Some(visual);
+                    m.fill_clip = Some(clip);
+                }
             }
             Kind::NowPlaying => {
                 let (title, artist, has, playing) = self.track.clone().unwrap_or_default();
@@ -2096,17 +2138,15 @@ impl Cc {
         let Some(m) = p.mods.get(i) else { return };
         let Some(t) = m.track else { return };
         let frac = if m.vertical {
-            let travel = (t.3 - KNOB.0 * p.dpi).max(1.0);
-            (1.0 - (y - t.1 - KNOB.0 * p.dpi / 2.0) / travel).clamp(0.0, 1.0)
+            azr_core::hud::slider::value_at_thumb(y, t.1, t.3, KNOB.0 * p.dpi, true)
         } else {
-            let travel = (t.2 - KNOB.0 * p.dpi).max(1.0);
-            ((x - t.0 - KNOB.0 * p.dpi / 2.0) / travel).clamp(0.0, 1.0)
+            azr_core::hud::slider::value_at_thumb(x, t.0, t.2, KNOB.0 * p.dpi, false)
         };
-        if let Some(f) = &m.fill {
+        if let (Some(f), Some(clip)) = (&m.fill, &m.fill_clip) {
             if m.vertical {
-                place_slider_v(f, &m.thumb, t, frac, p.dpi);
+                place_slider_v(f, clip, &m.thumb, t, frac, p.dpi);
             } else {
-                place_slider(f, &m.thumb, t, frac, p.dpi);
+                place_slider(f, clip, &m.thumb, t, frac, p.dpi);
             }
         }
         let kind = m.placed.kind;
@@ -2928,7 +2968,7 @@ impl Cc {
             return;
         }
         for m in &p.mods {
-            if let (Some(t), Some(f)) = (m.track, &m.fill) {
+            if let (Some(t), Some(f), Some(clip)) = (m.track, &m.fill, &m.fill_clip) {
                 let frac = if m.placed.kind == Kind::Display {
                     brightness::latest()
                         .map(|v| v as f32 / 100.0)
@@ -2937,9 +2977,9 @@ impl Cc {
                     audio::latest().level
                 };
                 if m.vertical {
-                    place_slider_v(f, &m.thumb, t, frac, p.dpi);
+                    place_slider_v(f, clip, &m.thumb, t, frac, p.dpi);
                 } else {
-                    place_slider(f, &m.thumb, t, frac, p.dpi);
+                    place_slider(f, clip, &m.thumb, t, frac, p.dpi);
                 }
             }
         }
@@ -2948,6 +2988,7 @@ impl Cc {
 
 pub(crate) fn place_slider(
     fill: &SpriteVisual,
+    clip: &CompositionRoundedRectangleGeometry,
     thumb: &[SpriteVisual],
     t: Rect,
     frac: f32,
@@ -2957,10 +2998,12 @@ pub(crate) fn place_slider(
     let (kw, kh) = (KNOB.0 * dpi, KNOB.1 * dpi);
     let kx = t.0 + kw / 2.0 + (t.2 - kw).max(0.0) * frac.clamp(0.0, 1.0);
     let cy = t.1 + t.3 / 2.0;
-    let _ = fill.SetSize(Vector2 {
+    let size = Vector2 {
         X: (kx - t.0).max(th),
         Y: th,
-    });
+    };
+    let _ = fill.SetSize(size);
+    let _ = clip.SetSize(size);
     for (j, s) in thumb.iter().enumerate() {
         let inset = [-1.0, 0.0, 1.5].get(j).copied().unwrap_or(0.0) * dpi;
         let _ = s.SetOffset(Vector3 {
@@ -2971,7 +3014,14 @@ pub(crate) fn place_slider(
     }
 }
 
-fn place_slider_v(fill: &SpriteVisual, thumb: &[SpriteVisual], t: Rect, frac: f32, dpi: f32) {
+fn place_slider_v(
+    fill: &SpriteVisual,
+    clip: &CompositionRoundedRectangleGeometry,
+    thumb: &[SpriteVisual],
+    t: Rect,
+    frac: f32,
+    dpi: f32,
+) {
     let tw = t.2 - 28.0 * dpi;
     let (kw, kh) = (KNOB.1 * dpi, KNOB.0 * dpi);
     let ky = t.1 + kh / 2.0 + (t.3 - kh).max(0.0) * (1.0 - frac.clamp(0.0, 1.0));
@@ -2981,10 +3031,12 @@ fn place_slider_v(fill: &SpriteVisual, thumb: &[SpriteVisual], t: Rect, frac: f3
         Y: ky,
         Z: 0.0,
     });
-    let _ = fill.SetSize(Vector2 {
+    let size = Vector2 {
         X: tw,
         Y: (t.1 + t.3 - ky).max(tw),
-    });
+    };
+    let _ = fill.SetSize(size);
+    let _ = clip.SetSize(size);
     for (j, s) in thumb.iter().enumerate() {
         let inset = [-1.0, 0.0, 1.5].get(j).copied().unwrap_or(0.0) * dpi;
         let _ = s.SetOffset(Vector3 {
