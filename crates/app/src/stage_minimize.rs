@@ -322,7 +322,9 @@ impl St {
         self.model.overflow_to_dock = prefs::get().stage_overflow_to_dock;
         self.quiet = false;
         // Whatever happens next, this window's own echo events must not re-enter.
-        self.min.own.push((hwnd, Instant::now()));
+        if !self.min.own.iter().any(|(owned, _)| *owned == hwnd) {
+            self.min.own.push((hwnd, Instant::now()));
+        }
         if let Some(bitmap) = self.min.pre_shots.remove(&hwnd) {
             self.shots.insert(app.clone(), bitmap);
         }
@@ -338,7 +340,9 @@ impl St {
                 .iter()
                 .any(|group| group.iter().any(|queued| queued == &app));
             if already_queued {
-                self.min.to_park.push((hwnd, app));
+                if !self.min.to_park.iter().any(|(queued, _)| *queued == hwnd) {
+                    self.min.to_park.push((hwnd, app));
+                }
                 unsafe {
                     SetTimer(Some(self.ctl), T_MIN, 1, None);
                 }
@@ -353,7 +357,9 @@ impl St {
         self.min.outs = outs;
         self.apply(ch, &wins, 0);
         // Park right after this message, once the fly is on screen.
-        self.min.to_park.push((hwnd, app));
+        if !self.min.to_park.iter().any(|(queued, _)| *queued == hwnd) {
+            self.min.to_park.push((hwnd, app));
+        }
         unsafe {
             SetTimer(Some(self.ctl), T_MIN, 1, None);
         }
@@ -495,7 +501,9 @@ impl St {
                 }
             }
         }
-        self.min.pending.push((hwnd, Instant::now()));
+        if !self.min.pending.iter().any(|(pending, _)| *pending == hwnd) {
+            self.min.pending.push((hwnd, Instant::now()));
+        }
         unsafe {
             SetTimer(Some(self.ctl), T_MIN, MIN_SETTLE_MS, None);
         }

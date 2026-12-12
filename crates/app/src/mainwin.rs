@@ -1,17 +1,26 @@
 use crate::paths;
 use azr_platform::shell::taskbar;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::Mutex;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const WM_TRAY: u32 = WM_APP + 1;
 pub const ID_QUIT: usize = 2;
+const WM_UPDATE_NOTICE: u32 = WM_APP + 2;
+pub const TIMER_NOTICE_HIDE: usize = 3;
+pub const TIMER_NOTICE_FINISH: usize = 4;
+
+static UPDATE_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn handle() -> HWND {
+    HWND(MAIN_WINDOW.load(Ordering::Relaxed) as *mut _)
+}
 
 pub fn request_quit() {
     let handle = MAIN_WINDOW.load(Ordering::Relaxed);
@@ -111,17 +120,16 @@ pub fn notify_update(version: &str) -> bool {
     if handle == 0 {
         return false;
     }
-    let mut nid = tray_data(HWND(handle as *mut _));
-    nid.uFlags = NIF_INFO;
-    nid.dwInfoFlags = NIIF_INFO;
-    for (slot, c) in nid.szInfoTitle.iter_mut().zip("Azr".encode_utf16()) {
-        *slot = c;
+    *UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(version.to_owned());
+    unsafe {
+        PostMessageW(
+            Some(HWND(handle as *mut _)),
+            WM_UPDATE_NOTICE,
+            WPARAM(0),
+            LPARAM(0),
+        )
+        .is_ok()
     }
-    let message = format!("{} ({version})", crate::prefs::tr("An update is available"));
-    for (slot, c) in nid.szInfo.iter_mut().zip(message.encode_utf16()) {
-        *slot = c;
-    }
-    unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() }
 }
 
 fn remove_tray(hwnd: HWND) {
@@ -204,6 +212,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
     match msg {
         crate::prefs::WM_PREFS => {
+            if !crate::prefs::get().azr_update_notice || crate::fullscreen::game_holds_screen() {
+                crate::notification::hide_update(hwnd);
+            }
             apply_autostart();
             if TAKEOVER_ALLOWED.load(Ordering::Relaxed) {
                 let p = crate::prefs::get();
@@ -218,6 +229,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_TRAY => {
             if (lp.0 as u32 & 0xFFFF) == WM_RBUTTONUP || (lp.0 as u32 & 0xFFFF) == WM_CONTEXTMENU {
                 show_menu(hwnd);
+            }
+            LRESULT(0)
+        }
+        crate::fullscreen::WM_FULLSCREEN => {
+            if crate::fullscreen::game_holds_screen() {
+                crate::notification::hide_update(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_UPDATE_NOTICE => {
+            if let Some(version) = UPDATE_NOTICE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                crate::notification::show_update(&version, hwnd);
             }
             LRESULT(0)
         }
@@ -237,6 +264,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_TIMER if wp.0 == TIMER_EXIT => {
             let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_NOTICE_HIDE => {
+            let _ = KillTimer(Some(hwnd), TIMER_NOTICE_HIDE);
+            crate::notification::hide_update(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_NOTICE_FINISH => {
+            let _ = KillTimer(Some(hwnd), TIMER_NOTICE_FINISH);
+            crate::notification::finish_hide();
             LRESULT(0)
         }
         WM_ENDSESSION => {

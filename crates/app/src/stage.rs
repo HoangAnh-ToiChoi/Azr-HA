@@ -50,9 +50,14 @@ const T_HIDE: usize = 5;
 const T_PEEK: usize = 6;
 const T_FLYEND: usize = 7;
 const T_LIVE: usize = 8;
+const LIVE_FRAME_INTERVAL_MS: u32 = 500;
 const T_MIN: usize = 9;
 /// Starts live previews one card per tick, after the strip is drawn.
 const T_LIVE_SYNC: usize = 10;
+
+fn strip_interaction_locked(flying: bool, foreground_handoff: bool, reflowing: bool) -> bool {
+    flying || foreground_handoff || reflowing
+}
 
 const TILT_HOVER: f32 = 8.0;
 
@@ -77,6 +82,10 @@ struct StripUi {
     tracking: bool,
     shown: bool,
     right: bool,
+    /// While rows are moving, their final rectangles are not their visible hit
+    /// targets yet. Ignore clicks until the queue settles rather than replaying
+    /// stale coordinates against a different app.
+    reflow_until: Option<std::time::Instant>,
 }
 
 struct Fly {
@@ -126,6 +135,7 @@ struct St {
     gfx: Option<Gfx>,
     live_gfx: Option<Gfx>,
     live: HashMap<String, Capture>,
+    live_gfx_opening: Option<Receiver<windows_core::Result<azr_ui::gfx::HardwareDevice>>>,
     /// Windows that refused a live capture: not tried again while parked.
     live_refused: Vec<isize>,
     /// The capture being opened off the UI thread: (app, window, answer).
@@ -140,6 +150,16 @@ struct St {
     shots: HashMap<String, Bitmap>,
     /// GPU copies of `shots`, so a rebuild does not upload every card again.
     shot_surf: HashMap<String, (u64, windows::UI::Composition::CompositionDrawingSurface)>,
+    /// Rendered title textures survive queue reflows; text rasterization and
+    /// upload are slow enough to make a minimize visibly pause on first use.
+    title_surf: HashMap<
+        (String, i32, i32),
+        (
+            windows::UI::Composition::CompositionDrawingSurface,
+            i32,
+            i32,
+        ),
+    >,
     shot_worker: Option<ShotWorker>,
     shot_pending: HashMap<String, isize>,
     /// Windows whose pre-park capture came back blank: not retried.
@@ -155,6 +175,9 @@ struct St {
     edge: Option<crate::strip::Strip>,
     fly: Option<Fly>,
     dying: Option<Popup>,
+    /// The departing fly image stays visible until the restored HWND is
+    /// foregrounded, so Stage does not expose the desktop during the handoff.
+    front_pending: Option<isize>,
     /// The last fly window, kept hidden for the next fly: making a
     /// full-screen window costs 8-10 ms at the start of every slide.
     fly_spare: Option<Popup>,
@@ -301,6 +324,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
             Some(hi),
             None,
         )?;
+        winops::init(hwnd.0 as isize);
         ST.with(|c| {
             *c.borrow_mut() = Some(St {
                 ctl: hwnd,
@@ -308,6 +332,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 gfx: None,
                 live_gfx: None,
                 live: HashMap::new(),
+                live_gfx_opening: None,
                 live_refused: Vec::new(),
                 live_opening: None,
                 active: false,
@@ -315,6 +340,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 parked: adopted,
                 shots: HashMap::new(),
                 shot_surf: HashMap::new(),
+                title_surf: HashMap::new(),
                 shot_worker: None,
                 shot_pending: HashMap::new(),
                 no_shot: Default::default(),
@@ -327,6 +353,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 repark_tried: Vec::new(),
                 last_reconcile_ms: None,
                 dying: None,
+                front_pending: None,
                 fly_spare: None,
                 hold: Vec::new(),
                 sig: String::new(),
@@ -515,6 +542,10 @@ pub fn bring_if_queued(path: &str) -> bool {
 /// A window was minimized or closed at this tick (ms): the focus change that
 /// follows is Windows' choice, not the user's.
 static DISTURBED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Windows can heavily coalesce UI timers in battery saver mode. Keep the
+/// automatic-focus filter active long enough for the delayed foreground event;
+/// a real click/key after minimizing still passes via `input_is_intent`.
+const AUTO_FOCUS_GUARD_MS: u64 = 10_000;
 
 fn tick_ms() -> u64 {
     std::time::SystemTime::now()
@@ -693,9 +724,9 @@ impl St {
         self.apply_icons();
         unsafe {
             SetTimer(Some(self.ctl), T_SHOT, 3000, None);
-            // 5 frames/s keeps live cards current while limiting per-window
-            // frame copies and their CPU/GPU cost on high-DPI desktops.
-            SetTimer(Some(self.ctl), T_LIVE, 200, None);
+            // About 3 frames/s keeps live cards current while reducing frame
+            // copies and their CPU/GPU cost on high-DPI desktops.
+            SetTimer(Some(self.ctl), T_LIVE, LIVE_FRAME_INTERVAL_MS, None);
             // Live previews on: make their GPU device now (~90 ms, once) while
             // nothing animates, not on the first minimize.
             if prefs::get().stage_live {
@@ -725,6 +756,7 @@ impl St {
             let _ = KillTimer(Some(self.ctl), T_LIVE);
         }
         self.live.clear();
+        self.live_gfx_opening = None;
         self.live_opening = None;
         self.live_gfx = None;
         self.finish_fly();
@@ -742,6 +774,7 @@ impl St {
         winops::flush();
         self.destroy_strip();
         self.shots.clear();
+        self.title_surf.clear();
         self.min.pending.clear();
         self.min.to_park.clear();
         self.min.capture_pending.clear();
@@ -759,8 +792,19 @@ impl St {
     }
 
     fn destroy_strip(&mut self) {
-        self.release_live_previews();
+        // Remove the no-longer-needed desktop surface before releasing capture
+        // sessions and GPU objects; their final COM releases can take a frame.
+        if let Some(strip) = &self.strip {
+            strip.popup.hide();
+        }
+        // There is no strip to restore a still image onto, so skip rebinding
+        // every live brush before dropping its capture session.
+        self.live.clear();
+        self.live_gfx_opening = None;
+        self.live_opening = None;
+        self.live_gfx = None;
         self.shot_surf.clear();
+        self.title_surf.clear();
         self.edge = None;
         if let Some(s) = self.strip.take() {
             let h = s.popup.hwnd;
@@ -841,6 +885,9 @@ impl St {
             age_ms,
         });
         let matched = rules::intent_matches(intent.as_ref(), fg, Some(&app));
+        let disturbance = disturbance_age_ms();
+        let input_after_disturbance =
+            rules::input_is_intent(focus::last_input_age_ms(), disturbance);
         let facts = Fg {
             managed: !app.is_empty()
                 && !excluded(&app)
@@ -848,9 +895,25 @@ impl St {
             parked,
             in_current: self.model.current.contains(&app),
             on_screen: !parked && !focus::is_minimized(fg),
-            recent_input: parked
-                && rules::input_is_intent(focus::last_input_age_ms(), disturbance_age_ms()),
+            recent_input: parked && input_after_disturbance,
         };
+        // Windows may select another visible app automatically when the user
+        // minimizes or closes the foreground app. Do not treat that fallback
+        // focus as a Stage switch; a later click/key or an Azr intent still is.
+        if !matched
+            && facts.managed
+            && !facts.parked
+            && !facts.in_current
+            && facts.on_screen
+            && disturbance.is_some_and(|age| age <= AUTO_FOCUS_GUARD_MS)
+            && !input_after_disturbance
+        {
+            log::line(
+                "stage",
+                &format!("foreground tự đổi sau minimize/close, bỏ qua app={app}"),
+            );
+            return;
+        }
         // Only an Azr action (Dock, card, Alt+Tab, Launchpad) counts: mouse moves
         // and the click that closed the game must not tidy the screen.
         let explicit = matched;
@@ -1038,12 +1101,16 @@ impl St {
         let mut outs: Vec<(String, Rect)> = std::mem::take(&mut self.min.outs);
         let media_on = prefs::get().stage_media;
         let split = self.model.split_windows();
+        let resume_span = crate::stall::Span::new("apply.loop.resume");
         for app in &ch.show {
             for ids in take_paused(Some(app)) {
                 azr_platform::media::resume_ids(ids);
             }
         }
+        drop(resume_span);
+        let park_span = crate::stall::Span::new("apply.loop.park");
         for app in &ch.park {
+            let _app_span = crate::stall::Span::new("apply.loop.app");
             if excluded(app) {
                 continue;
             }
@@ -1067,6 +1134,7 @@ impl St {
             // One picture per card: its first window still on screen.
             let mut card_shot = false;
             for w in wins.iter().filter(|w| Self::owns(app, w, &split)) {
+                let _window_span = crate::stall::Span::new("apply.loop.window");
                 if focus::is_minimized(w.hwnd)
                     || unsafe { IsHungAppWindow(HWND(w.hwnd as *mut _)).as_bool() }
                     || park::is_parked(w.hwnd)
@@ -1102,6 +1170,7 @@ impl St {
                 winops::send(self.ctl.0 as isize, winops::Op::Park(w.hwnd, app.clone()));
             }
         }
+        drop(park_span);
         self.prefetch_icons();
         let tail = crate::stall::Span::new("apply.tail");
         self.dock_apps(&ch.minimize, wins);
@@ -1147,6 +1216,7 @@ impl St {
         if !fly_in {
             self.unpark_apps(&ch.show);
             if activate != 0 {
+                self.front_pending = Some(activate);
                 winops::send(self.ctl.0 as isize, winops::Op::Front(activate));
             }
         }
@@ -1183,6 +1253,11 @@ impl St {
 
     fn start_fly(&mut self, items: Vec<(Bitmap, Rect, Rect)>, show: Vec<String>, activate: isize) {
         let _span = crate::stall::Span::new("start_fly");
+        // A new flight supersedes any incomplete foreground handoff. Reuse the
+        // old popup only after hiding and clearing it, or two full-screen
+        // composition windows can overlap and leave a dark surface behind.
+        self.front_pending = None;
+        self.kill_dying();
         let comp = self.comp.clone();
         if self.gfx.is_none() {
             self.gfx = Gfx::shared(&comp).ok();
@@ -1319,6 +1394,7 @@ impl St {
             self.reveal_hold();
             self.unpark_apps(&f.show);
             if f.activate != 0 {
+                self.front_pending = Some(f.activate);
                 winops::send(self.ctl.0 as isize, winops::Op::Front(f.activate));
             }
             if let Some(old) = self.dying.take() {
@@ -1328,13 +1404,39 @@ impl St {
                     let _ = DestroyWindow(h);
                 }
             }
-            // hide at once: a stale sprite must never linger over the screen
-            let _ = f.popup.root().SetOpacity(0.0);
-            f.popup.hide();
+            // Keep the final fly frame over the desktop until the real window
+            // has been restored and foregrounded. The worker may need a few
+            // message turns to unpark it and return WM_FRONT.
+            if f.activate == 0 {
+                let _ = f.popup.root().SetOpacity(0.0);
+                f.popup.hide();
+            }
             self.dying = Some(f.popup);
             unsafe {
-                SetTimer(Some(self.ctl), T_FLYEND, 180, None);
+                SetTimer(
+                    Some(self.ctl),
+                    T_FLYEND,
+                    if f.activate == 0 { 180 } else { 1500 },
+                    None,
+                );
             }
+        }
+    }
+
+    fn finish_front_handoff(&mut self, target: Option<isize>) {
+        if self.front_pending.is_none() || target.is_some_and(|h| self.front_pending != Some(h)) {
+            return;
+        }
+        self.front_pending = None;
+        unsafe {
+            let _ = KillTimer(Some(self.ctl), T_FLYEND);
+        }
+        if let Some(popup) = self.dying.as_ref() {
+            let _ = popup.root().SetOpacity(0.0);
+            popup.hide();
+        }
+        unsafe {
+            SetTimer(Some(self.ctl), T_FLYEND, 180, None);
         }
     }
 
@@ -1343,6 +1445,8 @@ impl St {
             let _ = KillTimer(Some(self.ctl), T_FLYEND);
         }
         if let Some(old) = self.dying.take() {
+            let _ = old.root().SetOpacity(0.0);
+            old.hide();
             if self.active && self.fly_spare.is_none() {
                 if let Ok(k) = old.content.Children() {
                     let _ = k.RemoveAll();
@@ -1356,6 +1460,7 @@ impl St {
                 }
             }
         }
+        self.front_pending = None;
         if !self.active {
             if let Some(spare) = self.fly_spare.take() {
                 let h = spare.hwnd;
@@ -1428,6 +1533,7 @@ impl St {
             tracking: false,
             shown: true,
             right: false,
+            reflow_until: None,
         });
         self.edge = crate::strip::Strip::new(self.ctl, WM_EDGE_IN, WM_EDGE_OUT).ok();
         true
@@ -1486,6 +1592,8 @@ impl St {
         let shots = &self.shots;
         let surf_cache = &mut self.shot_surf;
         surf_cache.retain(|a, _| groups.iter().any(|g| g.contains(a)));
+        let title_cache = &mut self.title_surf;
+        title_cache.retain(|(a, _, _), _| groups.iter().any(|g| g.first() == Some(a)));
         let hold = self.hold.clone();
         let Some(gfx) = self.gfx.as_ref() else { return };
         let Some(strip) = self.strip.as_mut() else {
@@ -1510,22 +1618,23 @@ impl St {
         strip.right = right;
         let slot_h = th_max + 22.0 * dpi;
         let n = groups.len() as f32;
+        let tail = if cfg.stage_titles { 22.0 * dpi } else { 0.0 };
         let mut total = n * slot_h + (n - 1.0) * gap;
         let mut scale = 1.0;
-        let avail = sh as f32 - 120.0 * dpi;
-        if total > avail {
-            scale = avail / total;
-            total = avail;
+        let avail = (sh as f32 - 120.0 * dpi).max(1.0);
+        if total + tail > avail {
+            scale = ((avail - tail).max(1.0) / total.max(1.0)).clamp(0.05, 1.0);
+            total *= scale;
         }
         let (slot_h, gap, tw, th_max) = (slot_h * scale, gap * scale, tw * scale, th_max * scale);
-        let y0 = ((sh as f32 - total) / 2.0).max(40.0 * dpi);
+        let tail = if cfg.stage_titles { 22.0 * dpi } else { 0.0 };
+        let content_h = total + tail;
+        let y0 = ((sh as f32 - content_h) / 2.0).clamp(0.0, (sh as f32 - content_h).max(0.0));
         let pad = 26.0 * dpi;
         let px = if right { sw - strip.w as i32 } else { 0 };
-        // Room below the last card for its title, which now sits under the card.
-        let tail = if cfg.stage_titles { 22.0 * dpi } else { 0.0 };
         let _ = strip
             .popup
-            .set_rect(px, y0 as i32, strip.w as i32, (total + tail).ceil() as i32);
+            .set_rect(px, y0 as i32, strip.w as i32, content_h.ceil() as i32);
         let card_x = if right { strip.w - pad - tw } else { pad };
         let show_titles = cfg.stage_titles;
         let _ = strip.popup.panel.set_rect(0.0, 0.0, 0.0, 0.0);
@@ -1534,6 +1643,10 @@ impl St {
         }
         strip.slots.clear();
         let mut go = |strip: &mut StripUi| -> windows_core::Result<()> {
+            let reflowing = groups.iter().enumerate().any(|(i, g)| {
+                let sy = i as f32 * (slot_h + gap);
+                prev.get(&g[0]).is_some_and(|py| (*py - sy).abs() > 0.5)
+            });
             for (i, g) in groups.iter().enumerate() {
                 let sy = i as f32 * (slot_h + gap);
                 let cont = comp.CreateContainerVisual()?;
@@ -1652,9 +1765,13 @@ impl St {
                 }
                 let mut label = None;
                 if show_titles {
-                    if let Some((surf, lw, lh)) =
-                        title_surface(gfx, &g[0], (11.0 * dpi) as i32, tw as i32)
-                    {
+                    let title_key = (g[0].clone(), (11.0 * dpi) as i32, tw as i32);
+                    let rendered = title_cache.get(&title_key).cloned().or_else(|| {
+                        let value = title_surface(gfx, &g[0], title_key.1, title_key.2)?;
+                        title_cache.insert(title_key, value.clone());
+                        Some(value)
+                    });
+                    if let Some((surf, lw, lh)) = rendered {
                         let br = comp.CreateSurfaceBrushWithSurface(&surf)?;
                         br.SetStretch(CompositionStretch::None)?;
                         let v = comp.CreateSpriteVisual()?;
@@ -1729,6 +1846,9 @@ impl St {
                     label,
                 });
             }
+            strip.reflow_until = reflowing.then(|| {
+                std::time::Instant::now() + std::time::Duration::from_millis(slide_ms as u64)
+            });
             Ok(())
         };
         let go_span = crate::stall::Span::new("rebuild.visuals");
@@ -1757,37 +1877,85 @@ impl St {
     }
 
     fn sync_live(&mut self) {
-        if !prefs::get().stage_live
-            || !capture::supported()
-            || !self.strip.as_ref().is_some_and(|strip| strip.shown)
-        {
+        if !prefs::get().stage_live || !capture::supported() {
             // Still pictures: release the captures and the GPU device they need.
             self.release_live_previews();
             return;
         }
         // A global cap keeps the number of full-resolution capture surfaces
         // bounded even when a group contains several windows.
-        let wanted: Vec<String> = self
-            .model
-            .strip
-            .iter()
-            .flat_map(|group| group.iter().cloned())
-            .take(3)
-            .collect();
+        let strip_shown = self.strip.as_ref().is_some_and(|strip| strip.shown);
+        let wanted: Vec<String> = if strip_shown {
+            self.model
+                .strip
+                .iter()
+                .flat_map(|group| group.iter().cloned())
+                .take(3)
+                .collect()
+        } else {
+            Vec::new()
+        };
         if wanted.is_empty() {
-            self.release_live_previews();
+            // Keep the prepared live-preview device warm while Stage is on.
+            // Otherwise the first minimize drops the startup worker result
+            // and attaches a new graphics device during the user's action.
+            self.live.clear();
+            self.live_opening = None;
+        }
+        // Creating the capture device can take tens of milliseconds on the
+        // UI thread. Keep that work out of the fly animation and its HWND
+        // handoff so a preview refresh cannot freeze the window at the center.
+        let reflowing = self.strip.as_ref().is_some_and(|strip| {
+            strip
+                .reflow_until
+                .is_some_and(|until| until > std::time::Instant::now())
+        });
+        if self.fly.is_some() || self.front_pending.is_some() || reflowing {
+            unsafe {
+                SetTimer(Some(self.ctl), T_LIVE_SYNC, 100, None);
+            }
             return;
         }
         self.live.retain(|a, _| wanted.contains(a));
         if self.live_gfx.is_none() {
-            let _s = crate::stall::Span::new("live.gfx");
-            self.live_gfx = Gfx::new_hardware(&self.comp)
-                .ok()
-                .or_else(|| Gfx::shared(&self.comp).ok());
-            // The GPU device is a tick of its own; captures follow.
-            unsafe {
-                SetTimer(Some(self.ctl), T_LIVE_SYNC, 30, None);
+            if let Some(rx) = self.live_gfx_opening.take() {
+                match rx.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => {
+                        self.live_gfx_opening = Some(rx);
+                        unsafe {
+                            SetTimer(Some(self.ctl), T_LIVE_SYNC, 30, None);
+                        }
+                        return;
+                    }
+                    Ok(Ok(prepared)) => {
+                        let _s = crate::stall::Span::new("live.gfx.attach");
+                        self.live_gfx = Gfx::from_hardware(&self.comp, prepared).ok();
+                    }
+                    Ok(Err(e)) => {
+                        log::line("stage", &format!("live GPU không khả dụng: {e}"));
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        log::line("stage", "worker tạo live GPU đã dừng");
+                    }
+                }
+                if self.live_gfx.is_none() {
+                    self.live_gfx = self.gfx.clone();
+                }
+            } else {
+                self.live_gfx_opening = Gfx::hardware_on_worker().ok();
+                if self.live_gfx_opening.is_some() {
+                    unsafe {
+                        SetTimer(Some(self.ctl), T_LIVE_SYNC, 30, None);
+                    }
+                    return;
+                }
+                self.live_gfx = self.gfx.clone();
             }
+            if self.live_gfx.is_none() {
+                return;
+            }
+        }
+        if wanted.is_empty() {
             return;
         }
         let Some(lg) = self.live_gfx.as_ref() else {
@@ -1863,8 +2031,32 @@ impl St {
             }
         }
         self.live.clear();
+        self.live_gfx_opening = None;
         self.live_opening = None;
         self.live_gfx = None;
+    }
+
+    fn activate_strip_at(&mut self, x: f32, y: f32, shift: bool) {
+        let apps = self.strip.as_ref().and_then(|strip| {
+            strip
+                .slots
+                .iter()
+                .find(|slot| {
+                    x >= slot.rect.0 - 8.0
+                        && x < slot.rect.0 + slot.rect.2 + 8.0
+                        && y >= slot.rect.1
+                        && y < slot.rect.1 + slot.rect.3
+                })
+                .map(|slot| slot.apps.clone())
+        });
+        let Some(apps) = apps else { return };
+        if shift {
+            let ch = self.model.add_to_stage(&apps[0]);
+            let wins = stage_windows();
+            self.apply(ch, &wins, 0);
+        } else {
+            self.focus_app(&apps[0], 0);
+        }
     }
 
     /// Windows refused a live capture of this window (System Information
@@ -2264,7 +2456,9 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_MIN => minimize::on_message(wp.0 as isize),
         WM_PARKED => minimize::on_parked(),
         WM_FRONT => {
-            focus::force_foreground(wp.0 as isize);
+            let target = wp.0 as isize;
+            focus::force_foreground(target);
+            with(|s| s.finish_front_handoff(Some(target)));
             LRESULT(0)
         }
         WM_FG => {
@@ -2317,7 +2511,13 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     });
                 }
                 T_FLYEND => {
-                    with(|s| s.kill_dying());
+                    with(|s| {
+                        if s.front_pending.is_some() {
+                            s.finish_front_handoff(None);
+                        } else {
+                            s.kill_dying();
+                        }
+                    });
                 }
                 T_LIVE_SYNC => {
                     let _ = KillTimer(Some(hwnd), T_LIVE_SYNC);
@@ -2398,6 +2598,14 @@ unsafe extern "system" fn strip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
     match msg {
         WM_MOUSEMOVE => {
             with(|s| {
+                let reflowing = s.strip.as_ref().is_some_and(|st| {
+                    st.reflow_until
+                        .is_some_and(|until| until > std::time::Instant::now())
+                });
+                if strip_interaction_locked(s.fly.is_some(), s.front_pending.is_some(), reflowing) {
+                    s.set_hover(None);
+                    return;
+                }
                 let Some(st) = s.strip.as_mut() else { return };
                 if !st.tracking {
                     let mut t = TRACKMOUSEEVENT {
@@ -2434,30 +2642,38 @@ unsafe extern "system" fn strip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         }
         WM_LBUTTONUP => {
             with(|s| {
-                let Some(st) = s.strip.as_ref() else { return };
-                let Some(sl) = st.slots.iter().find(|sl| {
-                    x >= sl.rect.0 - 8.0
-                        && x < sl.rect.0 + sl.rect.2 + 8.0
-                        && y >= sl.rect.1
-                        && y < sl.rect.1 + sl.rect.3
-                }) else {
+                // A queued app may still be flying in or waiting for Windows
+                // to hand it the foreground. Ignore further strip clicks
+                // until that handoff finishes so a second click cannot start
+                // another restore from stale row visuals.
+                let reflowing = s.strip.as_ref().is_some_and(|st| {
+                    st.reflow_until
+                        .is_some_and(|until| until > std::time::Instant::now())
+                });
+                if strip_interaction_locked(s.fly.is_some(), s.front_pending.is_some(), reflowing) {
                     return;
-                };
+                }
                 let shift = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(
                     windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32,
                 ) < 0;
-                let apps = sl.apps.clone();
-                if shift {
-                    let ch = s.model.add_to_stage(&apps[0]);
-                    let wins = stage_windows();
-                    s.apply(ch, &wins, 0);
-                } else {
-                    s.focus_app(&apps[0], 0);
-                }
+                s.activate_strip_at(x, y, shift);
             });
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod rapid_restore_tests {
+    use super::strip_interaction_locked;
+
+    #[test]
+    fn stage_strip_locks_input_during_flight_handoff_and_reflow() {
+        assert!(strip_interaction_locked(true, false, false));
+        assert!(strip_interaction_locked(false, true, false));
+        assert!(strip_interaction_locked(false, false, true));
+        assert!(!strip_interaction_locked(false, false, false));
     }
 }

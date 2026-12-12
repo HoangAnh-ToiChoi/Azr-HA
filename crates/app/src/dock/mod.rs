@@ -50,6 +50,7 @@ const WM_DOCK_SWITCHING: u32 = WM_APP + 99;
 const WM_DOCK_RECENT_DOCS: u32 = WM_APP + 180;
 const STRIP_ENTER: u32 = WM_APP + 5;
 const STRIP_LEAVE: u32 = WM_APP + 6;
+const WM_TRASH_READY: u32 = WM_APP + 116;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_POWERBROADCAST: u32 = 0x0218;
@@ -206,6 +207,7 @@ pub struct Dock {
     surfaces: HashMap<String, CompositionDrawingSurface>,
     requested: HashSet<String>,
     trash_full: bool,
+    trash_check_pending: bool,
     worker: icons::Worker,
     plates: bool,
 
@@ -512,7 +514,8 @@ impl Dock {
                 },
                 surfaces: HashMap::new(),
                 requested: HashSet::new(),
-                trash_full: azr_platform::recycle::is_full(),
+                trash_full: false,
+                trash_check_pending: false,
                 worker,
                 plates: crate::prefs::get().dock_plates,
                 tracking: false,
@@ -571,7 +574,7 @@ impl Dock {
                 }
             });
             timer(hwnd, TIMER_START, 1600);
-            timer(hwnd, TIMER_TRASH, TRASH_POLL_MS);
+            timer(hwnd, TIMER_TRASH, 100);
             log::line("dock", &format!("dibuat tier={tier:?} mode={mode:?}"));
             Ok(hwnd)
         }
@@ -2257,11 +2260,22 @@ impl Dock {
         let mut changed = false;
         for it in items.iter_mut().filter(|i| i.pinned) {
             if it.running() {
-                for p in self
+                let unique_named_pin = self
                     .pins
-                    .iter_mut()
-                    .filter(|p| key_of(&p.path) == it.key && p.path != it.path)
-                {
+                    .iter()
+                    .filter(|p| p.name.trim().eq_ignore_ascii_case(it.name.trim()))
+                    .count()
+                    == 1;
+                for p in self.pins.iter_mut().filter(|p| {
+                    (key_of(&p.path) == it.key
+                        || (unique_named_pin
+                            && it
+                                .path
+                                .to_ascii_lowercase()
+                                .starts_with(r"shell:appsfolder\")
+                            && p.name.trim().eq_ignore_ascii_case(it.name.trim())))
+                        && p.path != it.path
+                }) {
                     p.path = it.path.clone();
                     changed = true;
                 }
@@ -2662,16 +2676,34 @@ impl Dock {
             }
             TIMER_RECONF => self.on_reconfigure(),
             TIMER_TRASH => {
-                if !self.fullscreen {
-                    let full = azr_platform::recycle::is_full();
-                    if full != self.trash_full {
-                        self.trash_full = full;
-                        self.update_trash_icon();
-                    }
-                }
+                self.check_trash_async();
                 timer(self.hwnd, TIMER_TRASH, TRASH_POLL_MS);
             }
             _ => {}
+        }
+    }
+
+    fn check_trash_async(&mut self) {
+        if self.trash_check_pending {
+            return;
+        }
+        self.trash_check_pending = true;
+        let hwnd = self.hwnd.0 as isize;
+        let result = std::thread::Builder::new()
+            .name("azr-trash-status".into())
+            .spawn(move || {
+                let full = azr_platform::recycle::is_full();
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd as *mut _)),
+                        WM_TRASH_READY,
+                        WPARAM(full as usize),
+                        LPARAM(0),
+                    );
+                }
+            });
+        if result.is_err() {
+            self.trash_check_pending = false;
         }
     }
 
@@ -2792,6 +2824,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_ICONS => {
             with_dock(hwnd, |d| d.on_icons());
+            LRESULT(0)
+        }
+        WM_TRASH_READY => {
+            with_dock(hwnd, |d| {
+                d.trash_check_pending = false;
+                let full = wp.0 != 0;
+                if !d.fullscreen && full != d.trash_full {
+                    d.trash_full = full;
+                    d.update_trash_icon();
+                }
+            });
             LRESULT(0)
         }
         WM_APPBAR_SYNC => {

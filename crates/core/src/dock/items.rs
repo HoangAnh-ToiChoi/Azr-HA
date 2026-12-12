@@ -83,6 +83,27 @@ fn display_name(w: &Win) -> String {
     name_from_path(&w.path)
 }
 
+/// A pinned classic executable can later be exposed by Windows through its
+/// AppsFolder identity. Reuse that identity only if it maps to one distinct
+/// shell app.
+fn shell_alias<'a>(pin: &Pin, wins: &'a [Win]) -> Option<&'a Win> {
+    let mut found: Option<&Win> = None;
+    for win in wins.iter().filter(|win| {
+        win.path
+            .to_ascii_lowercase()
+            .starts_with(r"shell:appsfolder\")
+            && display_name(win)
+                .trim()
+                .eq_ignore_ascii_case(pin.name.trim())
+    }) {
+        if found.is_some_and(|prev| key_of(&prev.path) != key_of(&win.path)) {
+            return None;
+        }
+        found = Some(win);
+    }
+    found
+}
+
 pub fn name_from_path(path: &str) -> String {
     let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
     let stem = match file.rsplit_once('.') {
@@ -108,12 +129,17 @@ pub fn merge(
     let mut pinned_keys = std::collections::HashSet::new();
     let mut items: Vec<Item> = pins
         .iter()
-        .map(|p| Item {
-            key: key_of(&p.path),
-            name: p.name.clone(),
-            path: p.path.clone(),
-            pinned: true,
-            hwnds: vec![],
+        .map(|p| {
+            let path = shell_alias(p, wins)
+                .map(|win| win.path.clone())
+                .unwrap_or_else(|| p.path.clone());
+            Item {
+                key: key_of(&path),
+                name: p.name.clone(),
+                path,
+                pinned: true,
+                hwnds: vec![],
+            }
         })
         .filter(|i| pinned_keys.insert(i.key.clone()))
         .collect();

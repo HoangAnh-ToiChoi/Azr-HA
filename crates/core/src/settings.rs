@@ -382,6 +382,8 @@ pub struct Settings {
     pub stage_sequential: bool,
     /// Azr's own volume/brightness popup (top center) replaces Windows' one.
     pub hud_custom: bool,
+    /// Show Azr-owned update notices. Windows and other app notifications remain Shell-managed.
+    pub azr_update_notice: bool,
     /// Win+A opens Azr's Control Center instead of Windows Quick Settings.
     pub win_a_cc: bool,
     /// Control Center background: 0 today's look, 1 dark glass, 2 solid dark, 3 light.
@@ -490,6 +492,7 @@ impl Default for Settings {
             notch_glance_media: false,
             stage_sequential: false,
             hud_custom: false,
+            azr_update_notice: true,
             win_a_cc: false,
             cc_style: 0,
             stage_tilt: false,
@@ -587,12 +590,13 @@ impl Settings {
                         s.stage_overflow_to_dock = b;
                     }
                 }
-                "hud_custom" | "win_a_cc" | "stage_tilt" | "stage_live" | "win_v_azr"
-                | "hide_snap_bar" | "admin_games" => {
+                "hud_custom" | "azr_update_notice" | "win_a_cc" | "stage_tilt" | "stage_live"
+                | "win_v_azr" | "hide_snap_bar" | "admin_games" => {
                     if let Some(b) = parse_bool(v) {
                         match k {
                             "hide_snap_bar" => s.hide_snap_bar = b,
                             "hud_custom" => s.hud_custom = b,
+                            "azr_update_notice" => s.azr_update_notice = b,
                             "win_a_cc" => s.win_a_cc = b,
                             "win_v_azr" => s.win_v_azr = b,
                             "stage_live" => s.stage_live = b,
@@ -1101,6 +1105,7 @@ stage_sequential={}
         ));
         text.push_str(&format!(
             "hud_custom={}
+azr_update_notice={}
 win_a_cc={}
 cc_style={}
 stage_tilt={}
@@ -1110,6 +1115,7 @@ hide_snap_bar={}
 admin_games={}
 ",
             self.hud_custom,
+            self.azr_update_notice,
             self.win_a_cc,
             self.cc_style,
             self.stage_tilt,
@@ -1768,6 +1774,7 @@ mod operation_option_tests {
     fn new_install_gets_azr_volume_popup_win_a_and_glass_control_center() {
         let s = Settings::first_launch();
         assert!(s.hud_custom && s.win_a_cc && s.win_v_azr && s.clipboard_history);
+        assert!(s.azr_update_notice);
         assert!(
             s.hide_snap_bar,
             "drag-to-top snap bar hidden for new installs"
@@ -1781,15 +1788,21 @@ mod operation_option_tests {
         assert!(!s.stage_tilt, "Window manager page stays upstream");
         let old = Settings::parse("");
         assert!(!old.hud_custom && !old.win_a_cc && !old.stage_tilt && !old.win_v_azr);
+        assert!(
+            old.azr_update_notice,
+            "update notices stay enabled by default"
+        );
         assert_eq!(old.cc_style, 0, "existing users keep today's look");
         let t = Settings::parse(
             "hud_custom=true
+azr_update_notice=false
 win_a_cc=true
 cc_style=3
 stage_tilt=true
 ",
         );
         assert!(t.hud_custom && t.win_a_cc && t.stage_tilt);
+        assert!(!t.azr_update_notice);
 
         assert_eq!(t.cc_style, 3);
         assert_eq!(Settings::parse("cc_style=9").cc_style, 3, "clamped");

@@ -1,4 +1,4 @@
-# Danh sách kiểm hồi quy (lỗi đã sửa không được quay lại)
+﻿# Danh sách kiểm hồi quy (lỗi đã sửa không được quay lại)
 
 Mỗi lỗi sếp từng báo có một dòng ở đây, kèm **cái gì chứng minh nó không quay lại**.
 Sửa lỗi mới → thêm một dòng (test tên theo tình huống, hoặc phép đo của cổng kiểm).
@@ -58,3 +58,6 @@ Trước khi cài: `cargo test --locked --workspace` xanh **và** `scripts/insta
 | Chrome 2 cửa sổ, bấm thu nhỏ một cái thì cả hai cùng vào hàng phải | Tuỳ chọn "Thu nhỏ một trong nhiều cửa sổ: Chỉ cửa sổ đó" (mặc định Cả app): thẻ riêng `<app>#<hwnd>` (`stage::minimize_key`, `card_owns`) | `crates/core/tests/stage_window_cards.rs` + **kiểm tay**: 2 cửa sổ Chrome, thu nhỏ một, cái kia ở yên; tắt tuỳ chọn thì như cũ |
 | Hết trận LoL, mọi cửa sổ cùng bay vào hàng phải | Stage bật lại sau game giữ nguyên cửa sổ trên màn hình; cửa sổ tự lên trước (client LoL tự bung) được nhận vào màn hình, chỉ lần chuyển của người dùng mới dọn (`Stage::resume_quiet`, `quiet_observe`) | `crates/core/tests/stage_after_game.rs` + **kiểm tay**: hết trận, cửa sổ đứng yên |
 | Hết trận bấm LoL trên Dock không hiện client (cửa sổ kẹt ngoài màn hình, Stage không có trong sổ) | Bấm Dock/thẻ/Alt+Tab vào cửa sổ kẹt thì kéo về giữa màn hình, log `stage: rescued` (`rescue_needed`, `park::rescue`) | `a_window_stuck_off_screen_without_a_record_is_brought_back` + **kiểm tay** |
+
+| Bấm liên tiếp thẻ Stage lúc cửa sổ vừa trượt vào | test named repeated_stage_clicks_are_ignored_until_the_restore_handoff_finishes; kiểm tay: đợi cửa sổ vào màn hình rồi bấm thẻ cuối 3–5 lần, không app khác nhảy lên |
+| Kéo thanh sáng/âm lượng bị trễ hoặc thumb vượt vị trí click | kiểm tay: click gần hai đầu và kéo nhanh; thanh dừng đúng vị trí, giá trị cuối không bị lệnh cũ ghi đè |

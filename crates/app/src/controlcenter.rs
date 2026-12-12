@@ -2096,9 +2096,11 @@ impl Cc {
         let Some(m) = p.mods.get(i) else { return };
         let Some(t) = m.track else { return };
         let frac = if m.vertical {
-            (1.0 - (y - t.1) / t.3).clamp(0.0, 1.0)
+            let travel = (t.3 - KNOB.0 * p.dpi).max(1.0);
+            (1.0 - (y - t.1 - KNOB.0 * p.dpi / 2.0) / travel).clamp(0.0, 1.0)
         } else {
-            ((x - t.0) / t.2).clamp(0.0, 1.0)
+            let travel = (t.2 - KNOB.0 * p.dpi).max(1.0);
+            ((x - t.0 - KNOB.0 * p.dpi / 2.0) / travel).clamp(0.0, 1.0)
         };
         if let Some(f) = &m.fill {
             if m.vertical {
@@ -2919,6 +2921,12 @@ impl Cc {
 
     fn update_values(&mut self) {
         let Some(p) = self.panel.as_ref() else { return };
+        // The system mixer can report the new level a little later than the
+        // pointer. Never let a delayed value notification pull the thumb back
+        // while the user is still dragging it.
+        if p.slider.is_some() {
+            return;
+        }
         for m in &p.mods {
             if let (Some(t), Some(f)) = (m.track, &m.fill) {
                 let frac = if m.placed.kind == Kind::Display {
@@ -2947,7 +2955,7 @@ pub(crate) fn place_slider(
 ) {
     let th = t.3 - 20.0 * dpi;
     let (kw, kh) = (KNOB.0 * dpi, KNOB.1 * dpi);
-    let kx = (t.0 + t.2 * frac).clamp(t.0 + kw / 2.0, t.0 + t.2 - kw / 2.0);
+    let kx = t.0 + kw / 2.0 + (t.2 - kw).max(0.0) * frac.clamp(0.0, 1.0);
     let cy = t.1 + t.3 / 2.0;
     let _ = fill.SetSize(Vector2 {
         X: (kx - t.0).max(th),
@@ -2966,7 +2974,7 @@ pub(crate) fn place_slider(
 fn place_slider_v(fill: &SpriteVisual, thumb: &[SpriteVisual], t: Rect, frac: f32, dpi: f32) {
     let tw = t.2 - 28.0 * dpi;
     let (kw, kh) = (KNOB.1 * dpi, KNOB.0 * dpi);
-    let ky = (t.1 + t.3 * (1.0 - frac)).clamp(t.1 + kh / 2.0, t.1 + t.3 - kh / 2.0);
+    let ky = t.1 + kh / 2.0 + (t.3 - kh).max(0.0) * (1.0 - frac.clamp(0.0, 1.0));
     let cx = t.0 + t.2 / 2.0;
     let _ = fill.SetOffset(Vector3 {
         X: cx - tw / 2.0,

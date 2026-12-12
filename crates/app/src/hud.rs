@@ -490,25 +490,35 @@ impl Hud {
 
     fn update_values(&mut self, animate: bool) {
         for i in 0..self.bars.len() {
+            // A system-volume notification can arrive behind the pointer while
+            // a drag is still sending newer values. Keep the visual thumb on
+            // the user's latest position until capture ends.
+            if self.dragging == Some(i) {
+                continue;
+            }
             let kind = self.bars[i].kind;
             let Some((level, muted)) = Self::value_of(kind) else {
                 continue;
             };
-            let shown_level = if muted { 0.0 } else { level };
-            let fill_w = Self::track_w(self.dpi) * shown_level;
-            let bar = &self.bars[i];
-            if animate {
-                let f: CompositionObject = bar.fill.cast().unwrap();
-                self.spring(&f, "Size.X", fill_w);
-            } else {
-                let _ = bar.fill.SetSize(Vector2 {
-                    X: fill_w,
-                    Y: 5.0 * self.dpi,
-                });
-            }
+            self.show_level(i, if muted { 0.0 } else { level }, animate);
             let _ = (level, muted, &self.last_glyph, kind);
-            self.update_percent(i, shown_level);
         }
+    }
+
+    fn show_level(&mut self, i: usize, level: f32, animate: bool) {
+        let fill_w = Self::track_w(self.dpi) * level.clamp(0.0, 1.0);
+        let bar = &self.bars[i];
+        if animate {
+            if let Ok(fill) = bar.fill.cast::<CompositionObject>() {
+                self.spring(&fill, "Size.X", fill_w);
+            }
+        } else {
+            let _ = bar.fill.SetSize(Vector2 {
+                X: fill_w,
+                Y: 5.0 * self.dpi,
+            });
+        }
+        self.update_percent(i, level);
     }
 
     /// "42%" at the right end of the bar's title row.
@@ -667,8 +677,11 @@ impl Hud {
         slider::value_at(x, Self::track_x(self.dpi), Self::track_w(self.dpi), false)
     }
 
-    fn apply_drag(&self, i: usize, y: f32) {
+    fn apply_drag(&mut self, i: usize, y: f32) {
         let v = self.value_from_y(y);
+        // Render synchronously with the pointer; the OS service applies the
+        // requested value asynchronously and may notify us a frame later.
+        self.show_level(i, v, false);
         match self.bars[i].kind {
             Kind::Volume => services::set_volume(v),
             Kind::Brightness => services::set_brightness(v),

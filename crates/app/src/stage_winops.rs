@@ -31,9 +31,9 @@ static CTL: AtomicIsize = AtomicIsize::new(0);
 /// Parks done by the worker, waiting for the UI thread.
 static PARKED: Mutex<Vec<(isize, String, Option<park::Parked>)>> = Mutex::new(Vec::new());
 
-pub(super) fn send(ctl: isize, op: Op) {
+fn sender(ctl: isize) -> &'static Mutex<Sender<Op>> {
     CTL.store(ctl, Ordering::Relaxed);
-    let tx = TX.get_or_init(|| {
+    TX.get_or_init(|| {
         let (tx, rx) = channel::<Op>();
         let _ = std::thread::Builder::new()
             .name("azr-winops".into())
@@ -101,7 +101,17 @@ pub(super) fn send(ctl: isize, op: Op) {
                 }
             });
         Mutex::new(tx)
-    });
+    })
+}
+
+/// Start the worker during Stage initialization so the first minimize does
+/// not pay for thread creation on the UI message that begins its animation.
+pub(super) fn init(ctl: isize) {
+    let _ = sender(ctl);
+}
+
+pub(super) fn send(ctl: isize, op: Op) {
+    let tx = sender(ctl);
     let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(op);
 }
 

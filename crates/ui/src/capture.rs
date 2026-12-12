@@ -12,6 +12,10 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::UI::Composition::CompositionDrawingSurface;
 use windows_core::{Interface, Result};
 
+// Stage only needs the newest frame for a small queue thumbnail. One buffer
+// avoids holding a second full-resolution frame for every live capture.
+const FRAME_POOL_BUFFERS: i32 = 1;
+
 /// Asked once: the WinRT activation behind it is slow and the answer never changes.
 pub fn supported() -> bool {
     static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -66,7 +70,7 @@ pub fn open(device: IDirect3DDevice, hwnd: isize) -> Result<Opened> {
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
         &device,
         DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        2,
+        FRAME_POOL_BUFFERS,
         size,
     )?;
     let session = pool.CreateCaptureSession(&item)?;
@@ -149,7 +153,7 @@ impl Capture {
             let _ = self.pool.Recreate(
                 &self.device,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
+                FRAME_POOL_BUFFERS,
                 cs,
             );
             self.size = cs;

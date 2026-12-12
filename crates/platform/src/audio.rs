@@ -277,9 +277,28 @@ pub fn spawn_mixer(notify: impl Fn() + Send + Sync + 'static) -> Mixer {
             let mut controls: Vec<(u32, ISimpleAudioVolume)> = Vec::new();
             let mut next_refresh = std::time::Instant::now();
             let mut switch_failed = false;
+            let mut pending = None;
             loop {
-                match command_rx.recv_timeout(std::time::Duration::from_millis(250)) {
-                    Ok(MixerCmd::SetLevel { pid, level }) => {
+                let command = match pending.take() {
+                    Some(command) => Ok(command),
+                    None => command_rx.recv_timeout(std::time::Duration::from_millis(250)),
+                };
+                match command {
+                    Ok(MixerCmd::SetLevel { pid, mut level }) => {
+                        // The audio worker can be busy refreshing sessions.
+                        // For a drag, apply only its latest queued value.
+                        while let Ok(next) = command_rx.try_recv() {
+                            match next {
+                                MixerCmd::SetLevel {
+                                    pid: next_pid,
+                                    level: next_level,
+                                } if next_pid == pid => level = next_level,
+                                other => {
+                                    pending = Some(other);
+                                    break;
+                                }
+                            }
+                        }
                         for (session_pid, volume) in &controls {
                             if *session_pid == pid {
                                 let v = level.clamp(0.0, 1.0);
@@ -439,7 +458,13 @@ pub fn spawn(notify: impl Fn() + Send + Sync + 'static) -> Audio {
         let mut at = attach(&enumerator, &notify);
         AVAILABLE.store(at.is_some(), Ordering::Relaxed);
         notify();
-        while let Ok(cmd) = rx.recv() {
+        let mut pending = None;
+        loop {
+            let cmd = match pending.take() {
+                Some(cmd) => Ok(cmd),
+                None => rx.recv(),
+            };
+            let Ok(cmd) = cmd else { break };
             match cmd {
                 Cmd::Refresh => {
                     drop(at.take());
@@ -447,7 +472,19 @@ pub fn spawn(notify: impl Fn() + Send + Sync + 'static) -> Audio {
                     AVAILABLE.store(at.is_some(), Ordering::Relaxed);
                     notify();
                 }
-                Cmd::SetLevel(v) => {
+                Cmd::SetLevel(mut v) => {
+                    // Never replay obsolete slider positions if CoreAudio is
+                    // slower than mouse input; preserve ordering for other
+                    // commands by carrying the first one forward.
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            Cmd::SetLevel(value) => v = value,
+                            other => {
+                                pending = Some(other);
+                                break;
+                            }
+                        }
+                    }
                     if let Some(a) = &at {
                         let v = v.clamp(0.0, 1.0);
                         let _ = a.ep.SetMasterVolumeLevelScalar(v, std::ptr::null());

@@ -149,9 +149,27 @@ pub fn spawn(notify: impl Fn() + Send + Sync + 'static) -> Brightness {
             crate::log::line("brightness", "panel tidak mendukung kecerahan WMI");
             return;
         }
-        while let Ok(cmd) = rx.recv() {
+        let mut pending = None;
+        loop {
+            let cmd = match pending.take() {
+                Some(cmd) => Ok(cmd),
+                None => rx.recv(),
+            };
+            let Ok(cmd) = cmd else { break };
             match cmd {
-                Cmd::Set(p) => {
+                Cmd::Set(mut p) => {
+                    // WMI may take longer than a pointer event. Collapse queued
+                    // drag updates to the newest level instead of replaying
+                    // stale brightness values after the user has released.
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            Cmd::Set(value) => p = value,
+                            other => {
+                                pending = Some(other);
+                                break;
+                            }
+                        }
+                    }
                     let p = p.min(100);
                     let path = con
                         .query::<Methods>()

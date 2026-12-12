@@ -231,6 +231,7 @@ enum Action {
     GlanceMedia(bool),
     StageSequential(bool),
     HudCustom,
+    UpdateNotice,
     WinACc,
     WinVAzr,
     HideSnapBar,
@@ -2259,6 +2260,11 @@ impl Win {
                                 Action::HudCustom,
                             ),
                             RowDef::Toggle(
+                                prefs::tr("Azr update notifications"),
+                                s.azr_update_notice,
+                                Action::UpdateNotice,
+                            ),
+                            RowDef::Toggle(
                                 prefs::tr("Win+A opens Control Center"),
                                 s.win_a_cc,
                                 Action::WinACc,
@@ -4015,6 +4021,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Action::GlanceMedia(b)) => prefs::update(|s| s.notch_glance_media = b),
                 Some(Action::StageSequential(b)) => prefs::update(|s| s.stage_sequential = b),
                 Some(Action::HudCustom) => prefs::update(|s| s.hud_custom = !s.hud_custom),
+                Some(Action::UpdateNotice) => {
+                    prefs::update(|s| s.azr_update_notice = !s.azr_update_notice)
+                }
                 Some(Action::WinACc) => prefs::update(|s| s.win_a_cc = !s.win_a_cc),
                 Some(Action::HideSnapBar) => {
                     prefs::update(|s| s.hide_snap_bar = !s.hide_snap_bar);

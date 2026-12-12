@@ -133,6 +133,7 @@ const VI: &[(&str, &str)] = &[
     ("Show Desktop button", "Nút hiện màn hình nền"),
     ("Show tray button", "Nút khay hệ thống"),
     ("Azr volume & brightness popup", "Bảng âm lượng & độ sáng của Azr"),
+    ("Azr update notifications", "Thông báo cập nhật của Azr"),
     ("Win+A opens Control Center", "Win+A mở Control Center"),
     ("Win+V and Ctrl+Win+V open Azr panels", "Win+V và Ctrl+Win+V mở bảng của Azr"),
     ("Hide snap layouts when dragging to the top", "Ẩn bảng chia màn hình khi kéo cửa sổ lên trên"),

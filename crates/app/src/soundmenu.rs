@@ -822,15 +822,9 @@ impl SoundMenu {
 
     fn set_slider(&mut self, index: usize, x: f32) {
         let slider = &self.sliders[index];
-        let edge = cc::KNOB.0 * self.scale / 2.0;
-        let dx = x - slider.track.0;
-        let level = if dx <= edge {
-            0.0
-        } else if dx >= slider.track.2 - edge {
-            1.0
-        } else {
-            dx / slider.track.2
-        };
+        let half = cc::KNOB.0 * self.scale / 2.0;
+        let travel = (slider.track.2 - half * 2.0).max(1.0);
+        let level = ((x - slider.track.0 - half) / travel).clamp(0.0, 1.0);
         cc::place_slider(&slider.fill, &slider.thumb, slider.track, level, self.scale);
         match slider.target {
             VolumeTarget::Device => {

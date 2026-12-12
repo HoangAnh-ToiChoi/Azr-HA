@@ -267,13 +267,18 @@ pub fn observe_decision(fg: &Fg, intent_matched: bool) -> Observed {
     }
 }
 
-/// Real user input within [`INPUT_WINDOW_MS`] that happened AFTER the last
-/// minimize/close event counts as the user asking for the window. The minimize
+/// Recent user input counts when there is no minimize/close transition to
+/// compare against. After a transition, any input newer than that event counts;
+/// Windows may delay Stage timers in battery saver mode, so a fixed short input
+/// window can expire before the foreground event is handled. The minimize
 /// button click itself comes before its event, so it never counts.
 pub const INPUT_WINDOW_MS: u64 = 400;
 
 pub fn input_is_intent(input_age_ms: u64, disturbance_age_ms: Option<u64>) -> bool {
-    input_age_ms <= INPUT_WINDOW_MS && disturbance_age_ms.is_none_or(|d| d > input_age_ms)
+    match disturbance_age_ms {
+        Some(disturbance_age) => disturbance_age > input_age_ms,
+        None => input_age_ms <= INPUT_WINDOW_MS,
+    }
 }
 
 /// Parked windows (`(hwnd, alive, still_parked)`) that something (a game's
