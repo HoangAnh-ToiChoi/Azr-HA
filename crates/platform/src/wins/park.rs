@@ -30,6 +30,20 @@ pub struct Parked {
     pub topmost: bool,
 }
 
+/// Placement saved when Stage undoes a minimize before classifying the event.
+/// The original state is needed for burst/failed-queue fallbacks.
+static EARLY_RESTORES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<isize, (Parked, WINDOWPLACEMENT)>>,
+> = std::sync::OnceLock::new();
+
+fn early_restores(
+) -> std::sync::MutexGuard<'static, std::collections::HashMap<isize, (Parked, WINDOWPLACEMENT)>> {
+    EARLY_RESTORES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 fn h(v: isize) -> HWND {
     HWND(v as *mut _)
 }
@@ -82,6 +96,13 @@ fn placement(w: HWND) -> Option<WINDOWPLACEMENT> {
     };
     unsafe { GetWindowPlacement(w, &mut wp).ok()? };
     Some(wp)
+}
+
+fn restore_minimized(w: HWND, mut placement: WINDOWPLACEMENT) {
+    placement.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+    unsafe {
+        let _ = SetWindowPlacement(w, &placement);
+    }
 }
 
 /// Offset between `rcNormalPosition` (workspace coordinates, shifted by
@@ -186,6 +207,60 @@ pub fn park(hwnd: isize) -> Option<Parked> {
     }
 }
 
+/// Restore a just-minimized window without activating it. Stage does this only
+/// after confirming that the window is eligible for its minimize-to-queue path.
+pub fn restore_minimize_for_queue(hwnd: isize) -> bool {
+    unsafe {
+        let w = h(hwnd);
+        if !IsWindow(Some(w)).as_bool() || !IsIconic(w).as_bool() {
+            return false;
+        }
+        let Some(original) = placement(w) else {
+            return false;
+        };
+        let offset = offset_of(w);
+        let rect = shift(ltrb(&original.rcNormalPosition), offset);
+        let saved = Parked {
+            hwnd,
+            rect,
+            maximized: original.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0,
+            offset,
+            topmost: is_topmost(w),
+        };
+        let mut restore = original;
+        restore.flags = WINDOWPLACEMENT_FLAGS(restore.flags.0 & !WPF_RESTORETOMAXIMIZED.0);
+        restore.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+        if SetWindowPlacement(w, &restore).is_err() {
+            return false;
+        }
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+        }
+        if IsIconic(w).as_bool() {
+            return false;
+        }
+        early_restores().insert(hwnd, (saved, original));
+        true
+    }
+}
+
+/// Complete the user's original minimize if Stage declines the queue action.
+pub fn minimize_after_early_restore(hwnd: isize) {
+    unsafe {
+        let w = h(hwnd);
+        if !IsWindow(Some(w)).as_bool() {
+            early_restores().remove(&hwnd);
+            return;
+        }
+        if let Some((_, mut original)) = early_restores().remove(&hwnd) {
+            original.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+            let _ = SetWindowPlacement(w, &original);
+        } else if !IsIconic(w).as_bool() {
+            let _ = ShowWindow(w, SW_MINIMIZE);
+        }
+    }
+}
+
 /// A window sitting at the parked spot with no saved place (its record was
 /// lost): centred on its nearest screen, same size, without taking focus.
 /// False when it is not parked or cannot move.
@@ -235,15 +310,50 @@ pub fn park_minimized(hwnd: isize) -> Option<Parked> {
         if !IsWindow(Some(w)).as_bool() {
             return None;
         }
+        let early = early_restores().remove(&hwnd);
         if !IsIconic(w).as_bool() {
+            if let Some((saved, original)) = early {
+                let mut cur = RECT::default();
+                if GetWindowRect(w, &mut cur).is_err() {
+                    restore_minimized(w, original);
+                    return None;
+                }
+                // The minimize event was undone by an earlier worker op. Give
+                // Chromium/Electron a paint interval at its restored on-screen
+                // location before moving it off-screen; moving immediately
+                // leaves DWM/WGC with the black surface created by minimize.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if !IsWindow(Some(w)).as_bool() || IsIconic(w).as_bool() {
+                    restore_minimized(w, original);
+                    return None;
+                }
+                if GetWindowRect(w, &mut cur).is_err() {
+                    restore_minimized(w, original);
+                    return None;
+                }
+                move_to_parked_spot(w, (cur.right - cur.left, cur.bottom - cur.top));
+                if IsIconic(w).as_bool() || !is_parked(hwnd) {
+                    restore_minimized(w, original);
+                    return None;
+                }
+                give_up_foreground(w);
+                return Some(saved);
+            }
             return park(hwnd);
         }
-        let original = placement(w)?;
+        let (saved, original) = match early {
+            Some((saved, original)) => (Some(saved), original),
+            None => (None, placement(w)?),
+        };
         let mut wp = original;
-        let maximized = (wp.flags.0 & WPF_RESTORETOMAXIMIZED.0) != 0;
-        let offset = offset_of(w);
-        let topmost = is_topmost(w);
-        let rect = shift(ltrb(&wp.rcNormalPosition), offset);
+        let maximized = saved
+            .map(|p| p.maximized)
+            .unwrap_or(wp.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0);
+        let offset = saved.map(|p| p.offset).unwrap_or_else(|| offset_of(w));
+        let topmost = saved.map(|p| p.topmost).unwrap_or_else(|| is_topmost(w));
+        let rect = saved
+            .map(|p| p.rect)
+            .unwrap_or_else(|| shift(ltrb(&wp.rcNormalPosition), offset));
         let size = (rect.2 - rect.0, rect.3 - rect.1);
         wp.flags = WINDOWPLACEMENT_FLAGS(wp.flags.0 & !WPF_RESTORETOMAXIMIZED.0);
         // Restore at the last on-screen position first. GPU apps such as
@@ -264,27 +374,23 @@ pub fn park_minimized(hwnd: isize) -> Option<Parked> {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         if IsIconic(w).as_bool() {
-            let mut back = original;
-            back.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
-            let _ = SetWindowPlacement(w, &back);
+            restore_minimized(w, original);
             return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
         move_to_parked_spot(w, size);
         if IsIconic(w).as_bool() || !is_parked(hwnd) {
-            let mut back = original;
-            back.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
-            let _ = SetWindowPlacement(w, &back);
+            restore_minimized(w, original);
             return None;
         }
         give_up_foreground(w);
-        Some(Parked {
+        Some(saved.unwrap_or(Parked {
             hwnd,
             rect,
             maximized,
             offset,
             topmost,
-        })
+        }))
     }
 }
 

@@ -47,6 +47,8 @@ pub(super) struct MinState {
     pub(super) outs: Vec<(String, Rect)>,
     /// Windows Azr minimized itself (queue overflow); their event is not a user minimize.
     pub(super) own: Vec<(isize, Instant)>,
+    /// Windows restored while Stage classifies whether a minimize should enter the queue.
+    pub(super) restored_early: Vec<isize>,
     /// Snapshot requests started at EVENT_SYSTEM_MINIMIZESTART.
     pub(super) capture_pending: std::collections::HashMap<isize, String>,
     /// Snapshots completed before the window was parked, keyed by HWND.
@@ -62,6 +64,7 @@ impl Default for MinState {
             pending: Vec::new(),
             outs: Vec::new(),
             own: Vec::new(),
+            restored_early: Vec::new(),
             capture_pending: std::collections::HashMap::new(),
             pre_shots: std::collections::HashMap::new(),
             to_park: Vec::new(),
@@ -314,25 +317,25 @@ impl St {
     }
 
     /// The minimize button sends the window's app to the front of the queue.
-    fn on_minimize(&mut self, hwnd: isize) {
+    fn on_minimize(&mut self, hwnd: isize) -> bool {
         let _span = crate::stall::Span::new("on_minimize");
         if !prefs::get().stage_minimize_to_queue
             || crate::fullscreen::on_selected()
             || super::paused()
             || is_own(hwnd)
         {
-            return;
+            return false;
         }
         let wins = {
             let _s = crate::stall::Span::new("stage_windows");
             stage_windows()
         };
         let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) else {
-            return;
+            return false;
         };
         let app = self.minimize_card(w, &wins);
         if app.is_empty() || excluded(&app) || self.refused.iter().any(|r| r == app_of(&app)) {
-            return;
+            return false;
         }
         let running = running_apps(&wins, &self.refused, &self.model.split_windows());
         self.model.prune(&running);
@@ -366,12 +369,12 @@ impl St {
                     SetTimer(Some(self.ctl), T_MIN, 1, None);
                 }
             }
-            return;
+            return already_queued;
         }
         self.finish_fly();
         let Some(outs) = self.slide_start(hwnd, &app) else {
             self.model = before;
-            return;
+            return false;
         };
         self.min.outs = outs;
         self.apply(ch, &wins, 0);
@@ -382,6 +385,7 @@ impl St {
         unsafe {
             SetTimer(Some(self.ctl), T_MIN, 1, None);
         }
+        true
     }
 
     /// Parks the windows whose fly started on the previous message. A window
@@ -505,28 +509,38 @@ impl St {
             }
             return;
         }
+        // Only undo the minimize after confirming Stage can own this window.
+        // Windows must keep its normal minimize behavior for excluded windows.
+        let wins = stage_windows();
+        let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) else {
+            return;
+        };
+        let app = self.minimize_card(w, &wins);
+        if app.is_empty()
+            || excluded(&app)
+            || is_own(hwnd)
+            || self.refused.iter().any(|r| r == app_of(&app))
+        {
+            return;
+        }
+        if !self.min.restored_early.contains(&hwnd) {
+            winops::send(self.ctl.0 as isize, winops::Op::RestoreMinimized(hwnd));
+            self.min.restored_early.push(hwnd);
+        }
         // Capture before Windows finishes minimizing the window. The worker
         // keeps PrintWindow off the Stage message loop, avoiding a UI hitch.
         if prefs::get().stage_preview_mode != azr_core::settings::StagePreviewMode::None
             && !self.min.capture_pending.contains_key(&hwnd)
         {
-            let wins = stage_windows();
-            if let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) {
-                // Filed under the card the window goes to (`<app>#<hwnd>` for a
-                // window card), so a picture landing after the park is kept.
-                let app = self.minimize_card(w, &wins);
-                if !app.is_empty()
-                    && !excluded(&app)
-                    && !is_own(hwnd)
-                    && !self.shot_pending.contains_key(&app)
-                {
-                    if self.shot_worker.is_none() {
-                        self.shot_worker = ShotWorker::start(self.ctl.0 as isize);
-                    }
-                    if let Some(worker) = &self.shot_worker {
-                        if worker.requests.try_send((app.clone(), hwnd)).is_ok() {
-                            self.min.capture_pending.insert(hwnd, app);
-                        }
+            // Filed under the card the window goes to (`<app>#<hwnd>` for a
+            // window card), so a picture landing after the park is kept.
+            if !self.shot_pending.contains_key(&app) {
+                if self.shot_worker.is_none() {
+                    self.shot_worker = ShotWorker::start(self.ctl.0 as isize);
+                }
+                if let Some(worker) = &self.shot_worker {
+                    if worker.requests.try_send((app.clone(), hwnd)).is_ok() {
+                        self.min.capture_pending.insert(hwnd, app);
                     }
                 }
             }
@@ -592,6 +606,10 @@ impl St {
             if !selected.contains(&hwnd) {
                 self.min.capture_pending.remove(&hwnd);
                 self.min.pre_shots.remove(&hwnd);
+                if self.min.restored_early.contains(&hwnd) {
+                    winops::send(self.ctl.0 as isize, winops::Op::MinimizeAgain(hwnd));
+                    self.min.restored_early.retain(|w| *w != hwnd);
+                }
             }
         }
         for (index, hwnd) in selected.iter().copied().enumerate() {
@@ -606,7 +624,14 @@ impl St {
                 }
                 break;
             }
-            self.on_minimize(hwnd);
+            let restored = self.min.restored_early.contains(&hwnd);
+            let accepted = self.on_minimize(hwnd);
+            self.min.restored_early.retain(|w| *w != hwnd);
+            if !accepted && restored {
+                // If Stage rejected the window or could not create a queue
+                // card, finish the minimize the user originally requested.
+                winops::send(self.ctl.0 as isize, winops::Op::MinimizeAgain(hwnd));
+            }
         }
     }
 

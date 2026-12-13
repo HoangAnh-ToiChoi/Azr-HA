@@ -13,6 +13,10 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub(super) enum Op {
     /// Park a window (minimized or on screen); the result comes back with `WM_PARKED`.
     Park(isize, String),
+    /// Restore a just-minimized window while Stage classifies its minimize event.
+    RestoreMinimized(isize),
+    /// Complete the user's minimize when Stage declines or cannot queue it.
+    MinimizeAgain(isize),
     /// Capture a window's card image (before it is parked).
     Shot(isize, String),
     Unpark(park::Parked),
@@ -47,6 +51,10 @@ fn sender(ctl: isize) -> &'static Mutex<Sender<Op>> {
                 }
                 for op in rx {
                     match op {
+                        Op::RestoreMinimized(hwnd) => {
+                            let _ = park::restore_minimize_for_queue(hwnd);
+                        }
+                        Op::MinimizeAgain(hwnd) => park::minimize_after_early_restore(hwnd),
                         Op::Park(hwnd, app) => {
                             // A window that does not stay parked is put back (refused).
                             let p = park::park_minimized(hwnd).and_then(|p| {

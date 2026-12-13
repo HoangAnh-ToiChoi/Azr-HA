@@ -777,6 +777,9 @@ impl St {
                 self.parked.push((p, app));
             }
         }
+        for hwnd in std::mem::take(&mut self.min.restored_early) {
+            winops::send(self.ctl.0 as isize, winops::Op::MinimizeAgain(hwnd));
+        }
         unsafe {
             let _ = KillTimer(Some(self.ctl), T_SHOT);
             let _ = KillTimer(Some(self.ctl), T_LIVE);
@@ -1168,7 +1171,8 @@ impl St {
             let mut card_shot = false;
             for w in wins.iter().filter(|w| Self::owns(app, w, &split)) {
                 let _window_span = crate::stall::Span::new("apply.loop.window");
-                if focus::is_minimized(w.hwnd)
+                if self.min.restored_early.contains(&w.hwnd)
+                    || focus::is_minimized(w.hwnd)
                     || unsafe { IsHungAppWindow(HWND(w.hwnd as *mut _)).as_bool() }
                     || park::is_parked(w.hwnd)
                     || self.parked.iter().any(|(p, _)| p.hwnd == w.hwnd)
