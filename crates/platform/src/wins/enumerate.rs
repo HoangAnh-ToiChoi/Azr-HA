@@ -21,6 +21,20 @@ const HIDDEN_EXES: &[&str] = &[
     "systemsettingsbroker.exe",
 ];
 
+// These tray-based Vietnamese IMEs should not be moved or captured as app
+// windows by Stage. Keep their config windows available to the Alt+Tab list.
+const INPUT_UTILITY_EXES: &[&str] = &[
+    "evkey.exe",
+    "evkey32.exe",
+    "evkey64.exe",
+    "evkeyarm64.exe",
+    "unikey.exe",
+    "unikeynt.exe",
+    "unikey64.exe",
+    "openkey.exe",
+    "gotiengviet.exe",
+];
+
 fn text_of(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
     let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
@@ -118,6 +132,7 @@ struct Ctx {
     own_pid: u32,
     include_shell_cloaked: bool,
     keep_unknown: bool,
+    keep_input_utilities: bool,
     out: Vec<Win>,
 }
 
@@ -168,6 +183,9 @@ unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if HIDDEN_EXES.contains(&file) {
         return BOOL(1);
     }
+    if INPUT_UTILITY_EXES.contains(&file) && !ctx.keep_input_utilities {
+        return BOOL(1);
+    }
     let class = class_of(hwnd);
     if file == "explorer.exe" && class != "CabinetWClass" && class != "ExploreWClass" {
         return BOOL(1);
@@ -201,18 +219,24 @@ pub fn for_desktop_previews(own_pid: u32) -> Vec<Win> {
 }
 
 fn list_with_cloak(own_pid: u32, include_shell_cloaked: bool) -> Vec<Win> {
-    collect(own_pid, include_shell_cloaked, false)
+    collect(own_pid, include_shell_cloaked, false, false)
 }
 
 /// Windows for Alt+Tab: also those whose exe is hidden from us (a game
 /// behind an anti-cheat), so the match can be picked to go back into it.
 pub fn list_for_switcher(own_pid: u32) -> Vec<Win> {
-    collect(own_pid, false, true)
+    collect(own_pid, false, true, true)
 }
 
-fn collect(own_pid: u32, include_shell_cloaked: bool, keep_unknown: bool) -> Vec<Win> {
+fn collect(
+    own_pid: u32,
+    include_shell_cloaked: bool,
+    keep_unknown: bool,
+    keep_input_utilities: bool,
+) -> Vec<Win> {
     let mut ctx = Ctx {
         keep_unknown,
+        keep_input_utilities,
         include_shell_cloaked,
         own_pid,
         out: Vec::new(),

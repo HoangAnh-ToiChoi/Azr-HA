@@ -641,6 +641,10 @@ const VI: &[(&str, &str)] = &[
     ("Copy to folder", "Sao chép vào thư mục"),
     ("Hide when maximized", "Ẩn khi phóng to"),
     ("Live previews in the queue", "Ảnh động trong hàng phải"),
+    ("Stage window thumbnail mode", "Chế độ ảnh cửa sổ trong hàng phải"),
+    ("No image", "Không ảnh"),
+    ("Static image", "Ảnh tĩnh"),
+    ("Live on hover", "Ảnh động khi rê chuột"),
     (
         "Switch back into games run as administrator",
         "Quay lại game chạy quyền admin (Delta Force…)",

@@ -3002,6 +3002,14 @@ pub(crate) fn place_slider(
         X: (kx - t.0).max(th),
         Y: th,
     };
+    // Re-anchor from the hit track on every pointer update. The hit track has
+    // a 10-DIP vertical pad around the visible rail; leaving the sprite at its
+    // creation offset made the resized geometric clip drift on high-DPI panels.
+    let _ = fill.SetOffset(Vector3 {
+        X: t.0,
+        Y: t.1 + 10.0 * dpi,
+        Z: 0.0,
+    });
     let _ = fill.SetSize(size);
     let _ = clip.SetSize(size);
     for (j, s) in thumb.iter().enumerate() {

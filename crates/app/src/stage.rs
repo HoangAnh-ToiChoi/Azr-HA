@@ -755,7 +755,7 @@ impl St {
             SetTimer(Some(self.ctl), T_LIVE, LIVE_FRAME_INTERVAL_MS, None);
             // Live previews on: make their GPU device now (~90 ms, once) while
             // nothing animates, not on the first minimize.
-            if prefs::get().stage_live {
+            if prefs::get().stage_preview_mode == azr_core::settings::StagePreviewMode::HoverLive {
                 SetTimer(Some(self.ctl), T_LIVE_SYNC, 1500, None);
             }
         }
@@ -1181,7 +1181,8 @@ impl St {
                 // UI thread never waits for PrintWindow (~15 ms for a new app).
                 // Retaken on every park so the card never keeps a stale picture
                 // (`azr_core::stage::shoot_before_park`).
-                if !card_shot
+                if prefs::get().stage_preview_mode != azr_core::settings::StagePreviewMode::None
+                    && !card_shot
                     && azr_core::stage::shoot_before_park(self.no_shot.contains(&w.hwnd), captured)
                 {
                     card_shot = true;
@@ -1914,30 +1915,33 @@ impl St {
             self.release_live_previews();
             return;
         }
-        if !prefs::get().stage_live || !capture::supported() {
+        let mode = prefs::get().stage_preview_mode;
+        if mode != azr_core::settings::StagePreviewMode::HoverLive || !capture::supported() {
             // Still pictures: release the captures and the GPU device they need.
             self.release_live_previews();
+            if mode == azr_core::settings::StagePreviewMode::None && !self.shots.is_empty() {
+                self.shots.clear();
+                self.shot_surf.clear();
+                self.rebuild();
+            }
             return;
         }
         // A global cap keeps the number of full-resolution capture surfaces
         // bounded even when a group contains several windows.
-        let strip_shown = self.strip.as_ref().is_some_and(|strip| strip.shown);
-        let wanted: Vec<String> = if strip_shown {
-            self.model
-                .strip
-                .iter()
-                .flat_map(|group| group.iter().cloned())
-                .take(3)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // Keep full-resolution capture sessions only for the card under the
+        // pointer. Every other card keeps its distinct cached still image.
+        // This avoids continuously copying several full-size app surfaces
+        // while the strip is merely visible.
+        let wanted: Vec<String> = self
+            .strip
+            .as_ref()
+            .filter(|strip| strip.shown)
+            .and_then(|strip| strip.hover.and_then(|i| strip.slots.get(i)))
+            .map(|slot| slot.apps.clone())
+            .unwrap_or_default();
         if wanted.is_empty() {
-            // Keep the prepared live-preview device warm while Stage is on.
-            // Otherwise the first minimize drops the startup worker result
-            // and attaches a new graphics device during the user's action.
-            self.live.clear();
-            self.live_opening = None;
+            self.release_live_captures();
+            return;
         }
         // Creating the capture device can take tens of milliseconds on the
         // UI thread. Keep that work out of the fly animation and its HWND
@@ -1991,9 +1995,6 @@ impl St {
             if self.live_gfx.is_none() {
                 return;
             }
-        }
-        if wanted.is_empty() {
-            return;
         }
         let Some(lg) = self.live_gfx.as_ref() else {
             return;
@@ -2055,9 +2056,8 @@ impl St {
         self.apply_live_brushes();
     }
 
-    /// Drop live capture sessions and their large surfaces, restoring the
-    /// small cached stills before releasing the capture device.
-    fn release_live_previews(&mut self) {
+    /// Drop live capture sessions and restore the distinct cached stills.
+    fn release_live_captures(&mut self) {
         if let Some(strip) = &self.strip {
             for slot in &strip.slots {
                 for (app, brush) in &slot.brushes {
@@ -2070,6 +2070,12 @@ impl St {
         self.live.clear();
         self.live_gfx_opening = None;
         self.live_opening = None;
+    }
+
+    /// Drop live captures and their GPU device when Stage no longer needs them.
+    fn release_live_previews(&mut self) {
+        self.release_live_captures();
+        self.live_gfx_opening = None;
         self.live_gfx = None;
     }
 
@@ -2228,6 +2234,18 @@ impl St {
     }
 
     fn refresh_shots(&mut self, queue: bool) {
+        if prefs::get().stage_preview_mode == azr_core::settings::StagePreviewMode::None {
+            if let Some(worker) = &self.shot_worker {
+                while worker.results.try_recv().is_ok() {}
+            }
+            let had_previews = !self.shots.is_empty() || !self.shot_surf.is_empty();
+            self.shots.clear();
+            self.shot_surf.clear();
+            if had_previews && self.strip.as_ref().is_some_and(|strip| strip.shown) {
+                self.rebuild();
+            }
+            return;
+        }
         if crate::fullscreen::display_guard::busy() {
             return;
         }
@@ -2339,39 +2357,6 @@ impl St {
         }
     }
 
-    /// Refresh cached cards for windows that are still on screen. The regular
-    /// queue-fill path intentionally skips existing images; without this
-    /// periodic pass, an early blank/stale frame can survive until the app is
-    /// switched out and captured again as part of another Stage transition.
-    fn refresh_current_shots(&mut self) {
-        if crate::fullscreen::display_guard::busy() {
-            return;
-        }
-        if self.shot_worker.is_none() {
-            self.shot_worker = ShotWorker::start(self.ctl.0 as isize);
-        }
-        let Some(worker) = &self.shot_worker else {
-            return;
-        };
-        let wins = stage_windows();
-        let split = self.model.split_windows();
-        for app in &self.model.current {
-            if self.shot_pending.contains_key(app) {
-                continue;
-            }
-            let Some(w) = wins.iter().find(|w| {
-                Self::owns(app, w, &split)
-                    && !park::is_parked(w.hwnd)
-                    && !focus::is_minimized(w.hwnd)
-            }) else {
-                continue;
-            };
-            if worker.requests.try_send((app.clone(), w.hwnd)).is_ok() {
-                self.shot_pending.insert(app.clone(), w.hwnd);
-            }
-        }
-    }
-
     fn set_hover(&mut self, i: Option<usize>) {
         let comp = self.comp.clone();
         let Some(s) = self.strip.as_mut() else { return };
@@ -2419,6 +2404,9 @@ impl St {
             tilt(new, true);
         }
         s.hover = i;
+        unsafe {
+            SetTimer(Some(self.ctl), T_LIVE_SYNC, 15, None);
+        }
     }
 }
 
@@ -2587,8 +2575,8 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 T_SHOT => {
                     with(|s| {
                         if s.active {
-                            s.refresh_shots(true);
-                            s.refresh_current_shots();
+                            // Static cards stay on the image captured when minimized.
+                            s.refresh_shots(false);
                         }
                     });
                 }

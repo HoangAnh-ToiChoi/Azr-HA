@@ -93,7 +93,7 @@ const HELP: &[Help] = &[
     Help { label: "Use Azr window switcher for Alt+Tab", en: "Uses Azr's window switcher when you press Alt+Tab.", vi: "Dùng bảng chuyển cửa sổ của Azr khi nhấn Alt+Tab." },
     Help { label: "Switch back into games run as administrator", en: "Allows the switcher to return to games that run with administrator rights.", vi: "Cho phép bảng chuyển cửa sổ quay lại game chạy bằng quyền quản trị." },
     Help { label: "Pause window manager while gaming", en: "Pauses window-management actions while a full-screen game is active.", vi: "Tạm dừng thao tác quản lý cửa sổ khi game toàn màn hình đang hoạt động." },
-    Help { label: "Live previews in the queue", en: "Shows current window thumbnails in the Stage queue.", vi: "Hiện ảnh xem trước đang cập nhật của cửa sổ trong hàng Stage." },
+    Help { label: "Stage window thumbnail mode", en: "No image keeps Stage cards blank; Static image captures once when minimized; Live on hover keeps that still and captures only while the pointer is over a card.", vi: "Không ảnh để thẻ Stage trống; Ảnh tĩnh chụp một lần khi thu nhỏ; Ảnh động khi rê chuột giữ ảnh tĩnh và chỉ capture lúc con trỏ nằm trên thẻ." },
     Help { label: "Number of cards", en: "Sets how many window cards fit in the Stage queue.", vi: "Đặt số thẻ cửa sổ hiển thị trong hàng Stage." },
     Help { label: "Card size", en: "Changes the size of window cards in Stage.", vi: "Đổi kích thước thẻ cửa sổ trong Stage." },
     Help { label: "Card spacing", en: "Sets the gap between window cards in Stage.", vi: "Đặt khoảng cách giữa các thẻ cửa sổ trong Stage." },

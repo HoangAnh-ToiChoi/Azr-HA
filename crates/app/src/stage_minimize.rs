@@ -488,7 +488,9 @@ impl St {
         }
         // Capture before Windows finishes minimizing the window. The worker
         // keeps PrintWindow off the Stage message loop, avoiding a UI hitch.
-        if !self.min.capture_pending.contains_key(&hwnd) {
+        if prefs::get().stage_preview_mode != azr_core::settings::StagePreviewMode::None
+            && !self.min.capture_pending.contains_key(&hwnd)
+        {
             let wins = stage_windows();
             if let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) {
                 // Filed under the card the window goes to (`<app>#<hwnd>` for a
@@ -527,7 +529,41 @@ impl St {
             .iter()
             .map(|&(w, t)| (w, t.saturating_duration_since(t0).as_millis() as u64))
             .collect();
-        let selected = minimizes_to_park(&events);
+        // A burst from several windows of one app (common with Chrome profiles)
+        // is not Win+M: keep each HWND as its own Stage card. Preserve the
+        // existing show-desktop guard for bursts spanning different apps.
+        let wins = stage_windows();
+        let keys: Vec<String> = events
+            .iter()
+            .filter_map(|(hwnd, _)| {
+                self.min.capture_pending.get(hwnd).cloned().or_else(|| {
+                    wins.iter()
+                        .find(|w| w.hwnd == *hwnd)
+                        .map(|w| key_of(&w.path))
+                })
+            })
+            .collect();
+        let same_app_burst = events.len() > 1
+            && keys.len() == events.len()
+            && keys
+                .windows(2)
+                .all(|pair| app_of(&pair[0]) == app_of(&pair[1]));
+        let selected: Vec<isize> = if same_app_burst {
+            events.iter().map(|(hwnd, _)| *hwnd).collect()
+        } else {
+            minimizes_to_park(&events)
+        };
+        if events.len() > 1 {
+            log::line(
+                "stage",
+                &format!(
+                    "minimize batch={} same_app={} queued={}",
+                    events.len(),
+                    same_app_burst,
+                    selected.len()
+                ),
+            );
+        }
         for &(hwnd, _) in &pending {
             if !selected.contains(&hwnd) {
                 self.min.capture_pending.remove(&hwnd);
@@ -549,7 +585,10 @@ impl St {
             return;
         }
         self.parked.push((p, app.to_string()));
-        if !self.shots.contains_key(app) && !self.shot_pending.contains_key(app) {
+        if prefs::get().stage_preview_mode != azr_core::settings::StagePreviewMode::None
+            && !self.shots.contains_key(app)
+            && !self.shot_pending.contains_key(app)
+        {
             if self.shot_worker.is_none() {
                 self.shot_worker = ShotWorker::start(self.ctl.0 as isize);
             }

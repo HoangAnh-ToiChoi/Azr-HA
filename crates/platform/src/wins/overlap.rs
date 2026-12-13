@@ -80,10 +80,13 @@ fn fullscreen_frame(frame: RECT, monitor: RECT, maximized: bool, style: u32) -> 
         && frame.bottom >= monitor.bottom - BORDER_TOLERANCE
 }
 
-struct Foreground {
+#[derive(Clone, Copy)]
+pub struct ForegroundStatus {
     frame: RECT,
-    fullscreen: bool,
-    exclusive_candidate: bool,
+    pub fullscreen: bool,
+    pub exclusive_candidate: bool,
+    pub zoomed: bool,
+    pub monitor: isize,
 }
 
 fn exclusive_candidate_frame(frame: RECT, monitor: RECT, maximized: bool, style: u32) -> bool {
@@ -107,20 +110,21 @@ fn exclusive_candidate_frame(frame: RECT, monitor: RECT, maximized: bool, style:
     fills_axis && w * h * 100 >= monitor_area * 20
 }
 
-fn on_monitor(fg: isize, monitor: HMONITOR) -> Option<Foreground> {
+fn on_monitor(fg: isize, monitor: HMONITOR, class: Option<&str>) -> Option<ForegroundStatus> {
     let h = HWND(fg as *mut _);
     unsafe {
         if fg == 0
             || monitor.is_invalid()
             || !IsWindowVisible(h).as_bool()
             || IsIconic(h).as_bool()
-            || MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != monitor
+            || (class.is_none() && MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != monitor)
         {
             return None;
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        if pid == std::process::id() || is_shell_class(&class_of(h)) {
+        let class = class.map(str::to_owned).unwrap_or_else(|| class_of(h));
+        if pid == std::process::id() || is_shell_class(&class) {
             return None;
         }
         let mut cloaked = 0u32;
@@ -144,22 +148,35 @@ fn on_monitor(fg: isize, monitor: HMONITOR) -> Option<Foreground> {
         if !fullscreen && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
             return None;
         }
-        Some(Foreground {
+        Some(ForegroundStatus {
             frame,
             fullscreen,
             exclusive_candidate,
+            zoomed: maximized,
+            monitor: monitor.0 as isize,
         })
     }
 }
 
+/// Collect all foreground geometry used by fullscreen polling in one pass.
+/// `class` is supplied by the caller so class lookup is shared with its other
+/// foreground classification instead of repeating GetClassNameW.
+pub fn foreground_status(fg: isize, class: &str) -> Option<ForegroundStatus> {
+    if fg == 0 {
+        return None;
+    }
+    let monitor = unsafe { MonitorFromWindow(HWND(fg as *mut _), MONITOR_DEFAULTTONULL) };
+    on_monitor(fg, monitor, Some(class))
+}
+
 pub fn foreground_fullscreen(fg: isize) -> bool {
     let monitor = unsafe { MonitorFromWindow(HWND(fg as *mut _), MONITOR_DEFAULTTONULL) };
-    on_monitor(fg, monitor).is_some_and(|window| window.fullscreen)
+    on_monitor(fg, monitor, None).is_some_and(|window| window.fullscreen)
 }
 
 pub fn foreground_exclusive_candidate(fg: isize) -> bool {
     let monitor = unsafe { MonitorFromWindow(HWND(fg as *mut _), MONITOR_DEFAULTTONULL) };
-    on_monitor(fg, monitor).is_some_and(|window| window.exclusive_candidate)
+    on_monitor(fg, monitor, None).is_some_and(|window| window.exclusive_candidate)
 }
 
 /// True when the foreground window is maximized (a maximized browser is not a game).
@@ -168,22 +185,25 @@ pub fn foreground_zoomed(fg: isize) -> bool {
 }
 
 /// Browser / UWP host windows: BUSY there means video, not a game.
+pub fn browser_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Chrome_WidgetWin_1" | "MozillaWindowClass" | "ApplicationFrameWindow"
+    )
+}
+
 pub fn foreground_is_browser(fg: isize) -> bool {
-    fg != 0
-        && matches!(
-            class_of(HWND(fg as *mut _)).as_str(),
-            "Chrome_WidgetWin_1" | "MozillaWindowClass" | "ApplicationFrameWindow"
-        )
+    fg != 0 && browser_class(&class_of(HWND(fg as *mut _)))
 }
 
 pub fn primary_fullscreen(fg: isize) -> bool {
     let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
-    on_monitor(fg, monitor).is_some_and(|window| window.fullscreen)
+    on_monitor(fg, monitor, None).is_some_and(|window| window.fullscreen)
 }
 
 pub fn evaluate(fg: isize, surface: HWND, area: (i32, i32, i32, i32)) -> Overlap {
     let monitor = unsafe { MonitorFromWindow(surface, MONITOR_DEFAULTTONULL) };
-    let Some(window) = on_monitor(fg, monitor) else {
+    let Some(window) = on_monitor(fg, monitor, None) else {
         return Overlap::default();
     };
     let bounds = RECT {
@@ -201,6 +221,14 @@ pub fn evaluate(fg: isize, surface: HWND, area: (i32, i32, i32, i32)) -> Overlap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_classification_uses_the_cached_foreground_class() {
+        assert!(browser_class("Chrome_WidgetWin_1"));
+        assert!(browser_class("MozillaWindowClass"));
+        assert!(browser_class("ApplicationFrameWindow"));
+        assert!(!browser_class("RiotWindowClass"));
+    }
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT {
