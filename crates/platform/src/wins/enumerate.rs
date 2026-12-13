@@ -8,7 +8,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW,
+    GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW,
     WS_EX_TOOLWINDOW,
 };
 
@@ -247,18 +247,23 @@ fn collect(
     ctx.out
 }
 
-/// Best candidate for an app's real window: titled, uncloaked, not an IME or
-/// helper window. Prefers a visible window over a hidden one, then the largest.
+/// Best visible candidate for an app's real window: titled, not an IME or
+/// helper window. Hidden controller windows must not be restored as app UI.
 pub fn main_window_of(pid: u32) -> Option<isize> {
     struct Ctx {
         pid: u32,
-        best: Option<(isize, bool, i32)>,
+        best: Option<(isize, i32)>,
     }
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ctx = &mut *(lparam.0 as *mut Ctx);
         let mut p = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut p));
         if p != ctx.pid {
+            return BOOL(1);
+        }
+        // Tray-only apps often keep a hidden controller HWND. It can be much
+        // larger than the real dialog; restoring it produces a blank window.
+        if !IsWindowVisible(hwnd).as_bool() {
             return BOOL(1);
         }
         let class = class_of(hwnd);
@@ -295,12 +300,8 @@ pub fn main_window_of(pid: u32) -> Option<isize> {
         let mut r = RECT::default();
         let _ = GetWindowRect(hwnd, &mut r);
         let area = (r.right - r.left) * (r.bottom - r.top);
-        let visible = IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool();
-        if ctx
-            .best
-            .map_or(true, |(_, sv, sa)| (visible, area) > (sv, sa))
-        {
-            ctx.best = Some((hwnd.0 as isize, visible, area));
+        if ctx.best.map_or(true, |(_, sa)| area > sa) {
+            ctx.best = Some((hwnd.0 as isize, area));
         }
         BOOL(1)
     }
@@ -308,7 +309,7 @@ pub fn main_window_of(pid: u32) -> Option<isize> {
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut ctx as *mut Ctx as isize));
     }
-    ctx.best.map(|(h, _, _)| h)
+    ctx.best.map(|(h, _)| h)
 }
 
 pub fn windows_of(pid: u32) -> Vec<isize> {
