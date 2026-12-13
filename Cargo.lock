@@ -43,6 +43,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "azr-minimize-hook"
+version = "0.1.14"
+dependencies = [
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "azr-platform"
 version = "0.1.14"
 dependencies = [

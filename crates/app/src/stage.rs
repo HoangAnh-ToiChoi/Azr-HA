@@ -28,6 +28,8 @@ mod after_game;
 mod fx_flight;
 #[path = "stage_minimize.rs"]
 mod minimize;
+#[path = "stage_cbt_hook.rs"]
+mod stage_cbt_hook;
 #[path = "stage_window_cards.rs"]
 mod window_cards;
 #[path = "stage_winops.rs"]
@@ -41,6 +43,7 @@ const WM_SHOT_READY: u32 = WM_APP + 114;
 const WM_MIN: u32 = WM_APP + 115;
 const WM_PARKED: u32 = WM_APP + 116;
 const WM_FRONT: u32 = WM_APP + 117;
+const WM_CBT_MINIMIZE: u32 = WM_APP + 118;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const T_FG: usize = 1;
 const T_FLY: usize = 2;
@@ -159,6 +162,7 @@ struct St {
         isize,
         std::sync::mpsc::Receiver<windows_core::Result<capture::Opened>>,
     )>,
+    cbt_hook: Option<stage_cbt_hook::MinimizeHook>,
     active: bool,
     model: Stage,
     parked: Vec<(Parked, String)>,
@@ -353,6 +357,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 live_gfx_opening: None,
                 live_refused: Vec::new(),
                 live_opening: None,
+                cbt_hook: None,
                 active: false,
                 model: Stage::default(),
                 parked: adopted,
@@ -620,6 +625,7 @@ fn sync() {
         } else if !want && s.active {
             s.deactivate();
         } else if want && s.active {
+            s.sync_cbt_hook(p.stage_minimize_to_queue);
             let cfg = (
                 p.stage_right,
                 p.stage_size,
@@ -717,6 +723,7 @@ impl St {
             p.stage_screen_apps,
         );
         log::line("stage", "aktif");
+        self.sync_cbt_hook(p.stage_minimize_to_queue);
         // Windows parked by the previous run are queue cards again.
         let apps: Vec<String> = self.parked.iter().map(|(_, a)| a.clone()).collect();
         for app in self.model.adopt(&apps) {
@@ -761,13 +768,41 @@ impl St {
         }
     }
 
+    fn sync_cbt_hook(&mut self, enabled: bool) {
+        if enabled {
+            if self.cbt_hook.is_none() {
+                match stage_cbt_hook::MinimizeHook::install(self.ctl) {
+                    Ok(hook) => {
+                        self.cbt_hook = Some(hook);
+                        log::line("stage", "CBT minimize hook enabled");
+                    }
+                    Err(e) => log::line("stage", &format!("CBT minimize hook unavailable: {e}")),
+                }
+            }
+        } else if self.cbt_hook.is_some() {
+            for hwnd in std::mem::take(&mut self.min.blocked) {
+                self.min.pending.retain(|(pending, _)| *pending != hwnd);
+                self.min.capture_pending.remove(&hwnd);
+                self.min.pre_shots.remove(&hwnd);
+                self.complete_minimize(hwnd);
+            }
+            self.cbt_hook.take();
+        }
+    }
+
     fn deactivate(&mut self) {
         self.refused.clear();
         if !self.active && self.parked.is_empty() {
             fx_flight::release_all();
             return;
         }
+        // CBT may have canceled a minimize but its queue decision has not run
+        // yet. Finish those user commands before removing the global hook.
+        for hwnd in std::mem::take(&mut self.min.blocked) {
+            self.complete_minimize(hwnd);
+        }
         self.active = false;
+        self.cbt_hook.take();
         // Let queued parks finish and keep their windows, so all of them are
         // unparked below.
         winops::flush();
@@ -1172,6 +1207,7 @@ impl St {
             for w in wins.iter().filter(|w| Self::owns(app, w, &split)) {
                 let _window_span = crate::stall::Span::new("apply.loop.window");
                 if self.min.restored_early.contains(&w.hwnd)
+                    || self.min.blocked.contains(&w.hwnd)
                     || focus::is_minimized(w.hwnd)
                     || unsafe { IsHungAppWindow(HWND(w.hwnd as *mut _)).as_bool() }
                     || park::is_parked(w.hwnd)
@@ -2165,7 +2201,8 @@ impl St {
     }
 
     fn check_overlap(&mut self) {
-        if crate::fullscreen::on_selected() || paused() {
+        if crate::fullscreen::on_selected() || crate::fullscreen::display_guard::busy() || paused()
+        {
             if let Some(strip) = self.strip.as_mut() {
                 strip.shown = false;
                 strip.popup.hide();
@@ -2499,9 +2536,11 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         prefs::WM_PREFS => {
             sync();
+            with(|s| s.check_overlap());
             LRESULT(0)
         }
         WM_MIN => minimize::on_message(wp.0 as isize),
+        WM_CBT_MINIMIZE => minimize::on_cbt_minimize(wp.0 as isize),
         WM_PARKED => minimize::on_parked(),
         WM_FRONT => {
             let target = wp.0 as isize;

@@ -49,6 +49,8 @@ pub(super) struct MinState {
     pub(super) own: Vec<(isize, Instant)>,
     /// Windows restored while Stage classifies whether a minimize should enter the queue.
     pub(super) restored_early: Vec<isize>,
+    /// Minimize commands held by the CBT hook while Stage classifies them.
+    pub(super) blocked: Vec<isize>,
     /// Snapshot requests started at EVENT_SYSTEM_MINIMIZESTART.
     pub(super) capture_pending: std::collections::HashMap<isize, String>,
     /// Snapshots completed before the window was parked, keyed by HWND.
@@ -65,6 +67,7 @@ impl Default for MinState {
             outs: Vec::new(),
             own: Vec::new(),
             restored_early: Vec::new(),
+            blocked: Vec::new(),
             capture_pending: std::collections::HashMap::new(),
             pre_shots: std::collections::HashMap::new(),
             to_park: Vec::new(),
@@ -76,7 +79,21 @@ impl Default for MinState {
 pub(super) fn on_message(hwnd: isize) -> LRESULT {
     with(|s| {
         if s.active {
-            s.queue_minimize(hwnd);
+            s.queue_minimize(hwnd, false);
+        }
+    });
+    LRESULT(0)
+}
+
+/// A global CBT hook held the minimize command before Windows changed the
+/// window state. Queue it using Stage's normal path; declined requests are
+/// completed as real minimizes.
+pub(super) fn on_cbt_minimize(hwnd: isize) -> LRESULT {
+    with(|s| {
+        if s.active {
+            s.queue_minimize(hwnd, true);
+        } else {
+            s.complete_minimize(hwnd);
         }
     });
     LRESULT(0)
@@ -127,6 +144,23 @@ pub(super) fn on_timer(ctl: HWND) {
 }
 
 impl St {
+    pub(super) fn complete_minimize(&mut self, hwnd: isize) {
+        if focus::is_minimized(hwnd) {
+            return;
+        }
+        let hook_ready = self
+            .cbt_hook
+            .as_ref()
+            .is_none_or(|hook| hook.allow_next_minimize(hwnd));
+        if !hook_ready {
+            log::line("stage", "CBT bypass table full; disabling minimize hook");
+            self.cbt_hook.take();
+        }
+        unsafe {
+            let _ = ShowWindow(HWND(hwnd as *mut _), SW_MINIMIZE);
+        }
+    }
+
     /// Asks the model, with the settings read now, what switching to `app` changes.
     /// `hwnd` is the window that came to the front.
     pub(super) fn focus_model(&mut self, app: &str, running: &[String], hwnd: isize) -> Change {
@@ -479,11 +513,14 @@ impl St {
     }
 
     /// Minimize events wait [`MIN_SETTLE_MS`] so a Win+M burst is seen whole.
-    fn queue_minimize(&mut self, hwnd: isize) {
+    fn queue_minimize(&mut self, hwnd: isize, blocked: bool) {
         // A fullscreen game's minimize event can arrive while Windows is
         // switching display modes and the fullscreen monitor latch is settling.
         // Never send that game through Stage's minimize-to-queue path.
         if crate::fullscreen::is_game_window(hwnd) || super::paused() {
+            if blocked {
+                self.complete_minimize(hwnd);
+            }
             return;
         }
         self.min.own.retain(|(_, t)| t.elapsed() < OWN_MIN_TTL);
@@ -494,6 +531,9 @@ impl St {
             .find(|&&(w, _)| w == hwnd)
             .map(|(_, t)| t.elapsed().as_millis() as u64);
         if minimize_is_echo(handled, false) {
+            if blocked {
+                self.complete_minimize(hwnd);
+            }
             return;
         }
         let source = if crate::minimize_source::from_dock(hwnd) {
@@ -507,12 +547,18 @@ impl St {
                 // Dock-made minimize: stays a plain minimize, echoes are ignored.
                 self.min.own.push((hwnd, Instant::now()));
             }
+            if blocked {
+                self.complete_minimize(hwnd);
+            }
             return;
         }
         // Only undo the minimize after confirming Stage can own this window.
         // Windows must keep its normal minimize behavior for excluded windows.
         let wins = stage_windows();
         let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) else {
+            if blocked {
+                self.complete_minimize(hwnd);
+            }
             return;
         };
         let app = self.minimize_card(w, &wins);
@@ -521,9 +567,16 @@ impl St {
             || is_own(hwnd)
             || self.refused.iter().any(|r| r == app_of(&app))
         {
+            if blocked {
+                self.complete_minimize(hwnd);
+            }
             return;
         }
-        if !self.min.restored_early.contains(&hwnd) {
+        if blocked {
+            if !self.min.blocked.contains(&hwnd) {
+                self.min.blocked.push(hwnd);
+            }
+        } else if !self.min.restored_early.contains(&hwnd) {
             winops::send(self.ctl.0 as isize, winops::Op::RestoreMinimized(hwnd));
             self.min.restored_early.push(hwnd);
         }
@@ -606,7 +659,10 @@ impl St {
             if !selected.contains(&hwnd) {
                 self.min.capture_pending.remove(&hwnd);
                 self.min.pre_shots.remove(&hwnd);
-                if self.min.restored_early.contains(&hwnd) {
+                if self.min.blocked.contains(&hwnd) {
+                    self.min.blocked.retain(|w| *w != hwnd);
+                    self.complete_minimize(hwnd);
+                } else if self.min.restored_early.contains(&hwnd) {
                     winops::send(self.ctl.0 as isize, winops::Op::MinimizeAgain(hwnd));
                     self.min.restored_early.retain(|w| *w != hwnd);
                 }
@@ -625,9 +681,13 @@ impl St {
                 break;
             }
             let restored = self.min.restored_early.contains(&hwnd);
+            let blocked = self.min.blocked.contains(&hwnd);
             let accepted = self.on_minimize(hwnd);
             self.min.restored_early.retain(|w| *w != hwnd);
-            if !accepted && restored {
+            self.min.blocked.retain(|w| *w != hwnd);
+            if !accepted && blocked {
+                self.complete_minimize(hwnd);
+            } else if !accepted && restored {
                 // If Stage rejected the window or could not create a queue
                 // card, finish the minimize the user originally requested.
                 winops::send(self.ctl.0 as isize, winops::Op::MinimizeAgain(hwnd));
