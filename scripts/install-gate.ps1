@@ -91,7 +91,7 @@ Start-Sleep -Seconds 20
 # Live queue previews (a setting, off by default) load the GPU driver: the user
 # allowed 80 MB while they are on; the default stays 50 MB.
 $cfg = Join-Path $env:APPDATA 'Azr\settings.cfg'
-if ((Test-Path $cfg) -and (Select-String -Path $cfg -Pattern '^stage_live=true' -Quiet)) {
+if ((Test-Path $cfg) -and (Select-String -Path $cfg -Pattern '^(stage_live=true|stage_preview_mode=hover)$' -Quiet)) {
     $MaxMb = [math]::Max($MaxMb, 80)
 }
 $ram = & powershell -NoProfile -ExecutionPolicy Bypass -File "$here\measure-ram.ps1" -MaxMb $MaxMb

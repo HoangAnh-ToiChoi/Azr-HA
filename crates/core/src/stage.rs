@@ -95,13 +95,6 @@ pub fn needs_dock_snapshot(
     (anim && min_effect < 2) || (stage_on && minimize_to_queue)
 }
 
-/// Whether a parked window keeps painting, so a live capture of it shows the
-/// app. Chromium windows (Chrome, Edge, Electron apps) stop painting off
-/// screen: their live card is blank white, so they keep the still picture.
-pub fn live_preview_paints(window_class: &str) -> bool {
-    !window_class.starts_with("Chrome_WidgetWin_")
-}
-
 /// The next strip app to start a live capture for: in strip order, not live
 /// yet, and not a window Windows already refused to capture (System
 /// Information does). Retrying a refused one every tick froze Azr ~50 ms each

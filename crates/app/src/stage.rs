@@ -50,9 +50,11 @@ const T_HIDE: usize = 5;
 const T_PEEK: usize = 6;
 const T_FLYEND: usize = 7;
 const T_LIVE: usize = 8;
-const LIVE_FRAME_INTERVAL_MS: u32 = 500;
+// Five frames/s keeps small Stage previews visibly live while avoiding the
+// GPU copy pressure of polling every stacked window at 10 fps.
+const LIVE_FRAME_INTERVAL_MS: u32 = 200;
 const T_MIN: usize = 9;
-/// Starts live previews one card per tick, after the strip is drawn.
+/// Starts live captures one window per tick, after the strip is drawn.
 const T_LIVE_SYNC: usize = 10;
 
 fn strip_interaction_locked(flying: bool, foreground_handoff: bool, reflowing: bool) -> bool {
@@ -750,8 +752,6 @@ impl St {
         self.apply_icons();
         unsafe {
             SetTimer(Some(self.ctl), T_SHOT, 3000, None);
-            // About 3 frames/s keeps live cards current while reducing frame
-            // copies and their CPU/GPU cost on high-DPI desktops.
             SetTimer(Some(self.ctl), T_LIVE, LIVE_FRAME_INTERVAL_MS, None);
             // Live previews on: make their GPU device now (~90 ms, once) while
             // nothing animates, not on the first minimize.
@@ -1926,19 +1926,17 @@ impl St {
             }
             return;
         }
-        // A global cap keeps the number of full-resolution capture surfaces
-        // bounded even when a group contains several windows.
-        // Keep full-resolution capture sessions only for the card under the
-        // pointer. Every other card keeps its distinct cached still image.
-        // This avoids continuously copying several full-size app surfaces
-        // while the strip is merely visible.
-        let wanted: Vec<String> = self
-            .strip
-            .as_ref()
-            .filter(|strip| strip.shown)
-            .and_then(|strip| strip.hover.and_then(|i| strip.slots.get(i)))
-            .map(|slot| slot.apps.clone())
-            .unwrap_or_default();
+        // Each slot can contain a stack of up to three apps, but only the
+        // front card is visible. Keep every visible slot live without opening
+        // redundant full-resolution WGC sessions for the hidden cards behind it.
+        let mut wanted = Vec::new();
+        if let Some(strip) = self.strip.as_ref() {
+            for app in strip.slots.iter().filter_map(|slot| slot.apps.first()) {
+                if !wanted.contains(app) {
+                    wanted.push(app.clone());
+                }
+            }
+        }
         if wanted.is_empty() {
             self.release_live_captures();
             return;
@@ -1999,13 +1997,12 @@ impl St {
         let Some(lg) = self.live_gfx.as_ref() else {
             return;
         };
-        // Strip apps with a parked window that keeps painting, in strip order.
+        // Capture every parked app in strip order.
         let candidates: Vec<(String, isize)> = wanted
             .iter()
             .filter_map(|app| {
                 let hwnd = self.parked.iter().find(|(_, a)| a == app)?.0.hwnd;
-                rules::live_preview_paints(&enumerate::class_of_window(hwnd))
-                    .then(|| (app.clone(), hwnd))
+                Some((app.clone(), hwnd))
             })
             .collect();
         // Forget refusals of windows no longer in the strip.
@@ -2026,6 +2023,7 @@ impl St {
                     let _s = crate::stall::Span::new("live.finish");
                     match opened.finish(lg) {
                         Ok(c) => {
+                            log::line("stage", &format!("live capture started for {app}"));
                             self.live.insert(app, c);
                         }
                         Err(e) => self.refuse_live(hwnd, &app, &e.to_string()),
@@ -2124,10 +2122,14 @@ impl St {
         };
         for sl in &strip.slots {
             for (a, br) in &sl.brushes {
-                if let Some(c) = self.live.get(a) {
-                    if c.has_frame {
-                        let _ = br.SetSurface(&c.surface);
-                    }
+                let surface = self
+                    .live
+                    .get(a)
+                    .filter(|capture| capture.has_frame)
+                    .map(|capture| &capture.surface)
+                    .or_else(|| self.shot_surf.get(a).map(|(_, surface)| surface));
+                if let Some(surface) = surface {
+                    let _ = br.SetSurface(surface);
                 }
             }
         }
@@ -2138,21 +2140,23 @@ impl St {
             self.release_live_previews();
             return;
         }
-        if self.live.is_empty() || !self.strip.as_ref().is_some_and(|s| s.shown) {
+        if self.live.is_empty() || !self.strip.as_ref().is_some_and(|strip| strip.shown) {
             return;
         }
         let Some(lg) = self.live_gfx.as_ref() else {
             return;
         };
-        let mut first = false;
-        for c in self.live.values_mut() {
+        let mut ready = Vec::new();
+        for (app, c) in &mut self.live {
             let had = c.has_frame;
             if c.poll(lg) && !had {
-                first = true;
+                let (w, h) = c.size();
+                ready.push(format!("{app} {w}x{h}"));
             }
         }
-        if first {
-            self.rebuild();
+        if !ready.is_empty() {
+            log::line("stage", &format!("live frame: {}", ready.join(", ")));
+            self.apply_live_brushes();
         }
     }
 
@@ -2198,6 +2202,9 @@ impl St {
             return;
         }
         s.shown = show;
+        if !show {
+            s.hover = None;
+        }
         let out = if s.right { s.w } else { -s.w };
         let from = if show { out } else { 0.0 };
         let to = if show { 0.0 } else { out };
@@ -2231,6 +2238,7 @@ impl St {
                 );
             }
         }
+        self.apply_live_brushes();
     }
 
     fn refresh_shots(&mut self, queue: bool) {
@@ -2404,6 +2412,7 @@ impl St {
             tilt(new, true);
         }
         s.hover = i;
+        self.apply_live_brushes();
         unsafe {
             SetTimer(Some(self.ctl), T_LIVE_SYNC, 15, None);
         }
@@ -2548,13 +2557,22 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     });
                 }
                 T_FLYEND => {
+                    let mut flush_minimizes = false;
                     with(|s| {
                         if s.front_pending.is_some() {
+                            // This starts a fresh 180 ms retirement timer; let
+                            // that timer clean the fly before processing more.
                             s.finish_front_handoff(None);
                         } else {
                             s.kill_dying();
+                            flush_minimizes = s.active && !s.min.pending.is_empty();
                         }
                     });
+                    // Resume deferred minimize events only after the old fly is
+                    // fully retired, so apply() cannot cancel its animation.
+                    if flush_minimizes {
+                        minimize::on_timer(hwnd);
+                    }
                 }
                 T_LIVE_SYNC => {
                     let _ = KillTimer(Some(hwnd), T_LIVE_SYNC);
@@ -2596,7 +2614,8 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                             if let Some(st) = &s.strip {
                                 st.popup.hide();
                             }
-                            s.release_live_previews();
+                            // Keep WGC sessions warm while Stage is hidden, as
+                            // upstream does; the next show is immediately live.
                         }
                     });
                 }

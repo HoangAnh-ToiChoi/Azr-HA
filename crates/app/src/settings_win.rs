@@ -2556,7 +2556,7 @@ impl Win {
                             vec![
                                 (prefs::tr("No image"), Action::StagePreview(0)),
                                 (prefs::tr("Static image"), Action::StagePreview(1)),
-                                (prefs::tr("Live on hover"), Action::StagePreview(2)),
+                                (prefs::tr("Live preview"), Action::StagePreview(2)),
                             ],
                             s.stage_preview_mode.index(),
                         ),

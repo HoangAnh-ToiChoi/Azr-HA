@@ -34,7 +34,7 @@ Trước khi cài: `cargo test --locked --workspace` xanh **và** `scripts/insta
 | Chơi game đôi khi tự nhảy ra màn hình nền | đọc log quanh lúc nhảy: `fullscreen: Normal ... pid=<explorer>` và dòng ngay trước |
 | Trang Cài đặt lộn xộn | mỗi nhóm: công tắc bật/tắt trước, thông số của nó ngay dưới |
 | Bấm thẻ hàng phải mà cửa sổ không lên trước (lệnh đưa lên trước chạy sai luồng) | cổng kiểm ca "quick re-minimize": bấm thẻ phải làm cửa sổ đứng trước |
-| Bật ảnh động mà thẻ Chrome trong hàng phải trắng xoá | `chrome_in_the_queue_never_shows_a_white_live_card` |
+| Thẻ Chrome trong hàng phải không tiếp tục cập nhật hoặc thẻ app khác thành nền đen | Giữ capture cho các app trong hàng và gắn ảnh live khi có frame; ảnh chụp riêng vẫn làm dự phòng nếu chưa có frame |
 | Bảng Wi-Fi/âm thanh/menu sát mép phải, nền trong khó đọc khi có app phía dưới | `menus_and_clipboard_stay_readable_over_any_app`; kiểm tay: mở Wi-Fi trên nền app sáng |
 | Alt+Tab trong trận LoL giật (nền kính mờ tính lại theo từng khung hình game) | kiểm tay trong trận: khung Alt+Tab nền tối đặc, hiện ngay |
 | Tab ra khỏi trận LoL: Dock lơ lửng giữa màn hình, thanh menu nhỏ (bố cục theo độ phân giải game) | kiểm tay trong trận: Alt+Tab ra, Dock/thanh menu đúng chỗ |
@@ -65,7 +65,7 @@ Trước khi cài: `cargo test --locked --workspace` xanh **và** `scripts/insta
 | Kéo thanh sáng/âm lượng bị trễ hoặc thumb vượt vị trí click | kiểm tay: click gần hai đầu và kéo nhanh; thanh dừng đúng vị trí, giá trị cuối không bị lệnh cũ ghi đè |
 | Fill thanh trượt đứng ở vị trí ban đầu khi kéo vượt mốc đó | Clip bo góc được resize cùng visual; kiểm tay cả Control Center và menu Âm thanh: kéo 0→50→100 rồi 100→50→0 |
 | Fill Win+A lệch khỏi núm sau mốc 50% | Cập nhật lại offset, kích thước fill và clip theo cùng track mỗi lần kéo; kiểm tay 0→50→100 và 100→50→0 ở nhiều mức DPI |
-| Thẻ Stage cập nhật ảnh dù chọn ảnh tĩnh/không ảnh | `No image` không capture; `Static image` chụp lúc thu nhỏ; `Live on hover` chỉ capture thẻ đang rê chuột. Đổi mode và xác nhận không có timer chụp lại ảnh tĩnh |
+| Thẻ Stage cập nhật ảnh dù chọn ảnh tĩnh/không ảnh | `No image` không capture; `Static image` chụp lúc thu nhỏ; `Live` giữ capture cho app ở mặt trước mỗi slot và cập nhật 5 fps. Đổi mode và xác nhận không có timer chụp lại ảnh tĩnh |
 | Cửa sổ đóng khi Stage đang bay vào, hoặc game đổi độ phân giải | Đợi flight kết thúc rồi mới dựng lại hàng; trong game không refresh ảnh động; kiểm tay đóng app lúc bay và Alt+Tab khỏi game sau khi đổi độ phân giải |
 | Nhiều cửa sổ Chrome/profile bị gộp hoặc không vào hàng Stage khi minimize gần nhau | Giữ khóa thẻ theo HWND từ lúc bắt đầu minimize; burst cùng app vẫn đưa từng HWND vào Stage, burst nhiều app vẫn giữ hành vi show-desktop; kiểm tay mở 3 profile Chrome rồi minimize từng cửa sổ và khôi phục từng thẻ |
-| Stage live preview dùng CPU/RAM cao khi chỉ để hàng chờ mở | Chỉ cửa sổ dưới con trỏ dùng capture live; các thẻ khác giữ ảnh chụp riêng, capture nhả khi rời thẻ; rê qua lần lượt 3 thẻ và xác nhận từng ảnh đúng cửa sổ, đo cổng RAM/CPU |
+| Stage live preview dùng CPU/RAM cao khi chỉ để hàng chờ mở | `Live` giữ capture session nền cho app ở mặt trước mỗi slot, cập nhật 5 fps; các app bị che phía sau không mở session dư. Xác nhận Chrome và các app khác hiển thị đúng nội dung, rồi đo cổng RAM/CPU |

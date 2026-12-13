@@ -124,9 +124,9 @@ fn parked_spot(size: (i32, i32)) -> (i32, i32, i32, i32) {
 fn move_to_parked_spot(w: HWND, size: (i32, i32)) {
     let (x, y, pw, ph) = parked_spot(size);
     unsafe {
-        // Bottom of the Z-order: when the focused window goes away, Windows
-        // must never pick a queued window as the next focus.
-        let _ = SetWindowPos(w, Some(HWND_BOTTOM), x, y, pw, ph, SWP_NOACTIVATE);
+        // Keep the app's current Z-order while moving it off-screen. This is
+        // how upstream keeps Chromium and other GPU apps painting for WGC.
+        let _ = SetWindowPos(w, None, x, y, pw, ph, SWP_NOACTIVATE | SWP_NOZORDER);
     }
 }
 
@@ -245,13 +245,33 @@ pub fn park_minimized(hwnd: isize) -> Option<Parked> {
         let topmost = is_topmost(w);
         let rect = shift(ltrb(&wp.rcNormalPosition), offset);
         let size = (rect.2 - rect.0, rect.3 - rect.1);
-        let (x, y, pw, ph) = parked_spot(size);
-        wp.rcNormalPosition = to_rect(unshift((x, y, x + pw, y + ph), offset));
         wp.flags = WINDOWPLACEMENT_FLAGS(wp.flags.0 & !WPF_RESTORETOMAXIMIZED.0);
+        // Restore at the last on-screen position first. GPU apps such as
+        // Chromium can keep a black composition surface if their first
+        // non-minimized frame is created wholly off-screen.
         wp.showCmd = SW_SHOWNOACTIVATE.0 as u32;
         SetWindowPlacement(w, &wp).ok()?;
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+        }
+        // SetWindowPlacement/ShowWindow are cross-process. Wait briefly for
+        // the app to leave its minimized state and paint once before moving it
+        // to the parked spot. This runs on the window-ops worker, not the UI.
+        for _ in 0..20 {
+            if !IsIconic(w).as_bool() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if IsIconic(w).as_bool() {
+            let mut back = original;
+            back.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+            let _ = SetWindowPlacement(w, &back);
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
         move_to_parked_spot(w, size);
-        if !is_parked(hwnd) {
+        if IsIconic(w).as_bool() || !is_parked(hwnd) {
             let mut back = original;
             back.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
             let _ = SetWindowPlacement(w, &back);

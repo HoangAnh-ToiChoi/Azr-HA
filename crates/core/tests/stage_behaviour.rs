@@ -1089,17 +1089,6 @@ fn minimizing_again_right_after_bringing_it_back_goes_to_the_queue() {
 }
 
 #[test]
-fn chrome_in_the_queue_never_shows_a_white_live_card() {
-    use azr_core::stage::live_preview_paints;
-    // Chromium stops painting off screen: its live capture is a blank white card.
-    assert!(!live_preview_paints("Chrome_WidgetWin_1"));
-    assert!(!live_preview_paints("Chrome_WidgetWin_0"));
-    // Other apps keep painting while parked.
-    assert!(live_preview_paints("Notepad"));
-    assert!(live_preview_paints("CabinetWClass"));
-}
-
-#[test]
 fn a_white_chrome_card_shows_the_dark_card_instead() {
     use azr_core::stage::shot_looks_blank;
     let white = [250u8, 250, 250];

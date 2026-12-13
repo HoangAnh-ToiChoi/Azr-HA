@@ -644,7 +644,7 @@ const VI: &[(&str, &str)] = &[
     ("Stage window thumbnail mode", "Chế độ ảnh cửa sổ trong hàng phải"),
     ("No image", "Không ảnh"),
     ("Static image", "Ảnh tĩnh"),
-    ("Live on hover", "Ảnh động khi rê chuột"),
+    ("Live preview", "Ảnh động liên tục"),
     (
         "Switch back into games run as administrator",
         "Quay lại game chạy quyền admin (Delta Force…)",

@@ -12,9 +12,9 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::UI::Composition::CompositionDrawingSurface;
 use windows_core::{Interface, Result};
 
-// Stage only needs the newest frame for a small queue thumbnail. One buffer
-// avoids holding a second full-resolution frame for every live capture.
-const FRAME_POOL_BUFFERS: i32 = 1;
+// Keep two frames available so the UI can take the newest frame without
+// starving a free-threaded capture while several Stage cards are live.
+const FRAME_POOL_BUFFERS: i32 = 2;
 
 /// Asked once: the WinRT activation behind it is slow and the answer never changes.
 pub fn supported() -> bool {
@@ -158,18 +158,19 @@ impl Capture {
             );
             self.size = cs;
         }
-        let ok = (|| -> Result<()> {
+        let copied = (|| -> Result<bool> {
             let surf = frame.Surface()?;
             let access: IDirect3DDxgiInterfaceAccess = surf.cast()?;
             let tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
-            gfx.copy_into(&self.surface, &tex, cs.Width as u32, cs.Height as u32)
+            gfx.copy_into(&self.surface, &tex, cs.Width as u32, cs.Height as u32)?;
+            Ok(true)
         })()
-        .is_ok();
+        .unwrap_or(false);
         let _ = frame.Close();
-        if ok {
+        if copied {
             self.has_frame = true;
         }
-        ok
+        copied
     }
 }
 

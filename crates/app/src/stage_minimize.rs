@@ -20,6 +20,25 @@ const MIN_SETTLE_MS: u32 = 32;
 // otherwise minimize -> queue -> Dock -> queue loops forever.
 const OWN_MIN_TTL: Duration = Duration::from_millis(azr_core::stage::MINIMIZE_ECHO_MS);
 
+/// A new minimize must wait until both the current slide and foreground handoff
+/// are complete; otherwise apply() retires the current fly early.
+fn minimize_must_wait(flying: bool, foreground_handoff: bool) -> bool {
+    flying || foreground_handoff
+}
+
+#[cfg(test)]
+mod minimize_flight_tests {
+    use super::minimize_must_wait;
+
+    #[test]
+    fn rapid_minimizes_wait_for_each_active_flight_and_handoff() {
+        assert!(minimize_must_wait(true, false));
+        assert!(minimize_must_wait(false, true));
+        assert!(minimize_must_wait(true, true));
+        assert!(!minimize_must_wait(false, false));
+    }
+}
+
 /// Minimize bookkeeping kept in `St`.
 pub(super) struct MinState {
     /// Minimize events waiting for [`MIN_SETTLE_MS`].
@@ -521,6 +540,11 @@ impl St {
     }
 
     fn flush_minimizes(&mut self) {
+        // A later minimize must not finish/cut off the fly already in progress.
+        // Keep its event queued until T_FLYEND releases the current animation.
+        if minimize_must_wait(self.fly.is_some(), self.front_pending.is_some()) {
+            return;
+        }
         let pending = std::mem::take(&mut self.min.pending);
         let Some(&(_, t0)) = pending.first() else {
             return;
@@ -570,7 +594,18 @@ impl St {
                 self.min.pre_shots.remove(&hwnd);
             }
         }
-        for hwnd in selected {
+        for (index, hwnd) in selected.iter().copied().enumerate() {
+            if minimize_must_wait(self.fly.is_some(), self.front_pending.is_some()) {
+                let waiting = selected[index..].iter().copied();
+                for hwnd in waiting {
+                    if let Some((_, at)) = pending.iter().find(|(pending, _)| *pending == hwnd) {
+                        if !self.min.pending.iter().any(|(queued, _)| *queued == hwnd) {
+                            self.min.pending.push((hwnd, *at));
+                        }
+                    }
+                }
+                break;
+            }
             self.on_minimize(hwnd);
         }
     }
