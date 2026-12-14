@@ -110,6 +110,87 @@ pub fn next_live_capture(
         .cloned()
 }
 
+/// Adaptive number of live Stage previews. Pressure lowers the limit quickly;
+/// recovery is deliberately slower so brief CPU/RAM dips do not churn capture
+/// sessions and their GPU surfaces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveCaptureBudget {
+    tier: u8, // 0 = all visible cards, 1 = 3, 2 = 1, 3 = still pictures
+    below_since_ms: Option<u64>,
+}
+
+impl LiveCaptureBudget {
+    pub fn limit(self) -> usize {
+        match self.tier {
+            1 => 3,
+            2 => 1,
+            3.. => 0,
+            _ => usize::MAX,
+        }
+    }
+
+    pub fn from_tier(tier: u8) -> Self {
+        Self {
+            tier: tier.min(3),
+            below_since_ms: None,
+        }
+    }
+
+    pub fn tier(self) -> u8 {
+        self.tier
+    }
+
+    /// Latches a lower preview tier when the estimated WGC surfaces exceed
+    /// the owner's per-tier MiB budgets. It never raises the tier again during
+    /// this Windows boot; startup loads the saved tier for the same boot only.
+    pub fn update_capture_mib(&mut self, all: u32, three: u32, one: u32) -> bool {
+        let before = self.tier;
+        if self.tier == 0 && all > 220 {
+            self.tier = 1;
+        }
+        if self.tier == 1 && three > 120 {
+            self.tier = 2;
+        }
+        if self.tier == 2 && one > 40 {
+            self.tier = 3;
+        }
+        self.tier != before
+    }
+
+    /// CPU and memory are percentages. High pressure demotes immediately;
+    /// raising the budget needs 10/15 seconds of sustained headroom.
+    pub fn update(&mut self, cpu: u8, memory: u8, now_ms: u64) -> usize {
+        let cpu = cpu.min(100);
+        let memory = memory.min(100);
+        if cpu >= 88 || memory >= 92 {
+            self.tier = 2;
+            self.below_since_ms = None;
+            return self.limit();
+        }
+        if cpu >= 72 || memory >= 82 {
+            self.tier = self.tier.max(1);
+            self.below_since_ms = None;
+            return self.limit();
+        }
+
+        let (cpu_clear, memory_clear, wait_ms) = match self.tier {
+            2 => (cpu < 70, memory < 84, 10_000),
+            1 => (cpu < 58, memory < 74, 15_000),
+            _ => return self.limit(),
+        };
+        if !cpu_clear || !memory_clear {
+            self.below_since_ms = None;
+            return self.limit();
+        }
+        let since = *self.below_since_ms.get_or_insert(now_ms);
+        if now_ms.saturating_sub(since) >= wait_ms {
+            self.tier -= 1;
+            self.below_since_ms = None;
+        }
+        self.limit()
+    }
+}
+
 /// Card pictures taken per app switch, before the windows are parked (each
 /// PrintWindow holds the window-ops worker ~15 ms).
 pub const SHOTS_PER_SWITCH: usize = 2;
@@ -727,6 +808,41 @@ mod tests {
             Some(("a".to_string(), 1))
         );
         assert_eq!(next_live_capture(&[], &[], &[]), None);
+    }
+
+    #[test]
+    fn live_capture_budget_drops_fast_and_recovers_only_after_headroom() {
+        let mut budget = LiveCaptureBudget::default();
+        assert_eq!(budget.limit(), usize::MAX);
+        assert_eq!(budget.update(73, 50, 1_000), 3);
+        assert_eq!(budget.update(90, 50, 2_000), 1);
+        assert_eq!(budget.update(40, 60, 3_000), 1);
+        assert_eq!(budget.update(40, 60, 12_999), 1);
+        assert_eq!(budget.update(40, 60, 13_000), 3);
+        assert_eq!(budget.update(50, 60, 14_000), 3);
+        assert_eq!(budget.update(50, 60, 28_999), 3);
+        assert_eq!(budget.update(50, 60, 29_000), usize::MAX);
+    }
+
+    #[test]
+    fn live_capture_budget_requires_both_cpu_and_ram_headroom() {
+        let mut budget = LiveCaptureBudget::default();
+        assert_eq!(budget.update(40, 83, 0), 3);
+        assert_eq!(budget.update(40, 60, 1_000), 3);
+        assert_eq!(budget.update(59, 60, 2_000), 3);
+        assert_eq!(budget.update(57, 60, 3_000), 3);
+    }
+
+    #[test]
+    fn two_windows_of_one_app_get_independent_minimize_cards() {
+        let app = r"c:\program files\google\chrome\application\chrome.exe";
+        let first = minimize_key(app, 101, true, true);
+        let second = minimize_key(app, 202, true, true);
+        assert_ne!(first, second);
+        let split = [101, 202];
+        assert!(card_owns(&first, app, 101, &split));
+        assert!(card_owns(&second, app, 202, &split));
+        assert!(!card_owns(&first, app, 202, &split));
     }
 
     use super::*;

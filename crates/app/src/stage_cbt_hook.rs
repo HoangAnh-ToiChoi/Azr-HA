@@ -1,15 +1,15 @@
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use windows::core::{s, w, Error, Result};
 use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HINSTANCE, HWND};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
-    MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
+    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+    PAGE_READWRITE, UnmapViewOfFile,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, HOOKPROC, WH_CBT,
+    HHOOK, HOOKPROC, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT,
 };
+use windows::core::{Error, Result, s, w};
 
 const SHARED_NAME: windows::core::PCWSTR = w!("Local\\AzrCbtMinimizeV1");
 const BYPASS_SLOTS: usize = 64;
@@ -113,6 +113,13 @@ impl MinimizeHook {
             slot.compare_exchange(0, target, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
         })
+    }
+
+    pub fn cancel_minimize_bypass(&self, hwnd: isize) {
+        let target = hwnd as u64;
+        for slot in &self.shared().bypass {
+            let _ = slot.compare_exchange(target, 0, Ordering::AcqRel, Ordering::Relaxed);
+        }
     }
 
     fn shared(&self) -> &SharedState {

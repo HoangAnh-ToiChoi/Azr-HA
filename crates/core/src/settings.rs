@@ -76,8 +76,8 @@ impl Theme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StagePreviewMode {
     None,
-    Static,
     #[default]
+    Static,
     HoverLive,
 }
 

@@ -192,7 +192,12 @@ pub fn poll() {
         |window| window.zoomed,
     );
     let browser = overlap::browser_class(&class);
-    gamemode::tick(candidate, ACTIVE_GAME_PID.load(Ordering::Relaxed), d3d);
+    gamemode::tick(
+        candidate,
+        ACTIVE_GAME_PID.load(Ordering::Relaxed),
+        d3d,
+        &class,
+    );
     let tracked = STATE
         .lock()
         .map(|g| g.as_ref().map_or(0, |s| s.tracked_pid()))

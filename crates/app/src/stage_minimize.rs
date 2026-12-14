@@ -5,7 +5,7 @@
 
 use super::*;
 use azr_core::stage::{
-    minimize_is_echo, minimize_route, minimizes_to_park, MinimizeRoute, MinimizeSource,
+    MinimizeRoute, MinimizeSource, minimize_is_echo, minimize_route, minimizes_to_park,
 };
 use azr_core::winrect::{minimize_slide_start, slide_in_rects};
 use std::time::{Duration, Instant};
@@ -465,7 +465,17 @@ impl St {
             match p {
                 // Brought back (queue card, Dock) before the worker finished:
                 // put it straight back on screen instead of hiding it.
-                Some(p) if self.model.on_screen(&app) => {
+                // A split window card can share its executable key with a
+                // sibling that is still on screen. `on_screen` deliberately
+                // treats that card as on-screen after it rejoins the app, so
+                // an explicit queued-card check must win while this park is
+                // completing; otherwise minimizing one Chrome window
+                // immediately unparks it because another Chrome window stays
+                // visible.
+                Some(p)
+                    if self.model.on_screen(&app)
+                        && !self.model.strip.iter().any(|group| group.contains(&app)) =>
+                {
                     let showing = self.fly.as_ref().map(|f| f.show.as_slice());
                     if incoming_flight(showing, &app) {
                         // A queued app can be clicked before its original park

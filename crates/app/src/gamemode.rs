@@ -40,7 +40,7 @@ fn window_pid(hwnd: isize) -> u32 {
 
 /// Called from the 120 ms fullscreen poll. Cheap: one class lookup and one
 /// exe lookup only when a new game process is marked.
-pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool) {
+pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool, class: &str) {
     let setting = crate::prefs::get().game_mode_pause_stage;
     let mut guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let session = guard.get_or_insert_with(GameSession::default);
@@ -51,12 +51,11 @@ pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool) {
     } else {
         let pid = window_pid(foreground);
         let exclusive = exclusive_signal(exclusive_game_pid != 0 && exclusive_game_pid == pid, d3d);
-        if exclusive && !session.is_marked(pid) {
-            let class = azr_platform::wins::enumerate::class_of_window(foreground);
-            if starts_game(exclusive, &class) {
-                session.mark(pid);
-                marked = Some((pid, class));
-            }
+        if !session.is_marked(pid)
+            && (starts_game(exclusive, class) || azr_core::gamemode::windowed_game_class(class))
+        {
+            session.mark(pid);
+            marked = Some((pid, class.to_string()));
         }
         session.refresh(azr_platform::process::is_alive);
     }

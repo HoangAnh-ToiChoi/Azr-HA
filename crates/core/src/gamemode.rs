@@ -47,6 +47,16 @@ pub fn starts_game(exclusive: bool, front_class: &str) -> bool {
     exclusive && !browser_like(front_class)
 }
 
+/// Common rendering window classes used by games that start directly in a
+/// windowed/borderless mode, before Windows reports exclusive fullscreen.
+/// Keep this allowlist narrow so ordinary maximized applications stay managed.
+pub fn windowed_game_class(class: &str) -> bool {
+    matches!(
+        class,
+        "RiotWindowClass" | "UnityWndClass" | "UnrealWindow" | "SDL_app" | "GLFW30"
+    )
+}
+
 /// Chromium/Electron (Chrome, Discord, Claude) and Firefox. Windows'
 /// fullscreen flag lags after Alt+Tab, so one of these can be in front while
 /// it still reads "D3D fullscreen"; it must never become the game.
@@ -105,6 +115,16 @@ mod tests {
             exclusive_signal(false, true),
             "Chrome_WidgetWin_1"
         ));
+    }
+
+    #[test]
+    fn common_windowed_game_classes_are_recognized_without_matching_browsers() {
+        for class in ["RiotWindowClass", "UnityWndClass", "UnrealWindow", "SDL_app", "GLFW30"] {
+            assert!(windowed_game_class(class), "{class}");
+        }
+        for class in ["Chrome_WidgetWin_1", "MozillaWindowClass", "CabinetWClass"] {
+            assert!(!windowed_game_class(class), "{class}");
+        }
     }
 
     #[test]

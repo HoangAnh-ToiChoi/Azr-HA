@@ -645,6 +645,7 @@ const VI: &[(&str, &str)] = &[
     ("No image", "Không ảnh"),
     ("Static image", "Ảnh tĩnh"),
     ("Live preview", "Ảnh động liên tục"),
+    ("Live preview may use more CPU, RAM, and GPU. If your PC feels slow or freezes, switch to Static image or lower the settings.", "Ảnh động có thể dùng nhiều CPU, RAM và GPU hơn. Nếu máy bị lag hoặc đơ, hãy chuyển về cấu hình thấp hơn."),
     (
         "Switch back into games run as administrator",
         "Quay lại game chạy quyền admin (Delta Force…)",

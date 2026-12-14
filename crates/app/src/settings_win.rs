@@ -3985,13 +3985,27 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 Some(Action::StageTilt) => prefs::update(|s| s.stage_tilt = !s.stage_tilt),
                 Some(Action::StageIcons(mode)) => prefs::update(|s| s.stage_icons = mode),
-                Some(Action::StagePreview(mode)) => prefs::update(|s| {
-                    s.stage_preview_mode = match mode {
+                Some(Action::StagePreview(mode)) => {
+                    let next = match mode {
                         0 => azr_core::settings::StagePreviewMode::None,
                         1 => azr_core::settings::StagePreviewMode::Static,
                         _ => azr_core::settings::StagePreviewMode::HoverLive,
+                    };
+                    let current = prefs::get().stage_preview_mode;
+                    let allow_live = next != azr_core::settings::StagePreviewMode::HoverLive
+                        || current == azr_core::settings::StagePreviewMode::HoverLive
+                        || MessageBoxW(
+                            Some(hwnd),
+                            &windows::core::HSTRING::from(prefs::tr(
+                                "Live preview may use more CPU, RAM, and GPU. If your PC feels slow or freezes, switch to Static image or lower the settings.",
+                            )),
+                            &windows::core::HSTRING::from(prefs::tr("Live preview")),
+                            MB_OKCANCEL | MB_ICONINFORMATION | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+                        ) == IDOK;
+                    if allow_live {
+                        prefs::update(|s| s.stage_preview_mode = next);
                     }
-                }),
+                }
                 Some(Action::MacKeys) => prefs::update(|s| s.mac_shortcuts = !s.mac_shortcuts),
                 Some(Action::Accent(i)) => prefs::update(|s| s.accent = i),
                 Some(Action::IconStyle(m)) => prefs::update(|s| {

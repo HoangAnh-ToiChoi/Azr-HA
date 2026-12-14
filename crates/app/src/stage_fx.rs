@@ -3,13 +3,13 @@
 //! The timing itself is decided in `azr_core::winrect::swap_schedule`.
 
 use crate::{motion, prefs};
-use azr_core::winrect::{swap_schedule, swap_total_ms, Flight, Leg};
+use azr_core::winrect::{Flight, Leg, swap_schedule, swap_total_ms};
 use azr_platform::wins::transitions;
-use windows::core::{Interface, HSTRING};
 use windows::Foundation::TimeSpan;
 use windows::UI::Composition::{
     AnimationDelayBehavior, CompositionAnimation, CompositionObject, Compositor, KeyFrameAnimation,
 };
+use windows::core::{HSTRING, Interface};
 use windows_numerics::Vector3;
 
 /// Timing of the `n` slides of a swap; the last one is the arriving app when

@@ -339,6 +339,16 @@ pub fn park_minimized(hwnd: isize) -> Option<Parked> {
                 give_up_foreground(w);
                 return Some(saved);
             }
+            // A window can reach Stage through focus/queue changes without
+            // having an early-minimize restore record. Let its current
+            // on-screen frame commit before moving a GPU-backed window away.
+            // Chromium may otherwise make the first post-park WGC frame black.
+            let mut cur = RECT::default();
+            GetWindowRect(w, &mut cur).ok()?;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if !IsWindow(Some(w)).as_bool() || IsIconic(w).as_bool() {
+                return None;
+            }
             return park(hwnd);
         }
         let (saved, original) = match early {

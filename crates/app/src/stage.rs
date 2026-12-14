@@ -10,16 +10,17 @@ use azr_ui::gfx::Gfx;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use windows::core::w;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
-use windows::Win32::UI::WindowsAndMessaging::*;
+use std::time::{SystemTime, UNIX_EPOCH};
 use windows::UI::Composition::{
     CompositionBrush, CompositionStretch, CompositionSurfaceBrush, Compositor, ContainerVisual,
     SpriteVisual,
 };
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::w;
 use windows_numerics::{Matrix4x4, Vector2, Vector3};
 
 #[path = "stage_after_game.rs"]
@@ -53,12 +54,62 @@ const T_HIDE: usize = 5;
 const T_PEEK: usize = 6;
 const T_FLYEND: usize = 7;
 const T_LIVE: usize = 8;
-// Five frames/s keeps small Stage previews visibly live while avoiding the
-// GPU copy pressure of polling every stacked window at 10 fps.
-const LIVE_FRAME_INTERVAL_MS: u32 = 200;
+// Poll often enough for moving video to stay visibly live in the queue cards.
+const LIVE_FRAME_IDLE_MS: u32 = 100;
+const LIVE_FRAME_HOVER_MS: u32 = 50;
 const T_MIN: usize = 9;
 /// Starts live captures one window per tick, after the strip is drawn.
 const T_LIVE_SYNC: usize = 10;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetTickCount64() -> u64;
+}
+
+fn windows_boot_stamp() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let uptime = unsafe { GetTickCount64() } / 1_000;
+    now.saturating_sub(uptime)
+}
+
+fn live_budget_path() -> std::path::PathBuf {
+    paths::config_dir().join("stage-live-budget")
+}
+
+fn load_live_budget() -> rules::LiveCaptureBudget {
+    let Ok(text) = std::fs::read_to_string(live_budget_path()) else {
+        return rules::LiveCaptureBudget::default();
+    };
+    let mut fields = text.split_whitespace();
+    let Some(boot) = fields.next().and_then(|v| v.parse::<u64>().ok()) else {
+        return rules::LiveCaptureBudget::default();
+    };
+    let Some(tier) = fields.next().and_then(|v| v.parse::<u8>().ok()) else {
+        return rules::LiveCaptureBudget::default();
+    };
+    // Wall clock and uptime are sampled separately at whole-second
+    // precision, so the derived boot stamp can differ by a second or two
+    // between save and load during the same Windows session.
+    if boot.abs_diff(windows_boot_stamp()) <= 3 {
+        rules::LiveCaptureBudget::from_tier(tier)
+    } else {
+        rules::LiveCaptureBudget::default()
+    }
+}
+
+fn save_live_budget(budget: rules::LiveCaptureBudget) {
+    let path = live_budget_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(
+        path,
+        format!("{} {}\n", windows_boot_stamp(), budget.tier()),
+    );
+}
 
 fn strip_interaction_locked(flying: bool, foreground_handoff: bool, reflowing: bool) -> bool {
     flying || foreground_handoff || reflowing
@@ -153,6 +204,8 @@ struct St {
     gfx: Option<Gfx>,
     live_gfx: Option<Gfx>,
     live: HashMap<String, Capture>,
+    live_budget: rules::LiveCaptureBudget,
+    live_health_log_ms: u64,
     live_gfx_opening: Option<Receiver<windows_core::Result<azr_ui::gfx::HardwareDevice>>>,
     /// Windows that refused a live capture: not tried again while parked.
     live_refused: Vec<isize>,
@@ -169,6 +222,7 @@ struct St {
     shots: HashMap<String, Bitmap>,
     /// GPU copies of `shots`, so a rebuild does not upload every card again.
     shot_surf: HashMap<String, (u64, windows::UI::Composition::CompositionDrawingSurface)>,
+    placeholder_surf: Option<windows::UI::Composition::CompositionDrawingSurface>,
     /// Rendered title textures survive queue reflows; text rasterization and
     /// upload are slow enough to make a minimize visibly pause on first use.
     title_surf: HashMap<
@@ -197,9 +251,6 @@ struct St {
     /// The departing fly image stays visible until the restored HWND is
     /// foregrounded, so Stage does not expose the desktop during the handoff.
     front_pending: Option<isize>,
-    /// The last fly window, kept hidden for the next fly: making a
-    /// full-screen window costs 8-10 ms at the start of every slide.
-    fly_spare: Option<Popup>,
     hold: Vec<String>,
     sig: String,
     peek: bool,
@@ -354,6 +405,8 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 gfx: None,
                 live_gfx: None,
                 live: HashMap::new(),
+                live_budget: load_live_budget(),
+                live_health_log_ms: 0,
                 live_gfx_opening: None,
                 live_refused: Vec::new(),
                 live_opening: None,
@@ -363,6 +416,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 parked: adopted,
                 shots: HashMap::new(),
                 shot_surf: HashMap::new(),
+                placeholder_surf: None,
                 title_surf: HashMap::new(),
                 shot_worker: None,
                 shot_pending: HashMap::new(),
@@ -377,7 +431,6 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 last_reconcile_ms: None,
                 dying: None,
                 front_pending: None,
-                fly_spare: None,
                 hold: Vec::new(),
                 sig: String::new(),
                 peek: false,
@@ -614,6 +667,26 @@ pub fn resync() {
     QUIET_RESUME.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Lets a deliberate Dock minimize pass through the CBT guard as a normal
+/// Windows minimize. Otherwise the synchronous activation call sees the hook
+/// cancel it and incorrectly reports failure before Stage can handle the echo.
+pub fn allow_next_minimize(hwnd: isize) -> bool {
+    with(|s| {
+        s.cbt_hook
+            .as_ref()
+            .is_none_or(|hook| hook.allow_next_minimize(hwnd))
+    })
+    .unwrap_or(false)
+}
+
+pub fn cancel_minimize_bypass(hwnd: isize) {
+    let _ = with(|s| {
+        if let Some(hook) = &s.cbt_hook {
+            hook.cancel_minimize_bypass(hwnd);
+        }
+    });
+}
+
 static QUIET_RESUME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn sync() {
@@ -759,7 +832,6 @@ impl St {
         self.apply_icons();
         unsafe {
             SetTimer(Some(self.ctl), T_SHOT, 3000, None);
-            SetTimer(Some(self.ctl), T_LIVE, LIVE_FRAME_INTERVAL_MS, None);
             // Live previews on: make their GPU device now (~90 ms, once) while
             // nothing animates, not on the first minimize.
             if prefs::get().stage_preview_mode == azr_core::settings::StagePreviewMode::HoverLive {
@@ -1340,7 +1412,6 @@ impl St {
         let (sw, sh) = azr_platform::sys::screen_size();
         let flights = fx_flight::flights(items.len(), !show.is_empty());
         let total = fx_flight::total_ms(items.len(), !show.is_empty());
-        let spare = self.fly_spare.take();
         // The queue already holds these pictures on the GPU: reuse them.
         let cached: Vec<Option<windows::UI::Composition::CompositionDrawingSurface>> = items
             .iter()
@@ -1353,19 +1424,13 @@ impl St {
             })
             .collect();
         let go = || -> windows_core::Result<Popup> {
-            let mut popup = match spare {
-                Some(p) => {
-                    p.root().SetOpacity(1.0)?;
-                    p
-                }
-                None => Popup::new(
-                    &comp,
-                    w!("AzrStageFly"),
-                    Some(fly_proc),
-                    WS_EX_TRANSPARENT,
-                    azr_ui::glass::GlassParams::dark((10.0, 10.0), 0.0),
-                )?,
-            };
+            let mut popup = Popup::new(
+                &comp,
+                w!("AzrStageFly"),
+                Some(fly_proc),
+                WS_EX_TRANSPARENT,
+                azr_ui::glass::GlassParams::dark((10.0, 10.0), 0.0),
+            )?;
             popup.set_rect(0, 0, sw, sh)?;
             popup.panel.set_rect(0.0, 0.0, 0.0, 0.0)?;
             popup.content.SetTransformMatrix(perspective(
@@ -1502,16 +1567,11 @@ impl St {
             return;
         }
         self.front_pending = None;
-        unsafe {
-            let _ = KillTimer(Some(self.ctl), T_FLYEND);
-        }
-        if let Some(popup) = self.dying.as_ref() {
-            let _ = popup.root().SetOpacity(0.0);
-            popup.hide();
-        }
-        unsafe {
-            SetTimer(Some(self.ctl), T_FLYEND, 180, None);
-        }
+        // WM_FRONT means the real HWND has completed its foreground handoff.
+        // Retire the full-screen Composition popup now so its final frame cannot
+        // remain as a dark ghost over the desktop. Reusing this HWND also kept
+        // stale Composition surfaces alive across later flights.
+        self.kill_dying();
     }
 
     fn kill_dying(&mut self) {
@@ -1521,29 +1581,16 @@ impl St {
         if let Some(old) = self.dying.take() {
             let _ = old.root().SetOpacity(0.0);
             old.hide();
-            if self.active && self.fly_spare.is_none() {
-                if let Ok(k) = old.content.Children() {
-                    let _ = k.RemoveAll();
-                }
-                self.fly_spare = Some(old);
-            } else {
-                let h = old.hwnd;
-                drop(old);
-                unsafe {
-                    let _ = DestroyWindow(h);
-                }
+            if let Ok(k) = old.content.Children() {
+                let _ = k.RemoveAll();
+            }
+            let h = old.hwnd;
+            drop(old);
+            unsafe {
+                let _ = DestroyWindow(h);
             }
         }
         self.front_pending = None;
-        if !self.active {
-            if let Some(spare) = self.fly_spare.take() {
-                let h = spare.hwnd;
-                drop(spare);
-                unsafe {
-                    let _ = DestroyWindow(h);
-                }
-            }
-        }
     }
 
     /// Size of the small app icon on a queue card.
@@ -1950,8 +1997,35 @@ impl St {
         }
     }
 
+    /// Estimated WGC allocation per card: two free-threaded frame-pool buffers
+    /// plus the composition surface, all BGRA8. Returns totals for all cards,
+    /// the first three, and the first card in the current priority order.
+    fn live_capture_costs_mib(&self, apps: &[String]) -> (u32, u32, u32) {
+        let mut costs = Vec::new();
+        for app in apps {
+            let dimensions = self.live.get(app).map(Capture::size).or_else(|| {
+                let (parked, _) = self.parked.iter().find(|(_, key)| key == app)?;
+                snapshot::frame_rect(parked.hwnd)
+                    .map(|(_, _, w, h)| (w, h))
+                    .or_else(|| Some((parked.rect.2 - parked.rect.0, parked.rect.3 - parked.rect.1)))
+            });
+            let Some((w, h)) = dimensions else { continue };
+            let pixels = (w.max(1) as u64).saturating_mul(h.max(1) as u64);
+            let bytes = pixels.saturating_mul(12); // 3 BGRA8 surfaces
+            costs.push(bytes.div_ceil(1024 * 1024).min(u32::MAX as u64) as u32);
+        }
+        let all = costs.iter().copied().sum();
+        let three = costs.iter().take(3).copied().sum();
+        let one = costs.first().copied().unwrap_or(0);
+        (all, three, one)
+    }
+
     fn sync_live(&mut self) {
         if crate::fullscreen::display_guard::busy() {
+            self.release_live_previews();
+            return;
+        }
+        if !self.strip.as_ref().is_some_and(|strip| strip.shown) {
             self.release_live_previews();
             return;
         }
@@ -1966,17 +2040,50 @@ impl St {
             }
             return;
         }
-        // Each slot can contain a stack of up to three apps, but only the
-        // front card is visible. Keep every visible slot live without opening
-        // redundant full-resolution WGC sessions for the hidden cards behind it.
+        // Each slot can fan out up to three cards. The cards behind the front
+        // are still visibly exposed, so keep those previews live too.
         let mut wanted = Vec::new();
         if let Some(strip) = self.strip.as_ref() {
-            for app in strip.slots.iter().filter_map(|slot| slot.apps.first()) {
-                if !wanted.contains(app) {
-                    wanted.push(app.clone());
+            let mut add_slot = |i: usize| {
+                if let Some(slot) = strip.slots.get(i) {
+                    for app in slot.apps.iter().take(3) {
+                        if !wanted.contains(app) {
+                            wanted.push(app.clone());
+                        }
+                    }
                 }
+            };
+            if let Some(hover) = strip.hover {
+                add_slot(hover);
+            }
+            for i in 0..strip.slots.len() {
+                add_slot(i);
             }
         }
+        let previous_tier = self.live_budget.tier();
+        let (all_mib, three_mib, one_mib) = self.live_capture_costs_mib(&wanted);
+        if self
+            .live_budget
+            .update_capture_mib(all_mib, three_mib, one_mib)
+        {
+            save_live_budget(self.live_budget);
+            let limit = self.live_budget.limit();
+            let label = match limit {
+                0 => "still pictures".to_string(),
+                1 => "1 live card".to_string(),
+                3 => "3 live cards".to_string(),
+                _ => "all visible cards".to_string(),
+            };
+            log::line(
+                "stage",
+                &format!(
+                    "live capture budget tier {} -> {}: {label}; estimates all={all_mib} MiB, 3={three_mib} MiB, 1={one_mib} MiB",
+                    previous_tier,
+                    self.live_budget.tier()
+                ),
+            );
+        }
+        wanted.truncate(self.live_budget.limit());
         if wanted.is_empty() {
             self.release_live_captures();
             return;
@@ -2041,7 +2148,12 @@ impl St {
         let candidates: Vec<(String, isize)> = wanted
             .iter()
             .filter_map(|app| {
-                let hwnd = self.parked.iter().find(|(_, a)| a == app)?.0.hwnd;
+                let hwnd = self
+                    .parked
+                    .iter()
+                    .find(|(p, a)| a == app && focus::is_alive(p.hwnd))?
+                    .0
+                    .hwnd;
                 Some((app.clone(), hwnd))
             })
             .collect();
@@ -2065,6 +2177,9 @@ impl St {
                         Ok(c) => {
                             log::line("stage", &format!("live capture started for {app}"));
                             self.live.insert(app, c);
+                            unsafe {
+                                SetTimer(Some(self.ctl), T_LIVE, LIVE_FRAME_IDLE_MS, None);
+                            }
                         }
                         Err(e) => self.refuse_live(hwnd, &app, &e.to_string()),
                     }
@@ -2096,10 +2211,25 @@ impl St {
 
     /// Drop live capture sessions and restore the distinct cached stills.
     fn release_live_captures(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.ctl), T_LIVE);
+        }
+        if self.placeholder_surf.is_none() {
+            self.placeholder_surf = self
+                .gfx
+                .as_ref()
+                .and_then(|gfx| gfx.surface_from_bgra(1, 1, &[52, 46, 42, 236]).ok());
+        }
+        let placeholder = self.placeholder_surf.clone();
         if let Some(strip) = &self.strip {
             for slot in &strip.slots {
                 for (app, brush) in &slot.brushes {
-                    if let Some((_, surface)) = self.shot_surf.get(app) {
+                    if let Some(surface) = self
+                        .shot_surf
+                        .get(app)
+                        .map(|(_, surface)| surface)
+                        .or(placeholder.as_ref())
+                    {
                         let _ = brush.SetSurface(surface);
                     }
                 }
@@ -2156,7 +2286,14 @@ impl St {
         );
     }
 
-    fn apply_live_brushes(&self) {
+    fn apply_live_brushes(&mut self) {
+        if self.placeholder_surf.is_none() {
+            self.placeholder_surf = self
+                .gfx
+                .as_ref()
+                .and_then(|gfx| gfx.surface_from_bgra(1, 1, &[52, 46, 42, 236]).ok());
+        }
+        let placeholder = self.placeholder_surf.clone();
         let Some(strip) = self.strip.as_ref() else {
             return;
         };
@@ -2167,7 +2304,8 @@ impl St {
                     .get(a)
                     .filter(|capture| capture.has_frame)
                     .map(|capture| &capture.surface)
-                    .or_else(|| self.shot_surf.get(a).map(|(_, surface)| surface));
+                    .or_else(|| self.shot_surf.get(a).map(|(_, surface)| surface))
+                    .or(placeholder.as_ref());
                 if let Some(surface) = surface {
                     let _ = br.SetSurface(surface);
                 }
@@ -2180,8 +2318,54 @@ impl St {
             self.release_live_previews();
             return;
         }
-        if self.live.is_empty() || !self.strip.as_ref().is_some_and(|strip| strip.shown) {
+        if self.live.is_empty() {
             return;
+        }
+        if !self.strip.as_ref().is_some_and(|strip| strip.shown) {
+            self.release_live_previews();
+            return;
+        }
+        let interval = if self
+            .strip
+            .as_ref()
+            .is_some_and(|strip| strip.hover.is_some())
+        {
+            LIVE_FRAME_HOVER_MS
+        } else {
+            LIVE_FRAME_IDLE_MS
+        };
+        unsafe {
+            SetTimer(Some(self.ctl), T_LIVE, interval, None);
+        }
+        // WGC frame copies can stall the UI thread when several full-size
+        // windows have pending frames. Keep those copies out of the minimize
+        // handoff and card animation; the timer above resumes polling shortly.
+        let reflowing = self.strip.as_ref().is_some_and(|strip| {
+            strip
+                .reflow_until
+                .is_some_and(|until| until > std::time::Instant::now())
+        });
+        if self.fly.is_some()
+            || self.front_pending.is_some()
+            || reflowing
+            || !self.min.pending.is_empty()
+            || !self.min.to_park.is_empty()
+        {
+            return;
+        }
+        let dead: Vec<String> = self
+            .live
+            .iter()
+            .filter_map(|(app, capture)| (!focus::is_alive(capture.hwnd())).then(|| app.clone()))
+            .collect();
+        if !dead.is_empty() {
+            for app in dead {
+                self.live.remove(&app);
+            }
+            self.apply_live_brushes();
+            unsafe {
+                SetTimer(Some(self.ctl), T_LIVE_SYNC, 1, None);
+            }
         }
         let Some(lg) = self.live_gfx.as_ref() else {
             return;
@@ -2193,6 +2377,22 @@ impl St {
                 let (w, h) = c.size();
                 ready.push(format!("{app} {w}x{h}"));
             }
+        }
+        let now = tick_ms();
+        if now.saturating_sub(self.live_health_log_ms) >= 5_000 {
+            self.live_health_log_ms = now;
+            let health: Vec<String> = self
+                .live
+                .iter()
+                .map(|(app, capture)| {
+                    let (frames, age) = capture.frame_health();
+                    match age {
+                        Some(ms) => format!("{app}: {frames} frames, last {ms} ms ago"),
+                        None => format!("{app}: no frame"),
+                    }
+                })
+                .collect();
+            log::line("stage", &format!("live health: {}", health.join("; ")));
         }
         if !ready.is_empty() {
             log::line("stage", &format!("live frame: {}", ready.join(", ")));
@@ -2482,7 +2682,7 @@ fn title_surface(
     i32,
 )> {
     let _span = crate::stall::Span::new("rebuild.title");
-    use azr_platform::text::{measure, render, Style};
+    use azr_platform::text::{Style, measure, render};
     let stem = std::path::Path::new(app_of(app))
         .file_stem()?
         .to_string_lossy()
@@ -2657,8 +2857,9 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                             if let Some(st) = &s.strip {
                                 st.popup.hide();
                             }
-                            // Keep WGC sessions warm while Stage is hidden, as
-                            // upstream does; the next show is immediately live.
+                            // Release capture pools and their GPU device while
+                            // hidden; live capture restarts asynchronously on show.
+                            s.release_live_previews();
                         }
                     });
                 }

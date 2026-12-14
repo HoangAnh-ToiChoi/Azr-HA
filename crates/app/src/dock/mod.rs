@@ -1863,14 +1863,26 @@ impl Dock {
                         settling,
                     );
                     log::line("dock", &format!("klik {} -> {action:?}", it.name));
+                    let minimize_from_dock = action == DockClick::MinimizeToDock;
                     match action {
                         DockClick::Ignore => return,
                         DockClick::BringFromQueue => return crate::stage::bring_app(&it.path),
                         // Foreground click minimizes: tell Stage/fx it came from the Dock.
-                        DockClick::MinimizeToDock => crate::minimize_source::mark_dock(target),
+                        DockClick::MinimizeToDock => {
+                            crate::minimize_source::mark_dock(target);
+                            crate::stage::allow_next_minimize(target);
+                        }
                         DockClick::Open => {}
                     }
                     if !self.activate_target(target) {
+                        if minimize_from_dock {
+                            crate::stage::cancel_minimize_bypass(target);
+                            log::line(
+                                "dock",
+                                &format!("minimize failed hwnd={target} path={}", it.path),
+                            );
+                            return;
+                        }
                         if task_manager && visible.is_none() {
                             launch::task_manager();
                         }

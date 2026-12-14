@@ -11,6 +11,7 @@ use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::UI::Composition::CompositionDrawingSurface;
 use windows_core::{Interface, Result};
+use std::time::Instant;
 
 // Keep two frames available so the UI can take the newest frame without
 // starving a free-threaded capture while several Stage cards are live.
@@ -23,12 +24,15 @@ pub fn supported() -> bool {
 }
 
 pub struct Capture {
+    hwnd: isize,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     device: IDirect3DDevice,
     size: SizeInt32,
     pub surface: CompositionDrawingSurface,
     pub has_frame: bool,
+    frame_count: u64,
+    last_frame_at: Option<Instant>,
 }
 
 /// A capture opened off the UI thread, waiting for its drawing surface
@@ -36,6 +40,7 @@ pub struct Capture {
 /// (CreateForWindow, StartCapture): on the UI thread that froze Azr each time
 /// a window went into the queue.
 pub struct Opened {
+    hwnd: isize,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     device: IDirect3DDevice,
@@ -78,6 +83,7 @@ pub fn open(device: IDirect3DDevice, hwnd: isize) -> Result<Opened> {
     let _ = session.SetIsBorderRequired(false);
     session.StartCapture()?;
     Ok(Opened {
+        hwnd,
         pool,
         session,
         device,
@@ -116,12 +122,15 @@ impl Opened {
         let surface = gfx.new_surface(self.size.Width as u32, self.size.Height as u32)?;
         self.handed_over = true;
         Ok(Capture {
+            hwnd: self.hwnd,
             pool: self.pool.clone(),
             session: self.session.clone(),
             device: self.device.clone(),
             size: self.size,
             surface,
             has_frame: false,
+            frame_count: 0,
+            last_frame_at: None,
         })
     }
 }
@@ -135,6 +144,17 @@ impl Capture {
 
     pub fn size(&self) -> (i32, i32) {
         (self.size.Width, self.size.Height)
+    }
+
+    pub fn hwnd(&self) -> isize {
+        self.hwnd
+    }
+
+    pub fn frame_health(&self) -> (u64, Option<u128>) {
+        (
+            self.frame_count,
+            self.last_frame_at.map(|at| at.elapsed().as_millis()),
+        )
     }
 
     pub fn poll(&mut self, gfx: &Gfx) -> bool {
@@ -169,6 +189,8 @@ impl Capture {
         let _ = frame.Close();
         if copied {
             self.has_frame = true;
+            self.frame_count = self.frame_count.saturating_add(1);
+            self.last_frame_at = Some(Instant::now());
         }
         copied
     }
