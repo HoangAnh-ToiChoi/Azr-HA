@@ -1,15 +1,15 @@
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use windows::core::{s, w, Error, Result};
 use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HINSTANCE, HWND};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-    PAGE_READWRITE, UnmapViewOfFile,
+    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
+    MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    HHOOK, HOOKPROC, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT,
+    SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, HOOKPROC, WH_CBT,
 };
-use windows::core::{Error, Result, s, w};
 
 const SHARED_NAME: windows::core::PCWSTR = w!("Local\\AzrCbtMinimizeV1");
 const BYPASS_SLOTS: usize = 64;

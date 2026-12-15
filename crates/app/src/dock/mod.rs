@@ -1856,11 +1856,14 @@ impl Dock {
                     let double = azr_core::stage::is_double_click(self.last_click, (i, now), limit);
                     self.last_click = Some((i, now));
                     let settling = double || crate::stage::is_sliding(&it.path);
-                    let action = dock_click(
-                        in_queue,
-                        visible == Some(target),
-                        focus::is_minimized(target),
-                        settling,
+                    let action = azr_core::stage::dock_click_after_dock_minimize(
+                        dock_click(
+                            in_queue,
+                            visible == Some(target),
+                            focus::is_minimized(target),
+                            settling,
+                        ),
+                        crate::minimize_source::from_dock(target),
                     );
                     log::line("dock", &format!("klik {} -> {action:?}", it.name));
                     let minimize_from_dock = action == DockClick::MinimizeToDock;
@@ -1874,7 +1877,10 @@ impl Dock {
                         }
                         DockClick::Open => {}
                     }
-                    if !self.activate_target(target) {
+                    if !self.activate_target(
+                        target,
+                        azr_core::stage::dock_activation_may_minimize(action),
+                    ) {
                         if minimize_from_dock {
                             crate::stage::cancel_minimize_bypass(target);
                             log::line(
@@ -1904,8 +1910,12 @@ impl Dock {
         }
     }
 
-    fn activate_target(&self, target: isize) -> bool {
+    fn activate_target(&self, target: isize, may_minimize: bool) -> bool {
         crate::stage::note_intent(target);
+        if !may_minimize {
+            // Brought back up: the next click may minimize it again.
+            crate::minimize_source::clear_dock(target);
+        }
         if focus::is_minimized(target) {
             if let Some(r) = self.icon_rect(target) {
                 if crate::fx::restore(target, r, self.hwnd.0 as isize) {
@@ -1913,7 +1923,11 @@ impl Dock {
                 }
             }
         }
-        focus::activate(target, self.hwnd.0 as isize)
+        if may_minimize {
+            focus::activate(target, self.hwnd.0 as isize)
+        } else {
+            focus::bring_up(target, self.hwnd.0 as isize)
+        }
     }
 
     fn icon_rect(&self, hwnd: isize) -> Option<(i32, i32, i32, i32)> {

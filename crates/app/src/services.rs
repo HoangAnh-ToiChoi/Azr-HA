@@ -1,7 +1,7 @@
 use azr_platform::{audio, brightness};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -22,8 +22,28 @@ pub fn register_island(h: HWND) {
     ISLAND.store(h.0 as isize, Ordering::Relaxed);
 }
 
+static LISTENERS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+/// Also deliver `WM_VOLUME` / `WM_BRIGHT` to this window (control center,
+/// sound page). Registering the same window twice keeps a single entry.
+pub fn listen(h: HWND) {
+    let mut l = LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
+    if !l.contains(&(h.0 as isize)) {
+        l.push(h.0 as isize);
+    }
+}
+
+pub fn unlisten(h: HWND) {
+    LISTENERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|x| *x != h.0 as isize);
+}
+
 fn post_all(msg: u32) {
-    for h in [HUD.load(Ordering::Relaxed), ISLAND.load(Ordering::Relaxed)] {
+    let listeners = LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let fixed = [HUD.load(Ordering::Relaxed), ISLAND.load(Ordering::Relaxed)];
+    for h in fixed.into_iter().chain(listeners) {
         if h != 0 {
             unsafe {
                 let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(0), LPARAM(0));
@@ -43,12 +63,14 @@ pub fn init() {
 }
 
 pub fn set_volume(v: f32) {
+    crate::keyhook::forget_asked_level();
     if let Some(tx) = AUDIO.get() {
         let _ = tx.send(audio::Cmd::SetLevel(v));
     }
 }
 
 pub fn toggle_mute() {
+    crate::keyhook::forget_asked_level();
     if let Some(tx) = AUDIO.get() {
         let _ = tx.send(audio::Cmd::ToggleMute);
     }

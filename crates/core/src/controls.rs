@@ -413,9 +413,59 @@ pub fn popup_x(work_left: i32, work_right: i32, width: i32, inner_pad: i32, dpi:
     (work_right - gap + inner_pad - width).max(work_left)
 }
 
+/// What an audio output device looks like, guessed from its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputIcon {
+    Headphones,
+    Speaker,
+}
+
+/// Headphone-like names (case-insensitive) get a headphone icon, everything
+/// else (including an empty name) is drawn as a speaker.
+pub fn output_icon(name: &str) -> OutputIcon {
+    const HEADPHONE_WORDS: [&str; 8] = [
+        "headphone",
+        "headset",
+        "earphone",
+        "earbud",
+        "tai nghe",
+        "airpods",
+        "buds",
+        "hands-free",
+    ];
+    let lower = name.to_lowercase();
+    if HEADPHONE_WORDS.iter().any(|w| lower.contains(w)) {
+        OutputIcon::Headphones
+    } else {
+        OutputIcon::Speaker
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn realtek_speakers_get_a_speaker_icon() {
+        assert_eq!(output_icon("Speakers (Realtek Audio)"), OutputIcon::Speaker);
+        assert_eq!(output_icon("FxSound Speakers"), OutputIcon::Speaker);
+    }
+    #[test]
+    fn bluetooth_headphones_get_a_headphone_icon() {
+        assert_eq!(
+            output_icon("Headphones (WH-1000XM4 Hands-Free)"),
+            OutputIcon::Headphones
+        );
+        assert_eq!(output_icon("AirPods Pro"), OutputIcon::Headphones);
+        assert_eq!(output_icon("Galaxy Buds2"), OutputIcon::Headphones);
+    }
+    #[test]
+    fn output_icon_edge_cases() {
+        assert_eq!(output_icon(""), OutputIcon::Speaker);
+        assert_eq!(output_icon("Tai nghe (Realtek)"), OutputIcon::Headphones);
+        assert_eq!(output_icon("TAI NGHE USB"), OutputIcon::Headphones);
+        assert_eq!(output_icon("USB HeadSet"), OutputIcon::Headphones);
+        assert_eq!(output_icon("Loa ngoài"), OutputIcon::Speaker);
+    }
     #[test]
     fn light_style_ink_keeps_white_on_accent_tiles() {
         assert_eq!(cc_ink(true, [255, 255, 255], false), [28, 28, 30]);

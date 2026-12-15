@@ -1,4 +1,5 @@
 use crate::gfx::Gfx;
+use std::time::Instant;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -11,7 +12,6 @@ use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::UI::Composition::CompositionDrawingSurface;
 use windows_core::{Interface, Result};
-use std::time::Instant;
 
 // Keep two frames available so the UI can take the newest frame without
 // starving a free-threaded capture while several Stage cards are live.

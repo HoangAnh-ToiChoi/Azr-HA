@@ -43,6 +43,7 @@ mod trayapps;
 mod updates;
 mod widgets;
 mod window_home;
+mod winmove_log;
 
 use azr_core::visibility::policy::Mode;
 use azr_platform::{log, shell::taskbar};

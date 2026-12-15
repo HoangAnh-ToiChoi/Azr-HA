@@ -50,6 +50,44 @@ pub fn dock_click(in_queue: bool, in_front: bool, minimized: bool, settling: boo
     }
 }
 
+/// The Dock sent this app down a moment ago (its minimize animation may still
+/// run, and Windows can still call the window "in front"): the next click means
+/// "bring it back", never "send it down again".
+pub fn dock_click_after_dock_minimize(
+    action: DockClick,
+    minimized_by_dock_just_now: bool,
+) -> DockClick {
+    if minimized_by_dock_just_now && action == DockClick::MinimizeToDock {
+        DockClick::Open
+    } else {
+        action
+    }
+}
+
+/// Only the click that minimizes may let the activation minimize the window;
+/// every other Dock click only brings the app up.
+pub fn dock_activation_may_minimize(action: DockClick) -> bool {
+    action == DockClick::MinimizeToDock
+}
+
+/// How long before a flight lands a maximized app is put back on screen.
+pub const EARLY_RESTORE_LEAD_MS: u32 = 160;
+
+/// When (ms after the flight starts) a maximized app's window goes back on
+/// screen so it repaints behind the flying picture, which still covers the
+/// screen then. `None`: not maximized (or no flight), keep the normal timing
+/// (back after the landing).
+pub fn early_restore_delay_ms(maximized: bool, flight_total_ms: u32) -> Option<u32> {
+    if !maximized || flight_total_ms == 0 {
+        return None;
+    }
+    Some(
+        flight_total_ms
+            .saturating_sub(EARLY_RESTORE_LEAD_MS)
+            .max(flight_total_ms / 2),
+    )
+}
+
 /// How far (degrees) a queue card turns around its vertical axis, so its
 /// inner edge recedes into the screen. Off: today's 22°. On: a deeper 38°.
 pub fn card_turn(tilt: bool) -> f32 {
@@ -95,6 +133,35 @@ pub fn needs_dock_snapshot(
     (anim && min_effect < 2) || (stage_on && minimize_to_queue)
 }
 
+/// A hidden strip keeps its live-preview sessions this long before giving the
+/// capture pools and GPU device back; it hides and shows again many times a
+/// minute, and every restart costs CPU, memory and a UI stall.
+pub const LIVE_RELEASE_GRACE_MS: u32 = 30_000;
+
+/// An app Stage could not park is left alone this long, then tried again: one
+/// failed park (a window that moved back at that instant) must not send every
+/// later minimize of that app to the Dock for the rest of the session.
+pub const REFUSAL_TTL_MS: u64 = 20_000;
+
+pub fn refusal_active(age_ms: u64) -> bool {
+    age_ms < REFUSAL_TTL_MS
+}
+
+/// Polls without any new frame before the queue cards count as still.
+pub const LIVE_QUIET_POLLS: u32 = 10;
+
+/// Delay until the next live-preview poll. Cards showing still windows are
+/// polled slowly; a new frame or the pointer over the strip restores the rate.
+pub fn live_poll_ms(hover: bool, quiet_polls: u32) -> u32 {
+    if hover {
+        50
+    } else if quiet_polls < LIVE_QUIET_POLLS {
+        100
+    } else {
+        250
+    }
+}
+
 /// The next strip app to start a live capture for: in strip order, not live
 /// yet, and not a window Windows already refused to capture (System
 /// Information does). Retrying a refused one every tick froze Azr ~50 ms each
@@ -108,6 +175,17 @@ pub fn next_live_capture(
         .iter()
         .find(|(app, hwnd)| !live.contains(app) && !refused.contains(hwnd))
         .cloned()
+}
+
+/// A card that just left the strip needs this long to land before any live
+/// capture may start: opening WGC sessions while it flies fights the fly
+/// animation for the GPU.
+pub const LIVE_AFTER_FLY_MS: u64 = 150;
+
+/// Whether a new live capture may start now. Not while a card is flying, and
+/// not in the moment right after it landed.
+pub fn live_may_start(flying: bool, ms_since_landed: Option<u64>) -> bool {
+    !flying && ms_since_landed.is_none_or(|ms| ms >= LIVE_AFTER_FLY_MS)
 }
 
 /// Adaptive number of live Stage previews. Pressure lowers the limit quickly;
@@ -145,13 +223,13 @@ impl LiveCaptureBudget {
     /// this Windows boot; startup loads the saved tier for the same boot only.
     pub fn update_capture_mib(&mut self, all: u32, three: u32, one: u32) -> bool {
         let before = self.tier;
-        if self.tier == 0 && all > 220 {
+        if self.tier == 0 && all > 340 {
             self.tier = 1;
         }
-        if self.tier == 1 && three > 120 {
+        if self.tier == 1 && three > 170 {
             self.tier = 2;
         }
-        if self.tier == 2 && one > 40 {
+        if self.tier == 2 && one > 64 {
             self.tier = 3;
         }
         self.tier != before
@@ -314,6 +392,24 @@ pub fn quiet_observe(decision: Observed, quiet: bool, explicit: bool) -> Observe
     }
 }
 
+/// Where each window lives, for putting it back after a game squeezes it.
+/// `seen` is what the latest look found; a window missing from it (queued,
+/// minimized or maximized just then) keeps its earlier home, or nothing would
+/// bring it back after the match. Closed windows (not in `alive`) are dropped.
+pub fn remember_places(
+    earlier: &[(isize, crate::winrect::Rect)],
+    seen: &[(isize, crate::winrect::Rect)],
+    alive: &[isize],
+) -> Vec<(isize, crate::winrect::Rect)> {
+    let mut out = seen.to_vec();
+    for (h, r) in earlier {
+        if alive.contains(h) && !seen.iter().any(|(s, _)| s == h) {
+            out.push((*h, *r));
+        }
+    }
+    out
+}
+
 /// A window the user asked for sits off screen (`off_screen`) but Stage has
 /// no record to put it back (`recorded`): bring it back anyway, or it stays
 /// unreachable (bring from the Dock did nothing after a match).
@@ -353,6 +449,24 @@ pub fn input_is_intent(input_age_ms: u64, disturbance_age_ms: Option<u64>) -> bo
         Some(disturbance_age) => disturbance_age > input_age_ms,
         None => input_age_ms <= INPUT_WINDOW_MS,
     }
+}
+
+/// After the Dock minimizes the foreground app, Windows hands focus to the
+/// neighbour app within this time.
+pub const DOCK_MINIMIZE_QUIET_MS: u64 = 800;
+
+/// A foreground change this soon after a Dock minimize (and with no Azr
+/// action behind it) is Windows picking the neighbour, not the user's choice.
+/// Any keyboard/mouse input after the Dock minimize (`input_age_ms` younger than
+/// the minimize) means the user chose: a click or native Alt+Tab is honoured.
+pub fn dock_minimize_echo(
+    ms_since_dock_minimize: Option<u64>,
+    intent_matched: bool,
+    input_age_ms: u64,
+) -> bool {
+    !intent_matched
+        && ms_since_dock_minimize
+            .is_some_and(|ms| ms < DOCK_MINIMIZE_QUIET_MS && input_age_ms >= ms)
 }
 
 /// Parked windows (`(hwnd, alive, still_parked)`) that something (a game's
@@ -470,6 +584,9 @@ pub struct Stage {
     pub docked: Vec<String>,
     /// Apps seen maximized on the main screen (only tracked when apps are shared).
     pub maximized: Vec<String>,
+    /// Apps that came onto the screen on their own (after a game), not by a
+    /// switch or "add to Stage": they leave as single cards, never as a stack.
+    pub loose: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -526,6 +643,21 @@ impl Stage {
             ch.minimize.extend(dropped);
         } else {
             ch.show.extend(dropped);
+        }
+    }
+
+    /// `prev` leaves the screen. With one app per screen a leftover crowd
+    /// (several apps left on screen after a game) becomes one card per app,
+    /// the last-used on top; with shared screens the group stays together.
+    fn queue_leaving(&mut self, prev: Group, ch: &mut Change) {
+        let crowd = prev.len() > 1 && prev.iter().any(|a| self.loose.contains(a));
+        self.loose.retain(|a| !prev.contains(a));
+        if self.screen_apps <= 1 && crowd {
+            for a in prev {
+                self.queue_front(vec![a], ch);
+            }
+        } else {
+            self.queue_front(prev, ch);
         }
     }
 
@@ -609,7 +741,14 @@ impl Stage {
             let prev = std::mem::replace(&mut self.current, incoming.clone());
             ch.park.extend(prev.iter().cloned());
             ch.show.extend(incoming);
-            self.queue_front(prev, &mut ch);
+            self.queue_leaving(prev, &mut ch);
+        }
+        if self.screen_apps <= 1 && self.current.len() > 1 {
+            // Current is kept in order of use: the app used last is last.
+            if let Some(i) = self.current.iter().position(|a| a == app) {
+                let a = self.current.remove(i);
+                self.current.push(a);
+            }
         }
         for a in running {
             if !self.contains(a)
@@ -688,13 +827,21 @@ impl Stage {
             park: group.clone(),
             ..Default::default()
         };
-        self.queue_front(group, &mut ch);
+        self.queue_leaving(group, &mut ch);
         ch
     }
 
     /// Stage comes back after a game: what is on screen stays on screen as it
     /// is (queued windows stay queued). Moves nothing.
     pub fn resume_quiet(&mut self, on_screen: &[String]) -> Change {
+        // Their windows are on screen, so leftover queue cards (Stage was off
+        // while a game ran and the windows came back) must go.
+        for a in on_screen {
+            for g in &mut self.strip {
+                g.retain(|x| x != a);
+            }
+        }
+        self.strip.retain(|g| !g.is_empty());
         for a in on_screen {
             self.adopt_on_screen(a);
         }
@@ -704,9 +851,13 @@ impl Stage {
     /// `app` is on screen now without a switch: it joins the main screen,
     /// nothing leaves.
     pub fn adopt_on_screen(&mut self, app: &str) {
-        if !self.contains(app) {
+        // The queue card stays: a parked window may only flicker on screen.
+        if !self.current.iter().any(|a| a == app) {
             self.docked.retain(|a| a != app);
             self.current.push(app.to_string());
+            if !self.loose.iter().any(|a| a == app) {
+                self.loose.push(app.to_string());
+            }
         }
     }
 
@@ -718,6 +869,10 @@ impl Stage {
         let grp = self
             .take_from_strip(app)
             .unwrap_or_else(|| vec![app.to_string()]);
+        self.loose.retain(|l| *l != app);
+        for a in &grp {
+            self.loose.retain(|l| l != a);
+        }
         for a in grp {
             if !self.current.contains(&a) {
                 ch.show.push(a.clone());
@@ -745,7 +900,7 @@ impl Stage {
             park: g.clone(),
             ..Default::default()
         };
-        self.queue_front(g, &mut ch);
+        self.queue_leaving(g, &mut ch);
         ch
     }
 
@@ -769,6 +924,7 @@ impl Stage {
 
     pub fn prune(&mut self, running: &[String]) {
         self.current.retain(|a| running.contains(a));
+        self.loose.retain(|a| running.contains(a));
         for g in &mut self.strip {
             g.retain(|a| running.contains(a));
         }
@@ -831,6 +987,45 @@ mod tests {
         assert_eq!(budget.update(40, 60, 1_000), 3);
         assert_eq!(budget.update(59, 60, 2_000), 3);
         assert_eq!(budget.update(57, 60, 3_000), 3);
+    }
+
+    #[test]
+    fn four_full_size_queue_cards_stay_live() {
+        // Measured on the 2560x1440 screen: four cards estimate 248 MiB all,
+        // 108 MiB for three, 42 MiB for one. That must not drop a card.
+        let mut budget = LiveCaptureBudget::default();
+        assert!(!budget.update_capture_mib(248, 108, 42));
+        assert_eq!(budget.tier(), 0);
+        // Really heavy surfaces still step down.
+        assert!(budget.update_capture_mib(420, 108, 42));
+        assert_eq!(budget.tier(), 1);
+    }
+
+    #[test]
+    fn chrome_that_would_not_park_is_managed_again_after_a_while() {
+        assert!(refusal_active(1_000));
+        assert!(!refusal_active(REFUSAL_TTL_MS));
+    }
+
+    #[test]
+    fn hiding_the_strip_briefly_does_not_close_the_live_previews() {
+        // The strip hides and shows many times a minute as windows come and go.
+        assert!(LIVE_RELEASE_GRACE_MS >= 15_000);
+        // ...but a strip left hidden still gives its GPU memory back.
+        assert!(LIVE_RELEASE_GRACE_MS <= 60_000);
+    }
+
+    #[test]
+    fn a_playing_video_card_keeps_its_frame_rate() {
+        assert_eq!(live_poll_ms(false, 0), 100);
+        assert_eq!(live_poll_ms(false, LIVE_QUIET_POLLS - 1), 100);
+    }
+
+    #[test]
+    fn still_cards_are_polled_slowly_until_something_moves_or_is_hovered() {
+        assert_eq!(live_poll_ms(false, LIVE_QUIET_POLLS), 250);
+        assert_eq!(live_poll_ms(false, u32::MAX), 250);
+        assert_eq!(live_poll_ms(true, u32::MAX), 50);
     }
 
     #[test]

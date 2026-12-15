@@ -482,7 +482,13 @@ impl Hud {
         match kind {
             Kind::Volume => {
                 let v = audio::latest();
-                v.available.then_some((v.level, v.muted))
+                v.available.then(|| {
+                    azr_core::hud::keys::shown_volume(
+                        crate::keyhook::asked_level(),
+                        v.level,
+                        v.muted,
+                    )
+                })
             }
             Kind::Brightness => brightness::latest().map(|b| (b as f32 / 100.0, false)),
         }
@@ -527,6 +533,11 @@ impl Hud {
                 self.spring(&fill, "Size.X", fill_w);
             }
         } else {
+            // A first-show spring may still run: stop it so it cannot pull
+            // the bar back after this direct set.
+            if let Ok(fill) = bar.fill.cast::<CompositionObject>() {
+                let _ = fill.StopAnimation(&windows_core::HSTRING::from("Size.X"));
+            }
             let _ = bar.fill.SetSize(Vector2 {
                 X: fill_w,
                 Y: 5.0 * self.dpi,
@@ -537,7 +548,7 @@ impl Hud {
 
     /// "42%" at the right end of the bar's title row.
     fn update_percent(&mut self, i: usize, level: f32) {
-        let t = format!("{}%", (level.clamp(0.0, 1.0) * 100.0).round() as i32);
+        let t = slider::percent_label(level);
         if t == self.bars[i].pct_text {
             return;
         }
@@ -612,7 +623,7 @@ impl Hud {
     }
 
     fn show(&mut self, i: usize) {
-        if crate::fullscreen::game_in_front()
+        if crate::fullscreen::game_blocks_hud()
             || !ENABLED.load(Ordering::Relaxed)
             || Self::value_of(self.bars[i].kind).is_none()
         {
@@ -633,6 +644,10 @@ impl Hud {
             let (bw, bh) = (Self::box_w(self.dpi) as i32, Self::box_h(self.dpi) as i32);
             let _ = self.bars[i].popup.set_rect(x, y, bw, bh);
             self.bars[i].popup.show();
+            // Over a fullscreen video the popup must be lifted above it.
+            if crate::fullscreen::on_selected() {
+                self.bars[i].popup.raise();
+            }
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), T_FIN0 + i);
             }
@@ -711,7 +726,7 @@ impl Hud {
     fn on_message(&mut self, m: u32, w: WPARAM, l: LPARAM) {
         match m {
             crate::fullscreen::WM_FULLSCREEN => {
-                if crate::fullscreen::game_in_front() {
+                if crate::fullscreen::game_blocks_hud() {
                     self.dragging = None;
                     for bar in &mut self.bars {
                         bar.shown = false;
@@ -719,7 +734,7 @@ impl Hud {
                     }
                 }
             }
-            WM_VOLUME | WM_BRIGHT if crate::fullscreen::game_in_front() => {}
+            WM_VOLUME | WM_BRIGHT if crate::fullscreen::game_blocks_hud() => {}
             WM_VOLUME => {
                 if crate::keyhook::VOL_KEY_SEEN.swap(false, Ordering::Relaxed) {
                     azr_platform::log::line("keyhook", "volume key handled by Azr");
@@ -728,7 +743,9 @@ impl Hud {
                 if ENABLED.load(Ordering::Relaxed) && !crate::prefs::get().hud_custom {
                     osd::hide_native();
                 }
-                self.update_values(true);
+                // Continuous key presses: the fill follows the % immediately
+                // (a spring restarted per update always trails the number).
+                self.update_values(!self.bars[0].shown);
                 self.show(0);
             }
             WM_BRIGHT => {
@@ -736,7 +753,7 @@ impl Hud {
                 if ENABLED.load(Ordering::Relaxed) && !crate::prefs::get().hud_custom {
                     osd::hide_native();
                 }
-                self.update_values(true);
+                self.update_values(!self.bars[1].shown);
                 self.show(1);
             }
             HUD_MOUSE => {

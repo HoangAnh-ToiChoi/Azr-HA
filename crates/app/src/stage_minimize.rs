@@ -5,7 +5,7 @@
 
 use super::*;
 use azr_core::stage::{
-    MinimizeRoute, MinimizeSource, minimize_is_echo, minimize_route, minimizes_to_park,
+    minimize_is_echo, minimize_route, minimizes_to_park, MinimizeRoute, MinimizeSource,
 };
 use azr_core::winrect::{minimize_slide_start, slide_in_rects};
 use std::time::{Duration, Instant};
@@ -459,6 +459,14 @@ impl St {
         }
     }
 
+    /// Forget parks that were refused long enough ago (`rules::refusal_active`).
+    fn expire_refusals(&mut self) {
+        self.refused_at
+            .retain(|(_, t)| rules::refusal_active(t.elapsed().as_millis() as u64));
+        let keep = &self.refused_at;
+        self.refused.retain(|a| keep.iter().any(|(k, _)| k == a));
+    }
+
     fn finish_parks(&mut self, done: Vec<(isize, String, Option<park::Parked>)>) {
         let mut refused = false;
         for (hwnd, app, p) in done {
@@ -498,6 +506,8 @@ impl St {
                     if !self.refused.contains(&app) {
                         self.refused.push(app.clone());
                     }
+                    self.refused_at.retain(|(a, _)| *a != app);
+                    self.refused_at.push((app.clone(), Instant::now()));
                     refused = true;
                 }
             }
@@ -524,6 +534,7 @@ impl St {
 
     /// Minimize events wait [`MIN_SETTLE_MS`] so a Win+M burst is seen whole.
     fn queue_minimize(&mut self, hwnd: isize, blocked: bool) {
+        self.expire_refusals();
         // A fullscreen game's minimize event can arrive while Windows is
         // switching display modes and the fullscreen monitor latch is settling.
         // Never send that game through Stage's minimize-to-queue path.

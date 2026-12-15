@@ -131,6 +131,13 @@ fn with<R>(f: impl FnOnce(&mut SoundMenu) -> R) -> Option<R> {
     SOUND.with(|cell| cell.borrow_mut().as_mut().map(f))
 }
 
+fn output_symbol(name: &str) -> Sym {
+    match azr_core::controls::output_icon(name) {
+        azr_core::controls::OutputIcon::Headphones => Sym::Headphones,
+        azr_core::controls::OutputIcon::Speaker => Sym::SpeakerWave,
+    }
+}
+
 pub fn close(back_to_panel: bool) {
     let result = with(|s| {
         if s.closing || !s.popup.is_visible() {
@@ -142,6 +149,7 @@ pub fn close(back_to_panel: bool) {
         let hwnd = s.popup.hwnd;
         azr_platform::input::end_dismiss_for(hwnd.0 as isize, WM_SOUND_CLOSE);
         s.mixer = None;
+        services::unlisten(hwnd);
         let center = Vector3 {
             X: s.popup.rect.2 as f32 / 2.0,
             Y: 0.0,
@@ -169,6 +177,7 @@ pub fn close(back_to_panel: bool) {
 }
 
 fn finish_close(hwnd: HWND) {
+    services::unlisten(hwnd);
     let back = with(|s| {
         s.popup.hide();
         s.closing = false;
@@ -284,6 +293,7 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
             return false;
         }
         let handle = hwnd.0 as isize;
+        services::listen(hwnd);
         s.mixer = Some(audio::spawn_mixer(move || unsafe {
             let _ = PostMessageW(
                 Some(HWND(handle as *mut _)),
@@ -586,7 +596,7 @@ impl SoundMenu {
         let _ = self.shape(&root, card, 17.0 * s, 27, self.ink);
         self.symbol(
             &root,
-            Sym::Headphones,
+            output_symbol(&current),
             (pad + 13.0 * s, 65.0 * s, 23.0 * s, 23.0 * s),
         );
         self.text(
@@ -738,7 +748,7 @@ impl SoundMenu {
                 );
                 self.symbol(
                     &list,
-                    Sym::Headphones,
+                    output_symbol(&output.name),
                     (pad + 12.0 * s, y + 11.0 * s, 19.0 * s, 19.0 * s),
                 );
                 self.text(
@@ -1005,6 +1015,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let master = audio::latest();
                 if s.snapshot.as_ref() != Some(&snapshot) || s.master != master {
                     s.snapshot = Some(snapshot);
+                    s.master = master;
+                    s.render();
+                }
+            });
+        }
+        services::WM_VOLUME => {
+            with(|s| {
+                let master = audio::latest();
+                if s.active.is_none() && !s.closing && s.master != master {
                     s.master = master;
                     s.render();
                 }

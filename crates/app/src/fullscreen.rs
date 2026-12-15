@@ -258,3 +258,21 @@ pub fn poll() {
         crate::topmost::raise_if_pending();
     }
 }
+
+/// Must the volume popup and keys stay with Windows? Like `game_in_front`,
+/// but a browser or Electron window covering the screen is video, not a game.
+pub fn game_blocks_hud() -> bool {
+    let front = focus::foreground();
+    if front == 0 || crate::topmost::is_own_window(front) {
+        return exclusive();
+    }
+    let class = azr_platform::wins::enumerate::class_of_window(front);
+    let covers = !matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
+        && azr_platform::wins::overlap::primary_fullscreen(front);
+    azr_core::hud::keys::game_keeps_windows_popup(
+        exclusive(),
+        is_game_window(front),
+        covers,
+        &class,
+    )
+}

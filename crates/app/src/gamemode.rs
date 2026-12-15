@@ -2,7 +2,10 @@
 //! game; while its process lives Stage and `focus` keep off. Windows' own
 //! surfaces (the Alt+Tab view, Start) never count, so the mode ends when the
 //! game exits. Rules live in `azr_core::gamemode`.
-use azr_core::gamemode::{exclusive_signal, stage_is_paused, starts_game, GameSession};
+use azr_core::gamemode::{
+    exclusive_signal, stage_is_paused, starts_game, taskbar_mode, GameSession, TaskbarMode,
+};
+use azr_platform::shell::taskbar;
 use azr_platform::wins::focus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -71,6 +74,11 @@ pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool, class: &str) 
     }
     ACTIVE.store(active, Ordering::Relaxed);
     focus::set_game_mode(active);
+    match taskbar_mode(taskbar::is_hidden(), active) {
+        TaskbarMode::AutoHideOnly => taskbar::pause_for_game(),
+        TaskbarMode::Hidden => taskbar::resume_after_game(),
+        TaskbarMode::Untouched => {}
+    }
     let paused = stage_is_paused(setting, active);
     if PAUSED.swap(paused, Ordering::Relaxed) != paused {
         // Turn Stage fully off/on instead of freezing it with windows parked.

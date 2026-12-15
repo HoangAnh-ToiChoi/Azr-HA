@@ -19,6 +19,38 @@ pub fn title(hwnd: isize) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
+/// What lies on top of the bottom-right pixel of `hwnd` (the sliver a parked
+/// window leaves on screen): another window hides it from Chromium, which then
+/// stops painting. Returns "none" when the window itself is on top.
+pub fn describe_cover(hwnd: isize) -> String {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetWindowRect, GetWindowThreadProcessId, WindowFromPoint,
+    };
+    unsafe {
+        let mut r = RECT::default();
+        if GetWindowRect(h(hwnd), &mut r).is_err() {
+            return "unknown".into();
+        }
+        let top = WindowFromPoint(POINT {
+            x: r.right - 1,
+            y: r.bottom - 1,
+        });
+        let root = GetAncestor(top, GA_ROOT);
+        let top = if root.0.is_null() { top } else { root };
+        if top.0.is_null() || top.0 as isize == hwnd {
+            return "none".into();
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(top, Some(&mut pid));
+        format!(
+            "{} '{}' pid={pid}",
+            crate::wins::enumerate::class_of_window(top.0 as isize),
+            title(top.0 as isize)
+        )
+    }
+}
+
 pub fn is_minimized(hwnd: isize) -> bool {
     unsafe { IsIconic(h(hwnd)).as_bool() }
 }
@@ -49,6 +81,17 @@ pub fn is_desktop(hwnd: isize) -> bool {
 }
 
 pub fn activate(target: isize, dock: isize) -> bool {
+    activate_with(target, dock, true)
+}
+
+/// Brings the window up and never sends it down: a Dock click that is not the
+/// "minimize" click must not turn into a minimize when Windows still reports
+/// the window as the one in front.
+pub fn bring_up(target: isize, dock: isize) -> bool {
+    activate_with(target, dock, false)
+}
+
+fn activate_with(target: isize, dock: isize, may_minimize: bool) -> bool {
     unsafe {
         let hwnd = h(target);
         if !IsWindow(Some(hwnd)).as_bool() {
@@ -62,7 +105,8 @@ pub fn activate(target: isize, dock: isize) -> bool {
             }
         }
         let is_front = fg == hwnd || GetAncestor(fg, GA_ROOTOWNER) == hwnd;
-        if is_front && IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+        if may_minimize && is_front && IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()
+        {
             let _ = ShowWindow(hwnd, SW_MINIMIZE);
             return IsIconic(hwnd).as_bool();
         }

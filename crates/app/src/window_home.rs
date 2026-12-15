@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use azr_core::stage::remember_places;
 use azr_core::winrect::{squeezed_back, Rect};
 use azr_platform::wins::{enumerate, park};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -50,6 +51,25 @@ fn places() -> Vec<(isize, Rect)> {
             Some((w.hwnd, (r.left, r.top, r.right, r.bottom)))
         })
         .collect()
+}
+
+/// Look at the windows now and keep the old home of those not seen this time
+/// (queued, minimized): a game squeezes them too.
+pub fn remember() {
+    // The game already switched to its smaller mode: these places are the
+    // squeezed ones, keep the good ones from before.
+    if screen() != REAL.get() || SQUEEZED.get() {
+        return;
+    }
+    let seen = places();
+    let alive: Vec<isize> = enumerate::list(std::process::id())
+        .iter()
+        .map(|w| w.hwnd)
+        .collect();
+    SAVED.with(|s| {
+        let next = remember_places(&s.borrow(), &seen, &alive);
+        *s.borrow_mut() = next;
+    });
 }
 
 pub fn poll() {
@@ -101,6 +121,6 @@ pub fn poll() {
     }
     if ticks >= SNAPSHOT_EVERY {
         TICKS.set(0);
-        SAVED.with(|s| *s.borrow_mut() = places());
+        remember();
     }
 }

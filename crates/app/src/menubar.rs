@@ -155,6 +155,22 @@ pub fn open_system_menu() -> bool {
     .unwrap_or(false)
 }
 
+/// Opens the Wi-Fi panel exactly as clicking the Wi-Fi icon on the menu bar
+/// does. Returns false when the menu bar is off or has no Wi-Fi icon.
+pub fn open_wifi_panel() -> bool {
+    if !prefs::get().menubar {
+        return false;
+    }
+    with_bar(|bar| {
+        let shown = bar.rect_of(WIFI).is_some();
+        if shown {
+            bar.click(WIFI);
+        }
+        shown
+    })
+    .unwrap_or(false)
+}
+
 fn mt(key: &'static str) -> String {
     let t = prefs::tr(key);
     t.strip_prefix("Menu:").unwrap_or(t).to_string()
@@ -1392,13 +1408,20 @@ impl Bar {
             let _ = k.RemoveAll();
         }
         self.input_labels.clear();
-        self.update_text_color();
+        {
+            let _s = crate::stall::Span::new("menubar.color");
+            self.update_text_color();
+        }
         if !self.dark_text && !prefs::get().menubar_glass && !prefs::get().menubar_material {
             self.shadow = true;
             self.draw_items();
             self.shadow = false;
         }
-        self.draw_items();
+        {
+            let _s = crate::stall::Span::new("menubar.items");
+            self.draw_items();
+        }
+        let _s = crate::stall::Span::new("menubar.capsule");
         self.update_capsule();
     }
 

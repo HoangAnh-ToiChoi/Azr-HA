@@ -47,7 +47,6 @@ const WM_RADIO: u32 = WM_APP + 131;
 const BTN_DISC: u8 = 20;
 const WM_MEDIA: u32 = WM_APP + 132;
 const WM_PRIVACY: u32 = WM_APP + 134;
-const WM_VALUES: u32 = WM_APP + 133;
 const WM_ENERGY_SAVER: u32 = WM_APP + 136;
 
 type Rect = (f32, f32, f32, f32);
@@ -108,6 +107,8 @@ struct Mod {
     vertical: bool,
     cont: Option<ContainerVisual>,
     energy_body: Option<(ContainerVisual, f32)>,
+    /// Percent label (sprite, right edge x, top y) on a titled Sound/Display row.
+    pct: Option<(SpriteVisual, f32, f32)>,
 }
 
 struct Panel {
@@ -235,6 +236,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
             Some(hi),
             None,
         )?;
+        services::listen(hwnd);
         let (layout, sizes) =
             controls::from_text_sized(&std::fs::read_to_string(layout_file()).unwrap_or_default());
         CC.with(|c| {
@@ -407,6 +409,14 @@ impl Cc {
         self.intro = true;
         self.build();
         self.intro = false;
+        // The first build can read the mixer before it has reported; re-apply
+        // the live values so the Sound knob opens at the current volume.
+        self.update_values();
+        let v = audio::latest();
+        azr_platform::log::line(
+            "cc",
+            &format!("sound frac={} available={}", v.level, v.available),
+        );
         if let Some(p) = &self.panel {
             crate::widgets::set_control_center_area(Some(self.work));
             let _ = p.popup.root().SetOpacity(0.0);
@@ -700,6 +710,29 @@ impl Cc {
             parent.Children()?.InsertAtTop(&v)
         };
         let _ = go();
+    }
+
+    /// Right-aligned "42%" in the title row; the surface is cached per text.
+    fn set_pct(&mut self, v: &SpriteVisual, right: f32, y: f32, frac: f32, dpi: f32) {
+        let label = azr_core::hud::slider::percent_label(frac);
+        let Some((s, w, h)) = self.text_surf(&label, (13.0 * dpi).round() as i32, 600, WHITE, 90)
+        else {
+            return;
+        };
+        if let Ok(b) = self.comp.CreateSurfaceBrushWithSurface(&s) {
+            let _ = b.SetStretch(CompositionStretch::None);
+            let _ = v.SetBrush(&b);
+            let _ = v.SetSize(Vector2 {
+                X: w as f32,
+                Y: h as f32,
+            });
+            let _ = v.SetOffset(Vector3 {
+                X: right - w as f32,
+                Y: y,
+                Z: 0.0,
+            });
+            let _ = v.SetOpacity(0.8);
+        }
     }
 
     fn text(
@@ -1283,6 +1316,7 @@ impl Cc {
             vertical: false,
             cont: None,
             energy_body: None,
+            pct: None,
         };
         let small = p.w == 1 && p.h == 1;
         match k {
@@ -1378,6 +1412,7 @@ impl Cc {
             Kind::Display | Kind::Sound => {
                 let title = prefs::tr(k.title());
                 let titled = p.w >= 3 || p.h >= 2;
+                let mut pct_slot = None;
                 if titled {
                     self.text(
                         c,
@@ -1390,6 +1425,10 @@ impl Cc {
                         r.2 - 40.0 * dpi,
                         0.95,
                     );
+                    if let Ok(v) = self.comp.CreateSpriteVisual() {
+                        let _ = c.Children().and_then(|ch| ch.InsertAtTop(&v));
+                        pct_slot = Some((v, r.0 + r.2 - 20.0 * dpi, r.1 + 12.0 * dpi));
+                    }
                 }
                 let th = 10.0 * dpi;
                 let out = if k == Kind::Sound && r.2 > 250.0 * dpi {
@@ -1433,7 +1472,11 @@ impl Cc {
                     audio::latest().level
                 };
                 let (kw, kh) = (KNOB.0 * dpi, KNOB.1 * dpi);
-                let kx = (tx + tw * frac).clamp(tx + kw / 2.0, tx + tw - kw / 2.0);
+                let kx = azr_core::hud::slider::knob_center(tx, tw, kw, frac);
+                if let Some((v, right, y)) = &pct_slot {
+                    self.set_pct(v, *right, *y, frac, dpi);
+                }
+                m.pct = pct_slot;
                 let fill = self.slider_fill(
                     c,
                     (tx, ty, (kx - tx).max(th), th),
@@ -2150,6 +2193,10 @@ impl Cc {
             }
         }
         let kind = m.placed.kind;
+        let (pct, dpi) = (m.pct.clone(), p.dpi);
+        if let Some((v, right, y)) = pct {
+            self.set_pct(&v, right, y, frac, dpi);
+        }
         if commit {
             match kind {
                 Kind::Display => services::set_brightness(frac),
@@ -2458,6 +2505,9 @@ impl Cc {
         };
         let (rect, dpi) = (p.popup.rect, p.dpi);
         self.close();
+        if which == crate::netmenu::Which::Wifi && crate::menubar::open_wifi_panel() {
+            return;
+        }
         let m = pad() as i32;
         crate::netmenu::show(
             &self.comp,
@@ -2967,6 +3017,8 @@ impl Cc {
         if p.slider.is_some() {
             return;
         }
+        let dpi = p.dpi;
+        let mut labels = Vec::new();
         for m in &p.mods {
             if let (Some(t), Some(f), Some(clip)) = (m.track, &m.fill, &m.fill_clip) {
                 let frac = if m.placed.kind == Kind::Display {
@@ -2981,7 +3033,13 @@ impl Cc {
                 } else {
                     place_slider(f, clip, &m.thumb, t, frac, p.dpi);
                 }
+                if let Some(pc) = &m.pct {
+                    labels.push((pc.clone(), frac));
+                }
             }
+        }
+        for ((v, right, y), frac) in labels {
+            self.set_pct(&v, right, y, frac, dpi);
         }
     }
 }
@@ -2996,7 +3054,7 @@ pub(crate) fn place_slider(
 ) {
     let th = t.3 - 20.0 * dpi;
     let (kw, kh) = (KNOB.0 * dpi, KNOB.1 * dpi);
-    let kx = t.0 + kw / 2.0 + (t.2 - kw).max(0.0) * frac.clamp(0.0, 1.0);
+    let kx = azr_core::hud::slider::knob_center(t.0, t.2, kw, frac);
     let cy = t.1 + t.3 / 2.0;
     let size = Vector2 {
         X: (kx - t.0).max(th),
@@ -3214,7 +3272,7 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             });
             LRESULT(0)
         }
-        WM_VALUES => {
+        services::WM_VOLUME | services::WM_BRIGHT => {
             with(|c| c.update_values());
             LRESULT(0)
         }

@@ -20,7 +20,7 @@ pub enum KeyAction {
     ToggleMute,
 }
 
-/// Volume keys belong to Azr only when the custom popup is on and no fullscreen game is active.
+/// Volume keys belong to Azr only when the custom popup is on and no game is running.
 pub fn volume_key_action(vk: u32, hud_custom: bool, game_active: bool) -> KeyAction {
     if !hud_custom || game_active {
         return KeyAction::PassThrough;
@@ -33,11 +33,38 @@ pub fn volume_key_action(vk: u32, hud_custom: bool, game_active: bool) -> KeyAct
     }
 }
 
+/// Is the volume popup a game's business (leave it to Windows)? A browser or
+/// Electron window covering the screen is video or F11, not a game; any other
+/// covering window is still treated as a game, borderless ones included.
+pub fn game_keeps_windows_popup(
+    exclusive: bool,
+    game_window: bool,
+    covers_screen: bool,
+    class: &str,
+) -> bool {
+    exclusive || game_window || (covers_screen && !crate::gamemode::browser_like(class))
+}
+
 /// New volume (0..=1) after `steps` key presses, snapped to whole percents like Windows.
 pub fn stepped_level(level: f32, steps: i8) -> f32 {
     let now = (level.clamp(0.0, 1.0) * 100.0).round() as i32;
     let next = (now + steps as i32 * VOLUME_STEP_PERCENT).clamp(0, 100);
     next as f32 / 100.0
+}
+
+/// How long a level asked by a key press stands in for the device's own value:
+/// the audio thread applies it asynchronously.
+pub const LEVEL_FRESH_MS: u32 = 150;
+
+/// `(level, muted)` to show and to build the next key press on. `asked` is the
+/// level a key press asked for and how many ms ago; until Windows confirms it
+/// the device still reports the previous one, which made the bar step back.
+pub fn shown_volume(asked: Option<(f32, u32)>, device: f32, muted: bool) -> (f32, bool) {
+    match asked {
+        // Setting a level above zero also unmutes.
+        Some((level, age)) if age < LEVEL_FRESH_MS => (level, muted && level <= 0.0),
+        _ => (device, muted),
+    }
 }
 
 /// What a Win+key press should do instead of the Windows default.
@@ -95,6 +122,62 @@ pub fn hud_top_center(screen_w: i32, box_w: i32, island_bottom: i32, dpi: f32) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_shows_the_level_just_pressed_before_windows_confirms_it() {
+        // Key pressed: Azr asked for 52 %, the device still reports 50 %.
+        assert_eq!(shown_volume(Some((0.52, 3)), 0.50, false), (0.52, false));
+        // Volume up while muted unmutes: never flash an empty bar first.
+        assert_eq!(shown_volume(Some((0.52, 3)), 0.50, true), (0.52, false));
+        assert_eq!(shown_volume(Some((0.0, 3)), 0.02, true), (0.0, true));
+    }
+
+    #[test]
+    fn fullscreen_youtube_or_discord_keeps_azr_volume_popup() {
+        for class in ["Chrome_WidgetWin_1", "MozillaWindowClass"] {
+            assert!(!game_keeps_windows_popup(false, false, true, class));
+        }
+    }
+
+    #[test]
+    fn any_game_leaves_volume_keys_and_popup_to_windows() {
+        // Borderless game without D3D exclusive (LoL).
+        assert!(game_keeps_windows_popup(
+            false,
+            false,
+            true,
+            "RiotWindowClass"
+        ));
+        // Unknown full-screen window: stay safe.
+        assert!(game_keeps_windows_popup(false, false, true, "SomeEngine"));
+        assert!(game_keeps_windows_popup(
+            true,
+            false,
+            false,
+            "Chrome_WidgetWin_1"
+        ));
+        assert!(game_keeps_windows_popup(
+            false,
+            true,
+            true,
+            "Chrome_WidgetWin_1"
+        ));
+        assert!(!game_keeps_windows_popup(
+            false,
+            false,
+            false,
+            "RiotWindowClass"
+        ));
+    }
+
+    #[test]
+    fn popup_follows_the_device_once_the_key_press_is_old() {
+        assert_eq!(
+            shown_volume(Some((0.52, LEVEL_FRESH_MS)), 0.80, false),
+            (0.80, false)
+        );
+        assert_eq!(shown_volume(None, 0.80, true), (0.80, true));
+    }
 
     #[test]
     fn volume_keys_go_to_azr_when_custom_popup_is_on() {

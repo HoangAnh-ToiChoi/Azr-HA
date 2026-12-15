@@ -331,14 +331,32 @@ fn rect_on_screen(x: i32, y: i32, w: i32, h: i32) -> bool {
 }
 
 pub fn restore(target: isize, icon: (i32, i32, i32, i32), dock: isize) -> bool {
-    if !enabled() {
+    // A Dock minimize animates even when the effect is "none" (see on_event),
+    // so its restore must too: `parked` below only holds windows that were
+    // animated down, and that is the real gate. Only fullscreen blocks it.
+    if crate::fullscreen::active() {
+        log::line(
+            "fx",
+            &format!("restore hwnd={target}: bỏ qua, toàn màn hình"),
+        );
         return false;
     }
-    with_fx(|fx| {
+    let result = with_fx(|fx| {
         if fx.pending_restore.is_some() {
+            log::line(
+                "fx",
+                &format!("restore hwnd={target}: bỏ qua, đang có restore khác"),
+            );
             return false;
         }
         let Some(pos) = fx.parked.iter().position(|p| p.hwnd == target) else {
+            log::line(
+                "fx",
+                &format!(
+                    "restore hwnd={target}: bỏ qua, không có ảnh chụp (parked={})",
+                    fx.parked.len()
+                ),
+            );
             return false;
         };
         let s = fx.parked.remove(pos);
@@ -355,8 +373,11 @@ pub fn restore(target: isize, icon: (i32, i32, i32, i32), dock: isize) -> bool {
             );
         }
         true
-    })
-    .unwrap_or(false)
+    });
+    if result.is_none() {
+        log::line("fx", &format!("restore hwnd={target}: bỏ qua, Fx đang bận"));
+    }
+    result.unwrap_or(false)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -449,7 +470,7 @@ impl Fx {
         a: (i32, i32, i32, i32),
         b: (i32, i32, i32, i32),
         kind: Kind,
-    ) {
+    ) -> bool {
         if matches!(kind, Kind::Minimize | Kind::Restore) && genie_on() {
             let (win, icon) = if kind == Kind::Restore {
                 (b, a)
@@ -483,10 +504,13 @@ impl Fx {
                         let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                         SetTimer(Some(self.hwnd), T_HIDE, START_DELAY + kind.ms() + 80, None);
                     }
+                    return true;
                 }
-                Err(e) => log::line("fx", &format!("genie gagal: {e}")),
+                Err(e) => {
+                    log::line("fx", &format!("genie gagal: {e}"));
+                    return false;
+                }
             }
-            return;
         }
         let mut go = || -> windows_core::Result<()> {
             let (win, icon) = match kind {
@@ -612,7 +636,9 @@ impl Fx {
         };
         if let Err(e) = go() {
             log::line("fx", &format!("animasi gagal: {e}"));
+            return false;
         }
+        true
     }
 
     fn play_genie(

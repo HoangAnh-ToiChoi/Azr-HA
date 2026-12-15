@@ -50,7 +50,22 @@ static COMBO_SWALLOWED: AtomicU32 = AtomicU32::new(0);
 /// applies it asynchronously, so a held key must build on this instead of `audio::latest()`.
 static LAST_LEVEL: AtomicU32 = AtomicU32::new(0);
 static LAST_LEVEL_AT: AtomicU32 = AtomicU32::new(0);
-const LEVEL_FRESH_MS: u32 = 150;
+
+/// The level the last volume key asked for, and how many ms ago.
+pub fn asked_level() -> Option<(f32, u32)> {
+    let at = LAST_LEVEL_AT.load(Ordering::Relaxed);
+    (at != 0).then(|| {
+        (
+            f32::from_bits(LAST_LEVEL.load(Ordering::Relaxed)),
+            epoch_ms().wrapping_sub(at),
+        )
+    })
+}
+
+/// Anything else changing the volume makes the asked level obsolete.
+pub fn forget_asked_level() {
+    LAST_LEVEL_AT.store(0, Ordering::Relaxed);
+}
 
 fn epoch_ms() -> u32 {
     static T0: OnceLock<Instant> = OnceLock::new();
@@ -218,10 +233,9 @@ unsafe fn on_volume_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
         // Only a key-up whose key-down we swallowed (Windows never saw the down).
         return VOL_SWALLOWED.fetch_and(!bit, Ordering::Relaxed) & bit != 0;
     }
-    // `exclusive()` is a plain atomic read, safe and fast on the hook thread.
-    // Release volume keys as soon as the game is no longer foreground, without
-    // waiting for fullscreen detection hysteresis to expire.
-    let game = crate::fullscreen::game_in_front();
+    // Games keep the volume keys and Windows' popup: release them as soon as
+    // the game is no longer foreground, without waiting for fullscreen hysteresis.
+    let game = crate::fullscreen::game_blocks_hud();
     let action = keys::volume_key_action(key.vkCode, HUD_CUSTOM.load(Ordering::Relaxed), game);
     if action == KeyAction::PassThrough {
         VOL_SWALLOWED.fetch_and(!bit, Ordering::Relaxed); // stale bit from a lost key-up
@@ -233,17 +247,12 @@ unsafe fn on_volume_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
     }
     match action {
         KeyAction::Step(n) => {
-            let now = epoch_ms();
-            let at = LAST_LEVEL_AT.load(Ordering::Relaxed);
-            let base = if at != 0 && now.wrapping_sub(at) < LEVEL_FRESH_MS {
-                f32::from_bits(LAST_LEVEL.load(Ordering::Relaxed))
-            } else {
-                azr_platform::audio::latest().level
-            };
+            let device = azr_platform::audio::latest();
+            let (base, _) = keys::shown_volume(asked_level(), device.level, device.muted);
             let next = keys::stepped_level(base, n);
-            LAST_LEVEL.store(next.to_bits(), Ordering::Relaxed);
-            LAST_LEVEL_AT.store(now, Ordering::Relaxed);
             crate::services::set_volume(next);
+            LAST_LEVEL.store(next.to_bits(), Ordering::Relaxed);
+            LAST_LEVEL_AT.store(epoch_ms(), Ordering::Relaxed);
         }
         KeyAction::ToggleMute => crate::services::toggle_mute(),
         KeyAction::PassThrough => {}

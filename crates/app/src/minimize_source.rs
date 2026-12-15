@@ -25,6 +25,14 @@ pub fn mark_dock(hwnd: isize) {
     }
 }
 
+/// The window came back up: a later click on it is a new decision, not the
+/// echo of the Dock minimize.
+pub fn clear_dock(hwnd: isize) {
+    if let Ok(mut m) = MARKS.lock() {
+        m.retain(|&(h, _)| h != hwnd);
+    }
+}
+
 /// True when the Dock started this window's minimize within the last ~1.5 s.
 pub fn from_dock(hwnd: isize) -> bool {
     MARKS
