@@ -13,11 +13,13 @@
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-64748b)](LICENSE.md)
 </div>
 
+> **Mới trong vip pro 2:** dải cửa sổ bên phải chọn *Tự động ẩn* hoặc *Giữ cửa sổ* (luôn hiện, tự ẩn khi xem video toàn màn hình hay chơi game) · mọi thẻ ở hàng phải đều chạy realtime (Discord, Chrome…), không chỉ thẻ đầu · đổi app từ hàng phải và từ Dock mượt hơn (giữ hiệu ứng Dock như bản 1.3) · hết dính nhiều app vào một thẻ sau khi chơi game · cửa sổ văng khỏi màn hình được đưa về · thanh âm lượng chạy kịp số %, Trung tâm điều khiển hiện đúng mức âm lượng · trong game, phím âm lượng/độ sáng và thanh của Windows để Windows tự lo.
+
 Azr là ứng dụng tùy biến giao diện dành cho **Windows 11**, lấy cảm hứng từ macOS. Ứng dụng bổ sung Dock, Dynamic Island, thanh menu, bảng điều khiển nhanh và widget, đồng thời cho phép điều chỉnh giao diện theo nhu cầu sử dụng. Azr hỗ trợ tiếng Việt và tiếng Anh.
 
-> **[Tải bộ cài Azr-HA 0.1.14 (.exe)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/v0.1.14/Azr-HA-Setup-Windows11-x64.exe)** · bấm đúp là cài · hoặc [bản ZIP portable 0.1.14](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/v0.1.14/Azr-HA-Windows-x64-Portable.zip). Toàn bộ công sức Azr thuộc về tác giả gốc; giấy phép PolyForm Noncommercial (xem [LICENSE.md](LICENSE.md)).
+> **[Tải bộ cài Azr-HA vip pro 2 (.exe)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-2/Azr-HA-vip-pro-2-Setup-Windows11-x64.exe)** · bấm đúp là cài · hoặc [bản ZIP portable vip pro 2](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-2/Azr-HA-vip-pro-2-Windows-x64-Portable.zip). Toàn bộ công sức Azr thuộc về tác giả gốc; giấy phép PolyForm Noncommercial (xem [LICENSE.md](LICENSE.md)).
 
-**[Tải Azr-HA 0.1.14](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/v0.1.14/Azr-HA-Setup-Windows11-x64.exe)** · [Ảnh giao diện](#ảnh-giao-diện) · [English](README.md) · [Khoe desktop của bạn](https://github.com/Ericismee/Azr/discussions/3)
+**[Tải Azr-HA vip pro 2](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-2/Azr-HA-vip-pro-2-Setup-Windows11-x64.exe)** · [Ảnh giao diện](#ảnh-giao-diện) · [English](README.md) · [Khoe desktop của bạn](https://github.com/Ericismee/Azr/discussions/3)
 
 ## Tính năng chính
 
@@ -69,11 +71,11 @@ Trong ảnh Task Manager này, Azr hiển thị **6,6 MB** bộ nhớ và **0,1%
 
 ## Tải và sử dụng
 
-**[Tải bộ cài Azr-HA 0.1.14 cho Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/v0.1.14/Azr-HA-Setup-Windows11-x64.exe)**. Bấm đúp là cài vào `%LOCALAPPDATA%\Programs\Azr-HA`, không cần quyền admin, có lối tắt trong Start và gỡ được trong Cài đặt → Ứng dụng.
+**[Tải bộ cài Azr-HA vip pro 2 cho Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-2/Azr-HA-vip-pro-2-Setup-Windows11-x64.exe)**. Bấm đúp là cài vào `%LOCALAPPDATA%\Programs\Azr-HA`, không cần quyền admin, có lối tắt trong Start và gỡ được trong Cài đặt → Ứng dụng.
 
-Không muốn cài? Dùng **[bản ZIP portable 0.1.14](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/v0.1.14/Azr-HA-Windows-x64-Portable.zip)**: giải nén toàn bộ rồi mở `azr.exe`. Muốn Azr tự chạy khi mở máy, bật *Tự chạy khi đăng nhập* trong Cài đặt.
+Không muốn cài? Dùng **[bản ZIP portable vip pro 2](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-2/Azr-HA-vip-pro-2-Windows-x64-Portable.zip)**: giải nén toàn bộ rồi mở `azr.exe`. Muốn Azr tự chạy khi mở máy, bật *Tự chạy khi đăng nhập* trong Cài đặt.
 
-Các tệp chưa ký số: nếu SmartScreen cảnh báo, chọn *More info → Run anyway*. Mỗi [bản phát hành](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest) có ghi mã SHA-256 của các tệp. Với cài đặt mặc định, Azr-HA dùng khoảng 25–30 MB RAM.
+Các tệp chưa ký số: nếu SmartScreen cảnh báo, chọn *More info → Run anyway*. Mỗi [bản phát hành](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest) có ghi mã SHA-256 của các tệp. Với cài đặt mặc định, Azr-HA dùng khoảng 25–30 MB RAM; bật ảnh động trong hàng phải thì tới khoảng 75 MB.
 
 Bản Azr gốc của tác giả (có bộ cài) ở [Ericismee/Azr](https://github.com/Ericismee/Azr/releases/latest). Xem [hướng dẫn tự build](docs/BUILD.md).
 
