@@ -186,7 +186,7 @@ fn visible_width(r: Rect, screen: Rect) -> i32 {
     (r.2.min(screen.2) - r.0.max(screen.0)).max(0)
 }
 
-fn mostly_inside(r: Rect, screen: Rect) -> bool {
+pub fn mostly_inside(r: Rect, screen: Rect) -> bool {
     let need = OFFSCREEN_MIN_VISIBLE.min((r.2 - r.0).max(1));
     visible_width(r, screen) >= need
 }
@@ -198,17 +198,48 @@ pub fn pushed_off_screen(before: Rect, after: Rect, screen: Rect) -> bool {
     mostly_inside(before, screen) && !mostly_inside(after, screen)
 }
 
-/// Whether a window that was just pushed off the screen edge should be moved
-/// back: only when nobody is dragging it, Azr does not own its position
-/// (parked or minimized) and no game is running.
+/// A user move-size (drag, Alt+Space, Win+Shift+Arrow) ended this recently:
+/// the window is where the user wanted it.
+pub const USER_MOVE_GRACE_MS: u64 = 2000;
+/// A window must stay off-screen this many polls (~1 s each) before rescue.
+pub const RESCUE_POLLS: u32 = 2;
+
+/// Whether a window that was pushed off the screen edge should be moved
+/// back: only when nobody is dragging it, the user did not move it on
+/// purpose (`ms_since_user_move`: `None` = never, `Some(0)` = in progress),
+/// Azr does not own its position (parked or minimized), no game is running
+/// and it stayed off-screen for [`RESCUE_POLLS`] polls.
+#[allow(clippy::too_many_arguments)]
 pub fn should_rescue_offscreen(
     pushed: bool,
     mouse_down: bool,
     parked: bool,
     minimized: bool,
     game: bool,
+    ms_since_user_move: Option<u64>,
+    polls_off: u32,
 ) -> bool {
-    pushed && !mouse_down && !parked && !minimized && !game
+    let user_moved = ms_since_user_move.is_some_and(|ms| ms < USER_MOVE_GRACE_MS);
+    pushed
+        && !mouse_down
+        && !parked
+        && !minimized
+        && !game
+        && !user_moved
+        && polls_off >= RESCUE_POLLS
+}
+
+/// Only normal captioned, restored, visible windows are rescued; slide-away
+/// panels (tool / no-activate windows), caption-less windows, maximized and
+/// cloaked windows are left alone.
+pub fn rescuable_kind(
+    tool: bool,
+    noactivate: bool,
+    captioned: bool,
+    maximized: bool,
+    cloaked: bool,
+) -> bool {
+    !tool && !noactivate && captioned && !maximized && !cloaked
 }
 
 /// Where a rescued window goes: same size, centred in `work` (the work area
@@ -329,7 +360,9 @@ mod tests {
 
     #[test]
     fn a_window_thrown_off_the_left_edge_is_brought_back() {
-        assert!(should_rescue_offscreen(true, false, false, false, false));
+        assert!(should_rescue_offscreen(
+            true, false, false, false, false, None, 2
+        ));
         let work = (0, 0, 2560, 1400);
         let r = rescue_rect((-2348, 52, 240, 1254), work);
         assert!(mostly_inside(r, work));
@@ -337,11 +370,39 @@ mod tests {
 
     #[test]
     fn a_window_the_user_is_dragging_is_left_alone() {
-        assert!(!should_rescue_offscreen(true, true, false, false, false));
-        assert!(!should_rescue_offscreen(true, false, true, false, false));
-        assert!(!should_rescue_offscreen(true, false, false, true, false));
-        assert!(!should_rescue_offscreen(true, false, false, false, true));
-        assert!(!should_rescue_offscreen(false, false, false, false, false));
+        let r = |a, b, c, d, e| should_rescue_offscreen(a, b, c, d, e, None, 2);
+        assert!(!r(true, true, false, false, false));
+        assert!(!r(true, false, true, false, false));
+        assert!(!r(true, false, false, true, false));
+        assert!(!r(true, false, false, false, true));
+        assert!(!r(false, false, false, false, false));
+    }
+
+    #[test]
+    fn a_window_the_user_just_moved_off_screen_is_left_alone() {
+        let r = |ms| should_rescue_offscreen(true, false, false, false, false, ms, 2);
+        assert!(!r(Some(0)));
+        assert!(!r(Some(1999)));
+        assert!(r(Some(2000)));
+        assert!(r(None));
+    }
+
+    #[test]
+    fn a_window_must_stay_off_screen_two_polls_before_rescue() {
+        let r = |n| should_rescue_offscreen(true, false, false, false, false, None, n);
+        assert!(!r(0));
+        assert!(!r(1));
+        assert!(r(2));
+    }
+
+    #[test]
+    fn tool_and_captionless_windows_are_never_rescued() {
+        assert!(rescuable_kind(false, false, true, false, false));
+        assert!(!rescuable_kind(true, false, true, false, false));
+        assert!(!rescuable_kind(false, true, true, false, false));
+        assert!(!rescuable_kind(false, false, false, false, false));
+        assert!(!rescuable_kind(false, false, true, true, false));
+        assert!(!rescuable_kind(false, false, true, false, true));
     }
 
     #[test]

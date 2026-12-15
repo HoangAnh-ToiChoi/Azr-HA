@@ -2550,6 +2550,10 @@ impl St {
             return;
         }
         if is_own(fg) {
+            // Settings has focus: only a freshly pinned strip must show now.
+            if prefs::get().stage_strip_pinned {
+                self.set_strip_shown(rules::strip_wanted(true, false, self.peek, false));
+            }
             return;
         }
         let Some(strip) = self.strip.as_ref() else {
