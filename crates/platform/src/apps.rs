@@ -97,6 +97,16 @@ fn load() -> Vec<App> {
             listed: true,
         });
     }
+    // Input methods are detected from their running processes independently
+    // of Explorer's notification-area registry. Include the active one so it
+    // remains searchable even when its tray icon has no registered shortcut.
+    if let Some(app) = crate::tray::running_input_app() {
+        out.push(App {
+            name: app.name,
+            path: app.path,
+            listed: true,
+        });
+    }
     out.retain(|app| !is_uninstall_entry(&app.name));
     deduplicate(&mut out);
     out

@@ -197,8 +197,14 @@ fn on_windows_changed() {
 fn auto_tier(over: Option<Tier>) -> Tier {
     over.unwrap_or_else(|| {
         let c = sys::conditions();
-        if !c.transparency || c.battery_saver || c.remote_session {
+        // Battery saver should reduce the blur cost without turning the
+        // Dynamic Island into an opaque slab. Keep its glass visible at the
+        // lighter blur tier; remote sessions and disabled system transparency
+        // still use the solid fallback.
+        if c.remote_session || !c.transparency {
             Tier::Solid
+        } else if c.battery_saver {
+            Tier::Light
         } else {
             Tier::Full
         }

@@ -13,6 +13,10 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub(super) enum Op {
     /// Park a window (minimized or on screen); the result comes back with `WM_PARKED`.
     Park(isize, String),
+    /// Restore a just-minimized window while Stage classifies its minimize event.
+    RestoreMinimized(isize),
+    /// Complete the user's minimize when Stage declines or cannot queue it.
+    MinimizeAgain(isize),
     /// Capture a window's card image (before it is parked).
     Shot(isize, String),
     Unpark(park::Parked),
@@ -31,9 +35,9 @@ static CTL: AtomicIsize = AtomicIsize::new(0);
 /// Parks done by the worker, waiting for the UI thread.
 static PARKED: Mutex<Vec<(isize, String, Option<park::Parked>)>> = Mutex::new(Vec::new());
 
-pub(super) fn send(ctl: isize, op: Op) {
+fn sender(ctl: isize) -> &'static Mutex<Sender<Op>> {
     CTL.store(ctl, Ordering::Relaxed);
-    let tx = TX.get_or_init(|| {
+    TX.get_or_init(|| {
         let (tx, rx) = channel::<Op>();
         let _ = std::thread::Builder::new()
             .name("azr-winops".into())
@@ -47,6 +51,10 @@ pub(super) fn send(ctl: isize, op: Op) {
                 }
                 for op in rx {
                     match op {
+                        Op::RestoreMinimized(hwnd) => {
+                            let _ = park::restore_minimize_for_queue(hwnd);
+                        }
+                        Op::MinimizeAgain(hwnd) => park::minimize_after_early_restore(hwnd),
                         Op::Park(hwnd, app) => {
                             // A window that does not stay parked is put back (refused).
                             let p = park::park_minimized(hwnd).and_then(|p| {
@@ -101,7 +109,17 @@ pub(super) fn send(ctl: isize, op: Op) {
                 }
             });
         Mutex::new(tx)
-    });
+    })
+}
+
+/// Start the worker during Stage initialization so the first minimize does
+/// not pay for thread creation on the UI message that begins its animation.
+pub(super) fn init(ctl: isize) {
+    let _ = sender(ctl);
+}
+
+pub(super) fn send(ctl: isize, op: Op) {
+    let tx = sender(ctl);
     let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(op);
 }
 

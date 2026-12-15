@@ -102,9 +102,9 @@ pub fn thumb_size(w: u32, h: u32, max: u32) -> (u32, u32) {
     (k(w), k(h))
 }
 
-/// Clipboard picture history caps (RAM only): at most this many pictures and bytes.
-pub const IMAGE_HISTORY_MAX: usize = 12;
-pub const IMAGE_HISTORY_BYTES: usize = 24 * 1024 * 1024;
+/// Keep a Windows-like recent image list while storing only thumbnails in RAM.
+pub const IMAGE_HISTORY_MAX: usize = 25;
+pub const IMAGE_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 
 /// Which stored images to drop (indexes into `entry_bytes`, which lists each entry's memory
 /// oldest first) so that adding one more image of `new_bytes` keeps at most `max_entries`
@@ -205,19 +205,23 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_images_stay_under_24_mb() {
-        // The user copies a stream of 14.7 MB screenshots; history never holds more than 24 MB.
-        let shot = 14_745_600 + 400_000;
+    fn clipboard_thumbnail_history_stays_under_8_mb() {
+        // Full-resolution originals live on disk; only 320px thumbnails count against RAM.
+        let shot = 320 * 180 * 4;
         let mut have: Vec<usize> = Vec::new();
-        for _ in 0..10 {
+        for _ in 0..100 {
             let gone = image_budget(&have, shot, IMAGE_HISTORY_MAX, IMAGE_HISTORY_BYTES);
             for &g in gone.iter().rev() {
                 have.remove(g);
             }
             have.push(shot);
-            assert!(have.iter().sum::<usize>() <= 24 * 1024 * 1024);
+            assert!(have.iter().sum::<usize>() <= IMAGE_HISTORY_BYTES);
         }
-        assert_eq!(have.len(), 1, "only the newest screenshot fits");
+        assert_eq!(
+            have.len(),
+            IMAGE_HISTORY_MAX,
+            "thumbnails fit the RAM budget; originals are stored separately"
+        );
     }
 
     #[test]

@@ -18,7 +18,7 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Color;
@@ -111,39 +111,53 @@ pub struct Hud {
     last_glyph: [String; 2],
 }
 
-fn xy_y(lp: LPARAM) -> f32 {
-    (lp.0 as i16) as f32
+fn xy_x(lp: LPARAM) -> f32 {
+    (lp.0 as u16 as i16) as f32
 }
 
 unsafe extern "system" fn bar_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ctl = HWND(CTL.load(Ordering::Relaxed) as *mut _);
     let idx = GetWindowLongPtrW(h, GWLP_USERDATA) as usize;
-    let post = |kind: usize, y: f32| {
-        let _ = PostMessageW(
-            Some(ctl),
+    let dispatch = |kind: usize, x: f32| {
+        // Both popups and the controller share Azr's UI thread. Handle the
+        // pointer event inline, like Control Center, so queued WM_MOUSEMOVE
+        // messages cannot trail behind the user's drag.
+        let _ = SendMessageW(
+            ctl,
             HUD_MOUSE,
-            WPARAM(((idx.saturating_sub(1)) << 8) | kind),
-            LPARAM(y as isize),
+            Some(WPARAM(((idx.saturating_sub(1)) << 8) | kind)),
+            Some(LPARAM(x as isize)),
         );
     };
     match m {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE if idx > 0 => {
-            post(K_MOVE, xy_y(l));
+            dispatch(K_MOVE, xy_x(l));
             LRESULT(0)
         }
         WM_MOUSELEAVE if idx > 0 => {
-            post(K_LEAVE, 0.0);
+            dispatch(K_LEAVE, 0.0);
             LRESULT(0)
         }
         WM_LBUTTONDOWN if idx > 0 => {
             SetCapture(h);
-            post(K_DOWN, xy_y(l));
+            dispatch(K_DOWN, xy_x(l));
             LRESULT(0)
         }
         WM_LBUTTONUP if idx > 0 => {
+            dispatch(K_UP, xy_x(l));
             let _ = ReleaseCapture();
-            post(K_UP, xy_y(l));
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED if idx > 0 => {
+            dispatch(K_UP, 0.0);
+            LRESULT(0)
+        }
+        WM_CANCELMODE if idx > 0 => {
+            if GetCapture() == h {
+                let _ = ReleaseCapture();
+            }
+            dispatch(K_UP, 0.0);
             LRESULT(0)
         }
         _ => DefWindowProcW(h, m, w, l),
@@ -468,7 +482,13 @@ impl Hud {
         match kind {
             Kind::Volume => {
                 let v = audio::latest();
-                v.available.then_some((v.level, v.muted))
+                v.available.then(|| {
+                    azr_core::hud::keys::shown_volume(
+                        crate::keyhook::asked_level(),
+                        v.level,
+                        v.muted,
+                    )
+                })
             }
             Kind::Brightness => brightness::latest().map(|b| (b as f32 / 100.0, false)),
         }
@@ -490,30 +510,45 @@ impl Hud {
 
     fn update_values(&mut self, animate: bool) {
         for i in 0..self.bars.len() {
+            // A system-volume notification can arrive behind the pointer while
+            // a drag is still sending newer values. Keep the visual thumb on
+            // the user's latest position until capture ends.
+            if self.dragging == Some(i) {
+                continue;
+            }
             let kind = self.bars[i].kind;
             let Some((level, muted)) = Self::value_of(kind) else {
                 continue;
             };
-            let shown_level = if muted { 0.0 } else { level };
-            let fill_w = Self::track_w(self.dpi) * shown_level;
-            let bar = &self.bars[i];
-            if animate {
-                let f: CompositionObject = bar.fill.cast().unwrap();
-                self.spring(&f, "Size.X", fill_w);
-            } else {
-                let _ = bar.fill.SetSize(Vector2 {
-                    X: fill_w,
-                    Y: 5.0 * self.dpi,
-                });
-            }
+            self.show_level(i, if muted { 0.0 } else { level }, animate);
             let _ = (level, muted, &self.last_glyph, kind);
-            self.update_percent(i, shown_level);
         }
+    }
+
+    fn show_level(&mut self, i: usize, level: f32, animate: bool) {
+        let fill_w = Self::track_w(self.dpi) * level.clamp(0.0, 1.0);
+        let bar = &self.bars[i];
+        if animate {
+            if let Ok(fill) = bar.fill.cast::<CompositionObject>() {
+                self.spring(&fill, "Size.X", fill_w);
+            }
+        } else {
+            // A first-show spring may still run: stop it so it cannot pull
+            // the bar back after this direct set.
+            if let Ok(fill) = bar.fill.cast::<CompositionObject>() {
+                let _ = fill.StopAnimation(&windows_core::HSTRING::from("Size.X"));
+            }
+            let _ = bar.fill.SetSize(Vector2 {
+                X: fill_w,
+                Y: 5.0 * self.dpi,
+            });
+        }
+        self.update_percent(i, level);
     }
 
     /// "42%" at the right end of the bar's title row.
     fn update_percent(&mut self, i: usize, level: f32) {
-        let t = format!("{}%", (level.clamp(0.0, 1.0) * 100.0).round() as i32);
+        let t = slider::percent_label(level);
         if t == self.bars[i].pct_text {
             return;
         }
@@ -588,7 +623,7 @@ impl Hud {
     }
 
     fn show(&mut self, i: usize) {
-        if crate::fullscreen::exclusive()
+        if crate::fullscreen::game_blocks_hud()
             || !ENABLED.load(Ordering::Relaxed)
             || Self::value_of(self.bars[i].kind).is_none()
         {
@@ -609,6 +644,10 @@ impl Hud {
             let (bw, bh) = (Self::box_w(self.dpi) as i32, Self::box_h(self.dpi) as i32);
             let _ = self.bars[i].popup.set_rect(x, y, bw, bh);
             self.bars[i].popup.show();
+            // Over a fullscreen video the popup must be lifted above it.
+            if crate::fullscreen::on_selected() {
+                self.bars[i].popup.raise();
+            }
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), T_FIN0 + i);
             }
@@ -663,12 +702,21 @@ impl Hud {
         }
     }
 
-    fn value_from_y(&self, x: f32) -> f32 {
-        slider::value_at(x, Self::track_x(self.dpi), Self::track_w(self.dpi), false)
+    fn value_from_x(&self, x: f32) -> f32 {
+        slider::value_at_thumb(
+            x,
+            Self::track_x(self.dpi),
+            Self::track_w(self.dpi),
+            42.0 * self.dpi,
+            false,
+        )
     }
 
-    fn apply_drag(&self, i: usize, y: f32) {
-        let v = self.value_from_y(y);
+    fn apply_drag(&mut self, i: usize, x: f32) {
+        let v = self.value_from_x(x);
+        // Render synchronously with the pointer; the OS service applies the
+        // requested value asynchronously and may notify us a frame later.
+        self.show_level(i, v, false);
         match self.bars[i].kind {
             Kind::Volume => services::set_volume(v),
             Kind::Brightness => services::set_brightness(v),
@@ -678,7 +726,7 @@ impl Hud {
     fn on_message(&mut self, m: u32, w: WPARAM, l: LPARAM) {
         match m {
             crate::fullscreen::WM_FULLSCREEN => {
-                if crate::fullscreen::exclusive() {
+                if crate::fullscreen::game_blocks_hud() {
                     self.dragging = None;
                     for bar in &mut self.bars {
                         bar.shown = false;
@@ -686,7 +734,7 @@ impl Hud {
                     }
                 }
             }
-            WM_VOLUME | WM_BRIGHT if crate::fullscreen::exclusive() => {}
+            WM_VOLUME | WM_BRIGHT if crate::fullscreen::game_blocks_hud() => {}
             WM_VOLUME => {
                 if crate::keyhook::VOL_KEY_SEEN.swap(false, Ordering::Relaxed) {
                     azr_platform::log::line("keyhook", "volume key handled by Azr");
@@ -695,7 +743,9 @@ impl Hud {
                 if ENABLED.load(Ordering::Relaxed) && !crate::prefs::get().hud_custom {
                     osd::hide_native();
                 }
-                self.update_values(true);
+                // Continuous key presses: the fill follows the % immediately
+                // (a spring restarted per update always trails the number).
+                self.update_values(!self.bars[0].shown);
                 self.show(0);
             }
             WM_BRIGHT => {
@@ -703,12 +753,12 @@ impl Hud {
                 if ENABLED.load(Ordering::Relaxed) && !crate::prefs::get().hud_custom {
                     osd::hide_native();
                 }
-                self.update_values(true);
+                self.update_values(!self.bars[1].shown);
                 self.show(1);
             }
             HUD_MOUSE => {
                 let (i, kind) = (w.0 >> 8, w.0 & 0xFF);
-                let y = l.0 as f32;
+                let x = l.0 as f32;
                 if i >= self.bars.len() {
                     return;
                 }
@@ -728,13 +778,13 @@ impl Hud {
                             self.hold(i);
                         }
                         if self.dragging == Some(i) {
-                            self.apply_drag(i, y);
+                            self.apply_drag(i, x);
                         }
                     }
                     K_DOWN => {
                         self.dragging = Some(i);
                         self.hold(i);
-                        self.apply_drag(i, y);
+                        self.apply_drag(i, x);
                     }
                     K_UP => {
                         self.dragging = None;

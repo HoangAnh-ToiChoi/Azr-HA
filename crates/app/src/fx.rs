@@ -189,7 +189,7 @@ pub fn init(host: &Host) -> windows_core::Result<()> {
         }
         {
             let fg = focus::foreground();
-            if eligible(fg) {
+            if shadow_eligible(fg) {
                 with_fx(|fx| fx.update_shadow(fg, true));
             }
         }
@@ -229,7 +229,59 @@ fn shadow_bitmap(w: i32, h: i32, m: i32, dy: f32, radius: f32, k: i32) -> (u32, 
     (bw, bh, out)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShadowWatch {
+    Hide,
+    Update(isize),
+    Keep,
+}
+
+fn decide_watch_shadow(
+    target: isize,
+    fg: isize,
+    fg_eligible: bool,
+    target_eligible: bool,
+    current_rect: (i32, i32, i32, i32),
+    live_rect: Option<(i32, i32, i32, i32)>,
+) -> ShadowWatch {
+    if target == 0 {
+        return ShadowWatch::Hide;
+    }
+    if fg != target {
+        return if fg_eligible {
+            ShadowWatch::Update(fg)
+        } else {
+            ShadowWatch::Hide
+        };
+    }
+    if !target_eligible {
+        return ShadowWatch::Hide;
+    }
+    match live_rect {
+        Some(rect) if rect != current_rect => ShadowWatch::Update(target),
+        None => ShadowWatch::Hide,
+        _ => ShadowWatch::Keep,
+    }
+}
+
+fn is_alpha_zero(hw: HWND) -> bool {
+    unsafe {
+        let ex = GetWindowLongPtrW(hw, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_LAYERED.0 == 0 {
+            return false;
+        }
+        let mut alpha = 255u8;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        GetLayeredWindowAttributes(hw, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+            && flags.contains(LWA_ALPHA)
+            && alpha == 0
+    }
+}
+
 fn eligible(h: isize) -> bool {
+    if h == 0 || focus::is_desktop(h) || enumerate::cloaked(h) || park::is_parked(h) {
+        return false;
+    }
     unsafe {
         let hw = HWND(h as *mut _);
         if !IsWindow(Some(hw)).as_bool() || !IsWindowVisible(hw).as_bool() {
@@ -240,21 +292,71 @@ fn eligible(h: isize) -> bool {
         if style & WS_CAPTION.0 != WS_CAPTION.0 || ex & WS_EX_TOOLWINDOW.0 != 0 {
             return false;
         }
+        if is_alpha_zero(hw) {
+            return false;
+        }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hw, Some(&mut pid));
         pid != std::process::id()
     }
 }
 
-pub fn restore(target: isize, icon: (i32, i32, i32, i32), dock: isize) -> bool {
-    if !enabled() {
+fn shadow_eligible(h: isize) -> bool {
+    if !eligible(h) {
         return false;
     }
-    with_fx(|fx| {
+    unsafe {
+        let hw = HWND(h as *mut _);
+        !IsZoomed(hw).as_bool() && !IsIconic(hw).as_bool()
+    }
+}
+
+fn rect_on_screen(x: i32, y: i32, w: i32, h: i32) -> bool {
+    if w < 80 || h < 60 {
+        return false;
+    }
+    let rc = windows::Win32::Foundation::RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    };
+    unsafe {
+        !windows::Win32::Graphics::Gdi::MonitorFromRect(
+            &rc,
+            windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONULL,
+        )
+        .is_invalid()
+    }
+}
+
+pub fn restore(target: isize, icon: (i32, i32, i32, i32), dock: isize) -> bool {
+    // A Dock minimize animates even when the effect is "none" (see on_event),
+    // so its restore must too: `parked` below only holds windows that were
+    // animated down, and that is the real gate. Only fullscreen blocks it.
+    if crate::fullscreen::active() {
+        log::line(
+            "fx",
+            &format!("restore hwnd={target}: bỏ qua, toàn màn hình"),
+        );
+        return false;
+    }
+    let result = with_fx(|fx| {
         if fx.pending_restore.is_some() {
+            log::line(
+                "fx",
+                &format!("restore hwnd={target}: bỏ qua, đang có restore khác"),
+            );
             return false;
         }
         let Some(pos) = fx.parked.iter().position(|p| p.hwnd == target) else {
+            log::line(
+                "fx",
+                &format!(
+                    "restore hwnd={target}: bỏ qua, không có ảnh chụp (parked={})",
+                    fx.parked.len()
+                ),
+            );
             return false;
         };
         let s = fx.parked.remove(pos);
@@ -271,8 +373,11 @@ pub fn restore(target: isize, icon: (i32, i32, i32, i32), dock: isize) -> bool {
             );
         }
         true
-    })
-    .unwrap_or(false)
+    });
+    if result.is_none() {
+        log::line("fx", &format!("restore hwnd={target}: bỏ qua, Fx đang bận"));
+    }
+    result.unwrap_or(false)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -365,7 +470,7 @@ impl Fx {
         a: (i32, i32, i32, i32),
         b: (i32, i32, i32, i32),
         kind: Kind,
-    ) {
+    ) -> bool {
         if matches!(kind, Kind::Minimize | Kind::Restore) && genie_on() {
             let (win, icon) = if kind == Kind::Restore {
                 (b, a)
@@ -399,10 +504,13 @@ impl Fx {
                         let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                         SetTimer(Some(self.hwnd), T_HIDE, START_DELAY + kind.ms() + 80, None);
                     }
+                    return true;
                 }
-                Err(e) => log::line("fx", &format!("genie gagal: {e}")),
+                Err(e) => {
+                    log::line("fx", &format!("genie gagal: {e}"));
+                    return false;
+                }
             }
-            return;
         }
         let mut go = || -> windows_core::Result<()> {
             let (win, icon) = match kind {
@@ -528,7 +636,9 @@ impl Fx {
         };
         if let Err(e) = go() {
             log::line("fx", &format!("animasi gagal: {e}"));
+            return false;
         }
+        true
     }
 
     fn play_genie(
@@ -747,10 +857,13 @@ impl Fx {
 
     fn hide_shadow(&mut self) {
         self.shadow_target = 0;
+        self.shadow_rect = (0, 0, 0, 0);
         unsafe {
+            let _ = KillTimer(Some(self.hwnd), T_SHADOW);
             let _ = KillTimer(Some(self.hwnd), T_SHADOW_WATCH);
         }
         if let Some(s) = &self.shadow {
+            let _ = s.sprite.SetOpacity(0.0);
             unsafe {
                 let _ = ShowWindow(s.hwnd, SW_HIDE);
             }
@@ -759,49 +872,46 @@ impl Fx {
 
     fn watch_shadow(&mut self) {
         let t = self.shadow_target;
-        if t == 0 {
-            self.hide_shadow();
-            return;
-        }
         let fg = focus::foreground();
-        if fg != t {
-            if eligible(fg) {
-                self.update_shadow(fg, true);
-            } else {
-                self.hide_shadow();
-            }
-            return;
-        }
-        let gone = unsafe { IsIconic(HWND(t as *mut _)).as_bool() } || enumerate::cloaked(t);
-        if gone {
-            self.hide_shadow();
-            return;
-        }
-        if snapshot::frame_rect(t) != Some(self.shadow_rect) {
-            self.update_shadow(t, true);
+        let fg_ok = fg != 0 && fg != t && shadow_eligible(fg);
+        let t_ok = t != 0 && fg == t && shadow_eligible(t);
+        let live_rect = if t_ok { snapshot::frame_rect(t) } else { None };
+        match decide_watch_shadow(t, fg, fg_ok, t_ok, self.shadow_rect, live_rect) {
+            ShadowWatch::Hide => self.hide_shadow(),
+            ShadowWatch::Update(h) => self.update_shadow(h, true),
+            ShadowWatch::Keep => {}
         }
     }
 
     fn on_look_event(&mut self, event: u32, h: isize) {
         match event {
             tracker::EV_FOREGROUND => {
-                if eligible(h) {
+                if shadow_eligible(h) {
                     self.update_shadow(h, true);
                 } else {
                     self.hide_shadow();
                 }
             }
             tracker::EV_LOCATION if h == self.shadow_target => {
-                self.update_shadow(h, false);
-                unsafe {
-                    SetTimer(Some(self.hwnd), T_SHADOW, 120, None);
+                if shadow_eligible(h) {
+                    self.update_shadow(h, false);
+                    unsafe {
+                        SetTimer(Some(self.hwnd), T_SHADOW, 120, None);
+                    }
+                } else {
+                    self.hide_shadow();
                 }
             }
             tracker::EV_MOVESIZE_END if h == self.shadow_target => {
                 self.update_shadow(h, true);
             }
-            tracker::EV_MINIMIZE_START | tracker::EV_DESTROY if h == self.shadow_target => {
-                self.hide_shadow()
+            tracker::EV_MINIMIZE_START
+            | tracker::EV_DESTROY
+            | tracker::EV_HIDE
+            | tracker::EV_CLOAKED
+                if h == self.shadow_target =>
+            {
+                self.hide_shadow();
             }
             _ => {}
         }
@@ -862,21 +972,15 @@ impl Fx {
             return;
         }
         let p = prefs::get();
-        if !p.win_shadow || h == 0 || !eligible(h) {
+        if !p.win_shadow || h == 0 || !shadow_eligible(h) {
             self.hide_shadow();
             return;
         }
-        unsafe {
-            let hw = HWND(h as *mut _);
-            if IsZoomed(hw).as_bool() || IsIconic(hw).as_bool() {
-                self.hide_shadow();
-                return;
-            }
-        }
         let Some((x, y, w, ht)) = snapshot::frame_rect(h) else {
+            self.hide_shadow();
             return;
         };
-        if w < 80 || ht < 60 {
+        if !rect_on_screen(x, y, w, ht) {
             self.hide_shadow();
             return;
         }
@@ -911,6 +1015,10 @@ impl Fx {
                 })?;
                 this.shadow_key = key;
             }
+            if !shadow_eligible(h) {
+                return Err(windows_core::Error::empty());
+            }
+            let _ = sh.sprite.SetOpacity(1.0);
             unsafe {
                 let below = GetWindow(HWND(h as *mut _), GW_HWNDNEXT).unwrap_or(HWND_BOTTOM);
                 let _ = SetWindowPos(
@@ -931,6 +1039,8 @@ impl Fx {
             unsafe {
                 SetTimer(Some(self.hwnd), T_SHADOW_WATCH, 250, None);
             }
+        } else {
+            self.hide_shadow();
         }
     }
 
@@ -952,9 +1062,9 @@ impl Fx {
 
     fn apply_prefs(&mut self) {
         let fg = focus::foreground();
-        if eligible(fg) {
+        if shadow_eligible(fg) {
             self.update_shadow(fg, true);
-        } else if !prefs::get().win_shadow {
+        } else {
             self.hide_shadow();
         }
         unsafe {
@@ -1047,5 +1157,35 @@ unsafe extern "system" fn shadow_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST => LRESULT(-1),
         _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::{decide_watch_shadow, ShadowWatch};
+
+    #[test]
+    fn watch_hides_shadow_when_target_becomes_ineligible_or_vanishes() {
+        let rect = (48, 32, 1600, 900);
+        assert_eq!(
+            decide_watch_shadow(10, 10, false, false, rect, Some(rect)),
+            ShadowWatch::Hide
+        );
+        assert_eq!(
+            decide_watch_shadow(10, 10, false, true, rect, None),
+            ShadowWatch::Hide
+        );
+        assert_eq!(
+            decide_watch_shadow(10, 20, false, false, rect, None),
+            ShadowWatch::Hide
+        );
+        assert_eq!(
+            decide_watch_shadow(10, 20, true, false, rect, None),
+            ShadowWatch::Update(20)
+        );
+        assert_eq!(
+            decide_watch_shadow(10, 10, false, true, rect, Some(rect)),
+            ShadowWatch::Keep
+        );
     }
 }

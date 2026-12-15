@@ -7,8 +7,9 @@ use azr_core::stage::{
     Observed, INTENT_TTL_MS,
 };
 use azr_core::stage::{
-    card_depth, card_turn, dock_click, is_double_click, minimize_route, minimizes_to_park,
-    needs_dock_snapshot, DockClick, MinimizeRoute, MinimizeSource, Stage,
+    card_depth, card_turn, dock_activation_may_minimize, dock_click,
+    dock_click_after_dock_minimize, early_restore_delay_ms, is_double_click, minimize_route,
+    minimizes_to_park, needs_dock_snapshot, DockClick, MinimizeRoute, MinimizeSource, Stage,
 };
 
 #[test]
@@ -837,16 +838,19 @@ fn sequential_swap_sends_the_leaving_app_out_first() {
 }
 
 #[test]
-fn sequential_swap_brings_the_chosen_app_in_after_the_leaving_one() {
+fn switching_apps_overlaps_the_shrink_and_the_fly_in() {
+    // The chosen app starts flying in when the leaving one is halfway shrunk,
+    // not after it has landed.
     let f = swap_schedule(&[Leg::Out, Leg::In], true, BASE);
-    assert_eq!(f[1].delay_ms, f[0].delay_ms + f[0].duration_ms);
+    assert_eq!(f[1].delay_ms, f[0].duration_ms / 2);
     assert!(f[1].delay_ms > 0);
+    assert!(f[1].delay_ms < f[0].delay_ms + f[0].duration_ms);
 }
 
 #[test]
 fn sequential_swap_stays_within_the_time_budget() {
     let f = swap_schedule(&[Leg::Out, Leg::In], true, BASE);
-    assert!(swap_total_ms(&f) as f32 <= BASE as f32 * 1.6 + 1.0);
+    assert_eq!(swap_total_ms(&f), BASE + BASE / 2);
     assert!(swap_total_ms(&f) > BASE);
 }
 
@@ -865,9 +869,9 @@ fn sequential_with_only_leaving_apps_has_no_wait() {
 fn sequential_with_several_leaving_apps_sends_them_together_then_brings_in() {
     let f = swap_schedule(&[Leg::Out, Leg::Out, Leg::In], true, BASE);
     assert_eq!(f[0], f[1]);
-    assert_eq!(f[2].delay_ms, f[0].duration_ms);
+    assert_eq!(f[2].delay_ms, f[0].duration_ms / 2);
     assert_eq!(swap_total_ms(&f), f[2].delay_ms + f[2].duration_ms);
-    assert!(swap_total_ms(&f) as f32 <= BASE as f32 * 1.6 + 1.0);
+    assert!(swap_total_ms(&f) as f32 <= BASE as f32 * 1.5 + 1.0);
 }
 
 #[test]
@@ -1089,17 +1093,6 @@ fn minimizing_again_right_after_bringing_it_back_goes_to_the_queue() {
 }
 
 #[test]
-fn chrome_in_the_queue_never_shows_a_white_live_card() {
-    use azr_core::stage::live_preview_paints;
-    // Chromium stops painting off screen: its live capture is a blank white card.
-    assert!(!live_preview_paints("Chrome_WidgetWin_1"));
-    assert!(!live_preview_paints("Chrome_WidgetWin_0"));
-    // Other apps keep painting while parked.
-    assert!(live_preview_paints("Notepad"));
-    assert!(live_preview_paints("CabinetWClass"));
-}
-
-#[test]
 fn a_white_chrome_card_shows_the_dark_card_instead() {
     use azr_core::stage::shot_looks_blank;
     let white = [250u8, 250, 250];
@@ -1118,4 +1111,106 @@ fn a_white_chrome_card_shows_the_dark_card_instead() {
     }
     assert!(!shot_looks_blank(&explorer));
     assert!(shot_looks_blank(&[]), "no picture at all");
+}
+
+#[test]
+fn third_dock_click_brings_the_app_back_even_during_the_minimize_animation() {
+    // Click 1 sent VS Code down; the 420 ms animation still runs and Windows
+    // still reports the window as the one in front. Click 3 must not minimize
+    // it again, it must bring it up.
+    let raw = dock_click(false, true, false, false);
+    assert_eq!(raw, DockClick::MinimizeToDock);
+    assert_eq!(dock_click_after_dock_minimize(raw, true), DockClick::Open);
+}
+
+#[test]
+fn dock_click_after_dock_minimize_restores() {
+    let raw = dock_click(false, false, true, false);
+    assert_eq!(dock_click_after_dock_minimize(raw, true), DockClick::Open);
+    // Nothing changes for a click that has no Dock minimize behind it.
+    let front = dock_click(false, true, false, false);
+    assert_eq!(
+        dock_click_after_dock_minimize(front, false),
+        DockClick::MinimizeToDock
+    );
+    // A queued app and a settling click keep their own answer.
+    assert_eq!(
+        dock_click_after_dock_minimize(DockClick::BringFromQueue, true),
+        DockClick::BringFromQueue
+    );
+    assert_eq!(
+        dock_click_after_dock_minimize(DockClick::Ignore, true),
+        DockClick::Ignore
+    );
+}
+
+#[test]
+fn only_the_minimize_click_may_send_the_app_down() {
+    assert!(dock_activation_may_minimize(DockClick::MinimizeToDock));
+    assert!(!dock_activation_may_minimize(DockClick::Open));
+    assert!(!dock_activation_may_minimize(DockClick::BringFromQueue));
+}
+
+#[test]
+fn maximized_card_is_restored_under_the_flying_picture() {
+    // A maximized app needs a few frames to repaint at full size: it is put
+    // back while the flying picture still covers the screen, not after it lands.
+    let total = 420;
+    let at = early_restore_delay_ms(true, total).expect("maximized app returns early");
+    assert!(at < total, "before the picture lands");
+    assert!(
+        at >= total / 2,
+        "not before the picture covers most of the screen"
+    );
+    // A normal window keeps today's timing (back after the landing).
+    assert_eq!(early_restore_delay_ms(false, total), None);
+}
+
+#[test]
+fn a_very_short_flight_still_restores_a_maximized_app_in_its_second_half() {
+    assert_eq!(early_restore_delay_ms(true, 100), Some(50));
+    assert_eq!(early_restore_delay_ms(true, 0), None);
+}
+
+// ---- Dock minimize must not bring up the neighbour app ----
+
+#[test]
+fn dock_minimize_does_not_bring_up_the_neighbour_app() {
+    use azr_core::stage::{dock_minimize_echo, DOCK_MINIMIZE_QUIET_MS};
+    // Windows hands focus to the neighbour right after the Dock minimized the
+    // foreground app: that is not the user's choice.
+    assert_eq!(DOCK_MINIMIZE_QUIET_MS, 800);
+    assert!(dock_minimize_echo(Some(0), false, 5_000));
+    assert!(dock_minimize_echo(
+        Some(DOCK_MINIMIZE_QUIET_MS - 1),
+        false,
+        5_000
+    ));
+    // Later, or with no Dock minimize at all, it is a normal switch.
+    assert!(!dock_minimize_echo(
+        Some(DOCK_MINIMIZE_QUIET_MS),
+        false,
+        5_000
+    ));
+    assert!(!dock_minimize_echo(None, false, 5_000));
+    // An Azr action (the user clicked another Dock icon) still counts.
+    assert!(!dock_minimize_echo(Some(100), true, 5_000));
+}
+
+#[test]
+fn a_real_click_on_another_app_right_after_a_dock_minimize_is_honoured() {
+    use azr_core::stage::dock_minimize_echo;
+    // The user clicked another window 300 ms after the Dock minimize: the last
+    // input (50 ms ago) is newer than the minimize, so it is a real switch.
+    assert!(!dock_minimize_echo(Some(300), false, 50));
+    // The click that pressed the Dock icon came before the minimize: still echo.
+    assert!(dock_minimize_echo(Some(300), false, 400));
+}
+
+#[test]
+fn live_captures_wait_only_briefly_after_a_card_lands() {
+    use azr_core::stage::{live_may_start, LIVE_AFTER_FLY_MS};
+    assert_eq!(LIVE_AFTER_FLY_MS, 150);
+    assert!(!live_may_start(false, Some(149)));
+    assert!(live_may_start(false, Some(150)));
 }

@@ -25,7 +25,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Color;
 use windows::UI::Composition::{
-    CompositionDrawingSurface, CompositionStretch, Compositor, ContainerVisual, SpriteVisual,
+    CompositionDrawingSurface, CompositionRoundedRectangleGeometry, CompositionStretch, Compositor,
+    ContainerVisual, SpriteVisual,
 };
 const WM_MOUSELEAVE: u32 = 0x02A3;
 use windows_core::Interface;
@@ -46,7 +47,6 @@ const WM_RADIO: u32 = WM_APP + 131;
 const BTN_DISC: u8 = 20;
 const WM_MEDIA: u32 = WM_APP + 132;
 const WM_PRIVACY: u32 = WM_APP + 134;
-const WM_VALUES: u32 = WM_APP + 133;
 const WM_ENERGY_SAVER: u32 = WM_APP + 136;
 
 type Rect = (f32, f32, f32, f32);
@@ -99,6 +99,7 @@ struct Mod {
     rect: Rect,
     track: Option<Rect>,
     fill: Option<SpriteVisual>,
+    fill_clip: Option<CompositionRoundedRectangleGeometry>,
     thumb: Vec<SpriteVisual>,
     btns: Vec<(Rect, u8)>,
     badge: Rect,
@@ -106,6 +107,8 @@ struct Mod {
     vertical: bool,
     cont: Option<ContainerVisual>,
     energy_body: Option<(ContainerVisual, f32)>,
+    /// Percent label (sprite, right edge x, top y) on a titled Sound/Display row.
+    pct: Option<(SpriteVisual, f32, f32)>,
 }
 
 struct Panel {
@@ -233,6 +236,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
             Some(hi),
             None,
         )?;
+        services::listen(hwnd);
         let (layout, sizes) =
             controls::from_text_sized(&std::fs::read_to_string(layout_file()).unwrap_or_default());
         CC.with(|c| {
@@ -405,6 +409,14 @@ impl Cc {
         self.intro = true;
         self.build();
         self.intro = false;
+        // The first build can read the mixer before it has reported; re-apply
+        // the live values so the Sound knob opens at the current volume.
+        self.update_values();
+        let v = audio::latest();
+        azr_platform::log::line(
+            "cc",
+            &format!("sound frac={} available={}", v.level, v.available),
+        );
         if let Some(p) = &self.panel {
             crate::widgets::set_control_center_area(Some(self.work));
             let _ = p.popup.root().SetOpacity(0.0);
@@ -700,6 +712,29 @@ impl Cc {
         let _ = go();
     }
 
+    /// Right-aligned "42%" in the title row; the surface is cached per text.
+    fn set_pct(&mut self, v: &SpriteVisual, right: f32, y: f32, frac: f32, dpi: f32) {
+        let label = azr_core::hud::slider::percent_label(frac);
+        let Some((s, w, h)) = self.text_surf(&label, (13.0 * dpi).round() as i32, 600, WHITE, 90)
+        else {
+            return;
+        };
+        if let Ok(b) = self.comp.CreateSurfaceBrushWithSurface(&s) {
+            let _ = b.SetStretch(CompositionStretch::None);
+            let _ = v.SetBrush(&b);
+            let _ = v.SetSize(Vector2 {
+                X: w as f32,
+                Y: h as f32,
+            });
+            let _ = v.SetOffset(Vector3 {
+                X: right - w as f32,
+                Y: y,
+                Z: 0.0,
+            });
+            let _ = v.SetOpacity(0.8);
+        }
+    }
+
     fn text(
         &mut self,
         parent: &ContainerVisual,
@@ -784,6 +819,39 @@ impl Cc {
             v.SetClip(&clip)?;
             parent.Children()?.InsertAtTop(&v)?;
             Ok(v)
+        };
+        go().ok()
+    }
+
+    /// The slider fill changes size as the user drags it. Keep its rounded
+    /// clip geometry so `place_slider` can resize the clip with the visual.
+    fn slider_fill(
+        &self,
+        parent: &ContainerVisual,
+        r: Rect,
+        radius: f32,
+        c: Color,
+    ) -> Option<(SpriteVisual, CompositionRoundedRectangleGeometry)> {
+        let go = || -> windows_core::Result<_> {
+            let v = self.comp.CreateSpriteVisual()?;
+            v.SetSize(Vector2 { X: r.2, Y: r.3 })?;
+            v.SetOffset(Vector3 {
+                X: r.0,
+                Y: r.1,
+                Z: 0.0,
+            })?;
+            v.SetBrush(&self.comp.CreateColorBrushWithColor(c)?)?;
+            let geometry = self.comp.CreateRoundedRectangleGeometry()?;
+            geometry.SetSize(Vector2 { X: r.2, Y: r.3 })?;
+            geometry.SetCornerRadius(Vector2 {
+                X: radius,
+                Y: radius,
+            })?;
+            let clip = self.comp.CreateGeometricClip()?;
+            clip.SetGeometry(&geometry)?;
+            v.SetClip(&clip)?;
+            parent.Children()?.InsertAtTop(&v)?;
+            Ok((v, geometry))
         };
         go().ok()
     }
@@ -1240,6 +1308,7 @@ impl Cc {
             rect: r,
             track: None,
             fill: None,
+            fill_clip: None,
             thumb: vec![],
             btns: vec![],
             badge: (r.0 - 6.0 * dpi, r.1 - 6.0 * dpi, 24.0 * dpi, 24.0 * dpi),
@@ -1247,6 +1316,7 @@ impl Cc {
             vertical: false,
             cont: None,
             energy_body: None,
+            pct: None,
         };
         let small = p.w == 1 && p.h == 1;
         match k {
@@ -1292,7 +1362,7 @@ impl Cc {
                 };
                 let (kw, kh) = (KNOB.1 * dpi, KNOB.0 * dpi);
                 let ky = (top + th * (1.0 - frac)).clamp(top + kh / 2.0, top + th - kh / 2.0);
-                let fill = self.rrect(
+                let fill = self.slider_fill(
                     c,
                     (tx, ky, tw, (top + th - ky).max(tw)),
                     tw / 2.0,
@@ -1333,12 +1403,16 @@ impl Cc {
                 }
                 m.thumb = thumb;
                 m.track = Some((tx - 14.0 * dpi, top, tw + 28.0 * dpi, th));
-                m.fill = fill;
+                if let Some((visual, clip)) = fill {
+                    m.fill = Some(visual);
+                    m.fill_clip = Some(clip);
+                }
                 m.vertical = true;
             }
             Kind::Display | Kind::Sound => {
                 let title = prefs::tr(k.title());
                 let titled = p.w >= 3 || p.h >= 2;
+                let mut pct_slot = None;
                 if titled {
                     self.text(
                         c,
@@ -1351,6 +1425,10 @@ impl Cc {
                         r.2 - 40.0 * dpi,
                         0.95,
                     );
+                    if let Ok(v) = self.comp.CreateSpriteVisual() {
+                        let _ = c.Children().and_then(|ch| ch.InsertAtTop(&v));
+                        pct_slot = Some((v, r.0 + r.2 - 20.0 * dpi, r.1 + 12.0 * dpi));
+                    }
                 }
                 let th = 10.0 * dpi;
                 let out = if k == Kind::Sound && r.2 > 250.0 * dpi {
@@ -1394,8 +1472,12 @@ impl Cc {
                     audio::latest().level
                 };
                 let (kw, kh) = (KNOB.0 * dpi, KNOB.1 * dpi);
-                let kx = (tx + tw * frac).clamp(tx + kw / 2.0, tx + tw - kw / 2.0);
-                let fill = self.rrect(
+                let kx = azr_core::hud::slider::knob_center(tx, tw, kw, frac);
+                if let Some((v, right, y)) = &pct_slot {
+                    self.set_pct(v, *right, *y, frac, dpi);
+                }
+                m.pct = pct_slot;
+                let fill = self.slider_fill(
                     c,
                     (tx, ty, (kx - tx).max(th), th),
                     th / 2.0,
@@ -1477,7 +1559,10 @@ impl Cc {
                 }
                 m.thumb = thumb;
                 m.track = Some((tx, ty - 10.0 * dpi, tw, th + 20.0 * dpi));
-                m.fill = fill;
+                if let Some((visual, clip)) = fill {
+                    m.fill = Some(visual);
+                    m.fill_clip = Some(clip);
+                }
             }
             Kind::NowPlaying => {
                 let (title, artist, has, playing) = self.track.clone().unwrap_or_default();
@@ -2096,18 +2181,22 @@ impl Cc {
         let Some(m) = p.mods.get(i) else { return };
         let Some(t) = m.track else { return };
         let frac = if m.vertical {
-            (1.0 - (y - t.1) / t.3).clamp(0.0, 1.0)
+            azr_core::hud::slider::value_at_thumb(y, t.1, t.3, KNOB.0 * p.dpi, true)
         } else {
-            ((x - t.0) / t.2).clamp(0.0, 1.0)
+            azr_core::hud::slider::value_at_thumb(x, t.0, t.2, KNOB.0 * p.dpi, false)
         };
-        if let Some(f) = &m.fill {
+        if let (Some(f), Some(clip)) = (&m.fill, &m.fill_clip) {
             if m.vertical {
-                place_slider_v(f, &m.thumb, t, frac, p.dpi);
+                place_slider_v(f, clip, &m.thumb, t, frac, p.dpi);
             } else {
-                place_slider(f, &m.thumb, t, frac, p.dpi);
+                place_slider(f, clip, &m.thumb, t, frac, p.dpi);
             }
         }
         let kind = m.placed.kind;
+        let (pct, dpi) = (m.pct.clone(), p.dpi);
+        if let Some((v, right, y)) = pct {
+            self.set_pct(&v, right, y, frac, dpi);
+        }
         if commit {
             match kind {
                 Kind::Display => services::set_brightness(frac),
@@ -2416,6 +2505,9 @@ impl Cc {
         };
         let (rect, dpi) = (p.popup.rect, p.dpi);
         self.close();
+        if which == crate::netmenu::Which::Wifi && crate::menubar::open_wifi_panel() {
+            return;
+        }
         let m = pad() as i32;
         crate::netmenu::show(
             &self.comp,
@@ -2919,8 +3011,16 @@ impl Cc {
 
     fn update_values(&mut self) {
         let Some(p) = self.panel.as_ref() else { return };
+        // The system mixer can report the new level a little later than the
+        // pointer. Never let a delayed value notification pull the thumb back
+        // while the user is still dragging it.
+        if p.slider.is_some() {
+            return;
+        }
+        let dpi = p.dpi;
+        let mut labels = Vec::new();
         for m in &p.mods {
-            if let (Some(t), Some(f)) = (m.track, &m.fill) {
+            if let (Some(t), Some(f), Some(clip)) = (m.track, &m.fill, &m.fill_clip) {
                 let frac = if m.placed.kind == Kind::Display {
                     brightness::latest()
                         .map(|v| v as f32 / 100.0)
@@ -2929,17 +3029,24 @@ impl Cc {
                     audio::latest().level
                 };
                 if m.vertical {
-                    place_slider_v(f, &m.thumb, t, frac, p.dpi);
+                    place_slider_v(f, clip, &m.thumb, t, frac, p.dpi);
                 } else {
-                    place_slider(f, &m.thumb, t, frac, p.dpi);
+                    place_slider(f, clip, &m.thumb, t, frac, p.dpi);
+                }
+                if let Some(pc) = &m.pct {
+                    labels.push((pc.clone(), frac));
                 }
             }
+        }
+        for ((v, right, y), frac) in labels {
+            self.set_pct(&v, right, y, frac, dpi);
         }
     }
 }
 
 pub(crate) fn place_slider(
     fill: &SpriteVisual,
+    clip: &CompositionRoundedRectangleGeometry,
     thumb: &[SpriteVisual],
     t: Rect,
     frac: f32,
@@ -2947,12 +3054,22 @@ pub(crate) fn place_slider(
 ) {
     let th = t.3 - 20.0 * dpi;
     let (kw, kh) = (KNOB.0 * dpi, KNOB.1 * dpi);
-    let kx = (t.0 + t.2 * frac).clamp(t.0 + kw / 2.0, t.0 + t.2 - kw / 2.0);
+    let kx = azr_core::hud::slider::knob_center(t.0, t.2, kw, frac);
     let cy = t.1 + t.3 / 2.0;
-    let _ = fill.SetSize(Vector2 {
+    let size = Vector2 {
         X: (kx - t.0).max(th),
         Y: th,
+    };
+    // Re-anchor from the hit track on every pointer update. The hit track has
+    // a 10-DIP vertical pad around the visible rail; leaving the sprite at its
+    // creation offset made the resized geometric clip drift on high-DPI panels.
+    let _ = fill.SetOffset(Vector3 {
+        X: t.0,
+        Y: t.1 + 10.0 * dpi,
+        Z: 0.0,
     });
+    let _ = fill.SetSize(size);
+    let _ = clip.SetSize(size);
     for (j, s) in thumb.iter().enumerate() {
         let inset = [-1.0, 0.0, 1.5].get(j).copied().unwrap_or(0.0) * dpi;
         let _ = s.SetOffset(Vector3 {
@@ -2963,20 +3080,29 @@ pub(crate) fn place_slider(
     }
 }
 
-fn place_slider_v(fill: &SpriteVisual, thumb: &[SpriteVisual], t: Rect, frac: f32, dpi: f32) {
+fn place_slider_v(
+    fill: &SpriteVisual,
+    clip: &CompositionRoundedRectangleGeometry,
+    thumb: &[SpriteVisual],
+    t: Rect,
+    frac: f32,
+    dpi: f32,
+) {
     let tw = t.2 - 28.0 * dpi;
     let (kw, kh) = (KNOB.1 * dpi, KNOB.0 * dpi);
-    let ky = (t.1 + t.3 * (1.0 - frac)).clamp(t.1 + kh / 2.0, t.1 + t.3 - kh / 2.0);
+    let ky = t.1 + kh / 2.0 + (t.3 - kh).max(0.0) * (1.0 - frac.clamp(0.0, 1.0));
     let cx = t.0 + t.2 / 2.0;
     let _ = fill.SetOffset(Vector3 {
         X: cx - tw / 2.0,
         Y: ky,
         Z: 0.0,
     });
-    let _ = fill.SetSize(Vector2 {
+    let size = Vector2 {
         X: tw,
         Y: (t.1 + t.3 - ky).max(tw),
-    });
+    };
+    let _ = fill.SetSize(size);
+    let _ = clip.SetSize(size);
     for (j, s) in thumb.iter().enumerate() {
         let inset = [-1.0, 0.0, 1.5].get(j).copied().unwrap_or(0.0) * dpi;
         let _ = s.SetOffset(Vector3 {
@@ -3146,7 +3272,7 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             });
             LRESULT(0)
         }
-        WM_VALUES => {
+        services::WM_VOLUME | services::WM_BRIGHT => {
             with(|c| c.update_values());
             LRESULT(0)
         }

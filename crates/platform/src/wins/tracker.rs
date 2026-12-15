@@ -4,8 +4,8 @@ use std::sync::{Mutex, MutexGuard};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
-    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
+    GetForegroundWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
+    EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
     EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
     EVENT_SYSTEM_MOVESIZEEND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
@@ -71,6 +71,8 @@ unsafe extern "system" fn callback(
             | EVENT_SYSTEM_MINIMIZESTART
             | EVENT_SYSTEM_MINIMIZEEND
             | EVENT_OBJECT_DESTROY
+            | EVENT_OBJECT_HIDE
+            | EVENT_OBJECT_CLOAKED
             | EVENT_SYSTEM_MOVESIZEEND
             | EVENT_OBJECT_SHOW
             | EVENT_OBJECT_UNCLOAKED
@@ -84,7 +86,7 @@ unsafe extern "system" fn callback(
             f(event, hwnd.0 as isize);
         }
     }
-    if event == EVENT_OBJECT_UNCLOAKED {
+    if matches!(event, EVENT_OBJECT_UNCLOAKED | EVENT_OBJECT_CLOAKED) {
         return;
     }
     if event == EVENT_OBJECT_LOCATIONCHANGE && hwnd != GetForegroundWindow() {
@@ -117,6 +119,7 @@ pub const EV_MOVESIZE_END: u32 = EVENT_SYSTEM_MOVESIZEEND;
 pub const EV_LOCATION: u32 = EVENT_OBJECT_LOCATIONCHANGE;
 pub const EV_SHOW: u32 = EVENT_OBJECT_SHOW;
 pub const EV_HIDE: u32 = EVENT_OBJECT_HIDE;
+pub const EV_CLOAKED: u32 = EVENT_OBJECT_CLOAKED;
 pub const EV_UNCLOAKED: u32 = EVENT_OBJECT_UNCLOAKED;
 
 pub fn install(on_change: fn()) {
@@ -146,6 +149,7 @@ pub fn install(on_change: fn()) {
         EVENT_SYSTEM_FOREGROUND,
         EVENT_SYSTEM_MINIMIZESTART,
         EVENT_SYSTEM_MINIMIZEEND,
+        EVENT_OBJECT_CLOAKED,
         EVENT_OBJECT_UNCLOAKED,
     ] {
         unsafe {

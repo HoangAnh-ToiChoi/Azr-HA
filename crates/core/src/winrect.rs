@@ -107,9 +107,10 @@ pub struct Flight {
 /// Timing of every slide of a swap, in the order of `legs`.
 ///
 /// Together (default): all slides start now and last `base_ms`.
-/// Sequential: leaving apps go first, the arriving one starts when they land.
-/// With both kinds present each half lasts 80% of `base_ms`, so the whole swap
-/// stays at 1.6x the simultaneous one; with only one kind nothing waits.
+/// Sequential: leaving apps go first, the arriving one starts when they are
+/// halfway shrunk. With both kinds present every slide lasts `base_ms` and the
+/// arriving one waits `base_ms / 2`, so the whole swap is 1.5x the simultaneous
+/// one; with only one kind nothing waits.
 pub fn swap_schedule(legs: &[Leg], sequential: bool, base_ms: u32) -> Vec<Flight> {
     let both = legs.contains(&Leg::Out) && legs.contains(&Leg::In);
     if !sequential || !both {
@@ -121,11 +122,11 @@ pub fn swap_schedule(legs: &[Leg], sequential: bool, base_ms: u32) -> Vec<Flight
             })
             .collect();
     }
-    let half = base_ms * 4 / 5;
+    let lead = base_ms / 2;
     legs.iter()
         .map(|l| Flight {
-            delay_ms: if *l == Leg::In { half } else { 0 },
-            duration_ms: half,
+            delay_ms: if *l == Leg::In { lead } else { 0 },
+            duration_ms: base_ms,
         })
         .collect()
 }
@@ -178,6 +179,25 @@ pub fn squeezed_back(
         .collect()
 }
 
+/// Width that must stay on screen for a window to count as "inside".
+pub const OFFSCREEN_MIN_VISIBLE: i32 = 300;
+
+fn visible_width(r: Rect, screen: Rect) -> i32 {
+    (r.2.min(screen.2) - r.0.max(screen.0)).max(0)
+}
+
+fn mostly_inside(r: Rect, screen: Rect) -> bool {
+    let need = OFFSCREEN_MIN_VISIBLE.min((r.2 - r.0).max(1));
+    visible_width(r, screen) >= need
+}
+
+/// A window that was inside the virtual screen and now has less than
+/// [`OFFSCREEN_MIN_VISIBLE`] px of its width in it (diagnostic: who pushes
+/// windows off the edge). Reported once per transition.
+pub fn pushed_off_screen(before: Rect, after: Rect, screen: Rect) -> bool {
+    mostly_inside(before, screen) && !mostly_inside(after, screen)
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -227,5 +247,64 @@ mod tests {
             screen_to_workspace(workspace_to_screen(r, work, mon), work, mon),
             r
         );
+    }
+
+    #[test]
+    fn a_window_pushed_mostly_off_the_left_edge_is_reported() {
+        let screen = (0, 0, 2560, 1440);
+        let before = (100, 100, 1500, 900);
+        let after = (-1300, 100, 100, 900);
+        assert!(pushed_off_screen(before, after, screen));
+    }
+
+    #[test]
+    fn a_window_pushed_mostly_off_the_right_edge_is_reported() {
+        let screen = (0, 0, 2560, 1440);
+        assert!(pushed_off_screen(
+            (1000, 100, 2000, 900),
+            (2400, 100, 3400, 900),
+            screen
+        ));
+    }
+
+    #[test]
+    fn a_window_that_was_already_off_screen_is_not_reported_again() {
+        let screen = (0, 0, 2560, 1440);
+        assert!(!pushed_off_screen(
+            (-1300, 100, 100, 900),
+            (-1400, 100, 0, 900),
+            screen
+        ));
+    }
+
+    #[test]
+    fn a_window_moved_between_monitors_is_not_reported() {
+        // Left monitor at negative x is part of the virtual screen.
+        let virtual_screen = (-1920, 0, 2560, 1440);
+        assert!(!pushed_off_screen(
+            (100, 100, 1500, 900),
+            (-1800, 100, -400, 900),
+            virtual_screen
+        ));
+    }
+
+    #[test]
+    fn a_window_pushed_past_the_left_monitor_is_reported() {
+        let virtual_screen = (-1920, 0, 2560, 1440);
+        assert!(pushed_off_screen(
+            (-1800, 100, -400, 900),
+            (-3100, 100, -1700, 900),
+            virtual_screen
+        ));
+    }
+
+    #[test]
+    fn a_small_window_that_fits_is_not_reported_while_inside() {
+        let screen = (0, 0, 2560, 1440);
+        assert!(!pushed_off_screen(
+            (100, 100, 400, 400),
+            (110, 100, 410, 400),
+            screen
+        ));
     }
 }

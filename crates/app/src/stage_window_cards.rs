@@ -27,13 +27,13 @@ impl St {
             return own;
         }
         let app = key_of(&w.path);
-        let others = wins.iter().any(|o| {
-            o.hwnd != w.hwnd
-                && key_of(&o.path) == app
-                && !focus::is_minimized(o.hwnd)
-                && !park::is_parked(o.hwnd)
-                && !self.parked.iter().any(|(p, _)| p.hwnd == o.hwnd)
-        });
+        // Keep sibling windows as separate cards even when Windows has already
+        // started minimizing them. `on_minimize` can run after several Chrome
+        // windows have all become iconic; filtering minimized/parked siblings
+        // here made every event fall back to the shared executable key.
+        let others = wins
+            .iter()
+            .any(|o| o.hwnd != w.hwnd && key_of(&o.path) == app);
         minimize_key(
             &app,
             w.hwnd,

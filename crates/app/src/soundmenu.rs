@@ -13,7 +13,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Color;
 use windows::UI::Composition::{
-    CompositionDrawingSurface, CompositionStretch, Compositor, ContainerVisual, SpriteVisual,
+    CompositionDrawingSurface, CompositionRoundedRectangleGeometry, CompositionStretch, Compositor,
+    ContainerVisual, SpriteVisual,
 };
 use windows_numerics::{Vector2, Vector3};
 
@@ -86,6 +87,7 @@ struct Slider {
     target: VolumeTarget,
     track: Rect,
     fill: SpriteVisual,
+    fill_clip: CompositionRoundedRectangleGeometry,
     thumb: Vec<SpriteVisual>,
 }
 
@@ -129,6 +131,13 @@ fn with<R>(f: impl FnOnce(&mut SoundMenu) -> R) -> Option<R> {
     SOUND.with(|cell| cell.borrow_mut().as_mut().map(f))
 }
 
+fn output_symbol(name: &str) -> Sym {
+    match azr_core::controls::output_icon(name) {
+        azr_core::controls::OutputIcon::Headphones => Sym::Headphones,
+        azr_core::controls::OutputIcon::Speaker => Sym::SpeakerWave,
+    }
+}
+
 pub fn close(back_to_panel: bool) {
     let result = with(|s| {
         if s.closing || !s.popup.is_visible() {
@@ -140,6 +149,7 @@ pub fn close(back_to_panel: bool) {
         let hwnd = s.popup.hwnd;
         azr_platform::input::end_dismiss_for(hwnd.0 as isize, WM_SOUND_CLOSE);
         s.mixer = None;
+        services::unlisten(hwnd);
         let center = Vector3 {
             X: s.popup.rect.2 as f32 / 2.0,
             Y: 0.0,
@@ -167,6 +177,7 @@ pub fn close(back_to_panel: bool) {
 }
 
 fn finish_close(hwnd: HWND) {
+    services::unlisten(hwnd);
     let back = with(|s| {
         s.popup.hide();
         s.closing = false;
@@ -282,6 +293,7 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
             return false;
         }
         let handle = hwnd.0 as isize;
+        services::listen(hwnd);
         s.mixer = Some(audio::spawn_mixer(move || unsafe {
             let _ = PostMessageW(
                 Some(HWND(handle as *mut _)),
@@ -352,6 +364,47 @@ impl SoundMenu {
         v.SetClip(&clip).ok()?;
         parent.Children().ok()?.InsertAtTop(&v).ok()?;
         Some(v)
+    }
+
+    fn slider_fill(
+        &self,
+        parent: &ContainerVisual,
+        r: Rect,
+        radius: f32,
+    ) -> Option<(SpriteVisual, CompositionRoundedRectangleGeometry)> {
+        let v = self.comp.CreateSpriteVisual().ok()?;
+        v.SetBrush(
+            &self
+                .comp
+                .CreateColorBrushWithColor(Color {
+                    A: 240,
+                    R: self.ink[0],
+                    G: self.ink[1],
+                    B: self.ink[2],
+                })
+                .ok()?,
+        )
+        .ok()?;
+        v.SetSize(Vector2 { X: r.2, Y: r.3 }).ok()?;
+        v.SetOffset(Vector3 {
+            X: r.0,
+            Y: r.1,
+            Z: 0.0,
+        })
+        .ok()?;
+        let geometry = self.comp.CreateRoundedRectangleGeometry().ok()?;
+        geometry.SetSize(Vector2 { X: r.2, Y: r.3 }).ok()?;
+        geometry
+            .SetCornerRadius(Vector2 {
+                X: radius,
+                Y: radius,
+            })
+            .ok()?;
+        let clip = self.comp.CreateGeometricClip().ok()?;
+        clip.SetGeometry(&geometry).ok()?;
+        v.SetClip(&clip).ok()?;
+        parent.Children().ok()?.InsertAtTop(&v).ok()?;
+        Some((v, geometry))
     }
 
     fn image(&self, parent: &ContainerVisual, surface: &CompositionDrawingSurface, r: Rect) {
@@ -435,7 +488,7 @@ impl SoundMenu {
         let y = track.1 + (track.3 - th) / 2.0;
         let r = (track.0, y, track.2, th);
         let _ = self.shape(parent, r, th / 2.0, 45, self.ink);
-        let Some(fill) = self.shape(parent, r, th / 2.0, 240, self.ink) else {
+        let Some((fill, fill_clip)) = self.slider_fill(parent, r, th / 2.0) else {
             return;
         };
         let (kw, kh) = (cc::KNOB.0 * s, cc::KNOB.1 * s);
@@ -454,11 +507,12 @@ impl SoundMenu {
                 )
             })
             .collect();
-        cc::place_slider(&fill, &thumb, track, level, s);
+        cc::place_slider(&fill, &fill_clip, &thumb, track, level, s);
         self.sliders.push(Slider {
             target,
             track,
             fill,
+            fill_clip,
             thumb,
         });
     }
@@ -542,7 +596,7 @@ impl SoundMenu {
         let _ = self.shape(&root, card, 17.0 * s, 27, self.ink);
         self.symbol(
             &root,
-            Sym::Headphones,
+            output_symbol(&current),
             (pad + 13.0 * s, 65.0 * s, 23.0 * s, 23.0 * s),
         );
         self.text(
@@ -694,7 +748,7 @@ impl SoundMenu {
                 );
                 self.symbol(
                     &list,
-                    Sym::Headphones,
+                    output_symbol(&output.name),
                     (pad + 12.0 * s, y + 11.0 * s, 19.0 * s, 19.0 * s),
                 );
                 self.text(
@@ -822,16 +876,17 @@ impl SoundMenu {
 
     fn set_slider(&mut self, index: usize, x: f32) {
         let slider = &self.sliders[index];
-        let edge = cc::KNOB.0 * self.scale / 2.0;
-        let dx = x - slider.track.0;
-        let level = if dx <= edge {
-            0.0
-        } else if dx >= slider.track.2 - edge {
-            1.0
-        } else {
-            dx / slider.track.2
-        };
-        cc::place_slider(&slider.fill, &slider.thumb, slider.track, level, self.scale);
+        let half = cc::KNOB.0 * self.scale / 2.0;
+        let travel = (slider.track.2 - half * 2.0).max(1.0);
+        let level = ((x - slider.track.0 - half) / travel).clamp(0.0, 1.0);
+        cc::place_slider(
+            &slider.fill,
+            &slider.fill_clip,
+            &slider.thumb,
+            slider.track,
+            level,
+            self.scale,
+        );
         match slider.target {
             VolumeTarget::Device => {
                 self.master.level = level;
@@ -960,6 +1015,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let master = audio::latest();
                 if s.snapshot.as_ref() != Some(&snapshot) || s.master != master {
                     s.snapshot = Some(snapshot);
+                    s.master = master;
+                    s.render();
+                }
+            });
+        }
+        services::WM_VOLUME => {
+            with(|s| {
+                let master = audio::latest();
+                if s.active.is_none() && !s.closing && s.master != master {
                     s.master = master;
                     s.render();
                 }

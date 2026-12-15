@@ -128,7 +128,15 @@ pub mod gamemode;
 pub fn poll() {
     display_guard::tick();
     let candidate = focus::foreground();
-    let geometry = overlap::foreground_fullscreen(candidate);
+    // Read the foreground class once and reuse one overlap/monitor pass for
+    // fullscreen geometry, game sizing, browser classification and monitor.
+    let class = if candidate != 0 {
+        azr_platform::wins::enumerate::class_of_window(candidate)
+    } else {
+        String::new()
+    };
+    let foreground = overlap::foreground_status(candidate, &class);
+    let geometry = foreground.is_some_and(|window| window.fullscreen);
     let (d3d, busy) = match unsafe { SHQueryUserNotificationState() } {
         Ok(s) => (s == QUNS_RUNNING_D3D_FULL_SCREEN, s == QUNS_BUSY),
         Err(_) => (false, false),
@@ -148,11 +156,6 @@ pub fn poll() {
     // The fullscreen machine sees them as nothing in front. A browser is never
     // the game either (Windows' D3D flag lags after Alt+Tab to Chrome), but
     // keeps its geometry so a fullscreen video is still seen.
-    let class = if candidate != 0 {
-        azr_platform::wins::enumerate::class_of_window(candidate)
-    } else {
-        String::new()
-    };
     let shell = candidate != 0 && {
         // Only a CoreWindow needs the exe (Start vs a Game Pass game).
         let exe = if class == "Windows.UI.Core.CoreWindow" {
@@ -171,16 +174,30 @@ pub fn poll() {
     } else {
         (pid, geometry, d3d, busy)
     };
-    let exclusive_candidate = (d3d || busy) && overlap::foreground_exclusive_candidate(candidate);
+    let exclusive_candidate =
+        (d3d || busy) && foreground.is_some_and(|window| window.exclusive_candidate);
     let monitor = if candidate != 0 {
-        unsafe { MonitorFromWindow(HWND(candidate as *mut _), MONITOR_DEFAULTTONULL).0 as isize }
+        foreground.map_or_else(
+            || unsafe {
+                MonitorFromWindow(HWND(candidate as *mut _), MONITOR_DEFAULTTONULL).0 as isize
+            },
+            |window| window.monitor,
+        )
     } else {
         0
     };
     let own_pid = std::process::id();
-    let zoomed = overlap::foreground_zoomed(candidate);
-    let browser = overlap::foreground_is_browser(candidate);
-    gamemode::tick(candidate, ACTIVE_GAME_PID.load(Ordering::Relaxed), d3d);
+    let zoomed = foreground.map_or_else(
+        || overlap::foreground_zoomed(candidate),
+        |window| window.zoomed,
+    );
+    let browser = overlap::browser_class(&class);
+    gamemode::tick(
+        candidate,
+        ACTIVE_GAME_PID.load(Ordering::Relaxed),
+        d3d,
+        &class,
+    );
     let tracked = STATE
         .lock()
         .map(|g| g.as_ref().map_or(0, |s| s.tracked_pid()))
@@ -240,4 +257,22 @@ pub fn poll() {
     if mon == 0 || (prev_mode == Mode::ExclusiveGame && mode != Mode::ExclusiveGame) {
         crate::topmost::raise_if_pending();
     }
+}
+
+/// Must the volume popup and keys stay with Windows? Like `game_in_front`,
+/// but a browser or Electron window covering the screen is video, not a game.
+pub fn game_blocks_hud() -> bool {
+    let front = focus::foreground();
+    if front == 0 || crate::topmost::is_own_window(front) {
+        return exclusive();
+    }
+    let class = azr_platform::wins::enumerate::class_of_window(front);
+    let covers = !matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
+        && azr_platform::wins::overlap::primary_fullscreen(front);
+    azr_core::hud::keys::game_keeps_windows_popup(
+        exclusive(),
+        is_game_window(front),
+        covers,
+        &class,
+    )
 }

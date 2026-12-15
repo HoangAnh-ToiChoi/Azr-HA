@@ -195,9 +195,6 @@ enum Action {
     HotAction(usize, azr_core::settings::HotAction),
     StageOn,
     SwitcherOn,
-    StageFlag(u8),
-    StageRight(bool),
-    StageIcons(u8),
     HideIcons,
     DockPlates,
     DockSurface(u8),
@@ -224,20 +221,20 @@ enum Action {
     Slider(u8, f32, f32),
     MenuLogoPick,
     LaunchpadKey(u8),
-    StageScreenApps(u8),
-    StageMinQueue(bool),
-    StageWindowAlone(bool),
-    StageOverflowDock(bool),
     GlanceMedia(bool),
-    StageSequential(bool),
     HudCustom,
+    UpdateNotice,
     WinACc,
     WinVAzr,
     HideSnapBar,
     CcStyle(u8),
+    StagePreview(u8),
+    StageFlag(u8),
+    StageRight(bool),
+    StageIcons(u8),
+    StageScreenApps(u8),
+    StageOverflowDock(bool),
     StageTilt,
-    StageLive,
-    AdminGames,
     LaunchpadIcon(u8),
     MenuLogoMode(u8),
     MenuLogoReset,
@@ -2259,6 +2256,11 @@ impl Win {
                                 Action::HudCustom,
                             ),
                             RowDef::Toggle(
+                                prefs::tr("Azr update notifications"),
+                                s.azr_update_notice,
+                                Action::UpdateNotice,
+                            ),
+                            RowDef::Toggle(
                                 prefs::tr("Win+A opens Control Center"),
                                 s.win_a_cc,
                                 Action::WinACc,
@@ -2494,11 +2496,6 @@ impl Win {
                             s.overview_alt_tab,
                             Action::SwitcherOn,
                         ),
-                        RowDef::Toggle(
-                            prefs::tr("Switch back into games run as administrator"),
-                            s.admin_games,
-                            Action::AdminGames,
-                        ),
                     ];
                     rows.extend(self.shortcut_help_row());
                     rows
@@ -2521,25 +2518,6 @@ impl Win {
                             s.stage_screen_apps.clamp(1, 3) as usize - 1,
                         ),
                         RowDef::Segments(
-                            prefs::tr("Minimize button sends the app to"),
-                            vec![
-                                (prefs::tr("Dock"), Action::StageMinQueue(false)),
-                                (prefs::tr("Right queue"), Action::StageMinQueue(true)),
-                            ],
-                            s.stage_minimize_to_queue as usize,
-                        ),
-                        RowDef::Segments(
-                            prefs::tr("Minimizing one of several windows"),
-                            vec![
-                                (prefs::tr("The whole app"), Action::StageWindowAlone(false)),
-                                (
-                                    prefs::tr("Only that window"),
-                                    Action::StageWindowAlone(true),
-                                ),
-                            ],
-                            s.stage_minimize_window_alone as usize,
-                        ),
-                        RowDef::Segments(
                             prefs::tr("When the queue is full"),
                             vec![
                                 (
@@ -2553,31 +2531,10 @@ impl Win {
                             ],
                             s.stage_overflow_to_dock as usize,
                         ),
-                        RowDef::Segments(
-                            prefs::tr("Switch animation"),
-                            vec![
-                                (prefs::tr("Together"), Action::StageSequential(false)),
-                                (
-                                    prefs::tr("One after another"),
-                                    Action::StageSequential(true),
-                                ),
-                            ],
-                            s.stage_sequential as usize,
-                        ),
-                        RowDef::Toggle(
-                            prefs::tr("Click wallpaper to hide all windows"),
-                            s.stage_desktop_click,
-                            Action::StageFlag(1),
-                        ),
                         RowDef::Toggle(
                             prefs::tr("Pause media of background apps"),
                             s.stage_media,
                             Action::StageFlag(2),
-                        ),
-                        RowDef::Toggle(
-                            prefs::tr("Pause window manager while gaming"),
-                            s.game_mode_pause_stage,
-                            Action::StageFlag(4),
                         ),
                     ],
                 ),
@@ -2594,10 +2551,14 @@ impl Win {
                             s.stage_tilt,
                             Action::StageTilt,
                         ),
-                        RowDef::Toggle(
-                            prefs::tr("Live previews in the queue"),
-                            s.stage_live,
-                            Action::StageLive,
+                        RowDef::Segments(
+                            prefs::tr("Stage window thumbnail mode"),
+                            vec![
+                                (prefs::tr("No image"), Action::StagePreview(0)),
+                                (prefs::tr("Static image"), Action::StagePreview(1)),
+                                (prefs::tr("Live preview"), Action::StagePreview(2)),
+                            ],
+                            s.stage_preview_mode.index(),
                         ),
                         RowDef::Segments(
                             prefs::tr("Window list position"),
@@ -3997,24 +3958,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Action::SwitcherOn) => {
                     prefs::update(|s| s.overview_alt_tab = !s.overview_alt_tab)
                 }
-                Some(Action::StageFlag(k)) => prefs::update(|s| match k {
-                    1 => s.stage_desktop_click = !s.stage_desktop_click,
-                    2 => s.stage_media = !s.stage_media,
-                    4 => s.game_mode_pause_stage = !s.game_mode_pause_stage,
-                    _ => s.stage_titles = !s.stage_titles,
-                }),
-                Some(Action::StageRight(r)) => prefs::update(|s| s.stage_right = r),
-                Some(Action::StageScreenApps(n)) => prefs::update(|s| s.stage_screen_apps = n),
-                Some(Action::StageMinQueue(b)) => prefs::update(|s| s.stage_minimize_to_queue = b),
-                Some(Action::StageWindowAlone(b)) => {
-                    prefs::update(|s| s.stage_minimize_window_alone = b)
-                }
-                Some(Action::StageOverflowDock(b)) => {
-                    prefs::update(|s| s.stage_overflow_to_dock = b)
-                }
                 Some(Action::GlanceMedia(b)) => prefs::update(|s| s.notch_glance_media = b),
-                Some(Action::StageSequential(b)) => prefs::update(|s| s.stage_sequential = b),
                 Some(Action::HudCustom) => prefs::update(|s| s.hud_custom = !s.hud_custom),
+                Some(Action::UpdateNotice) => {
+                    prefs::update(|s| s.azr_update_notice = !s.azr_update_notice)
+                }
                 Some(Action::WinACc) => prefs::update(|s| s.win_a_cc = !s.win_a_cc),
                 Some(Action::HideSnapBar) => {
                     prefs::update(|s| s.hide_snap_bar = !s.hide_snap_bar);
@@ -4026,10 +3974,38 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     s.clipboard_history |= s.win_v_azr;
                 }),
                 Some(Action::CcStyle(v)) => prefs::update(|s| s.cc_style = v),
+                Some(Action::StageFlag(k)) => prefs::update(|s| match k {
+                    2 => s.stage_media = !s.stage_media,
+                    _ => s.stage_titles = !s.stage_titles,
+                }),
+                Some(Action::StageRight(right)) => prefs::update(|s| s.stage_right = right),
+                Some(Action::StageScreenApps(n)) => prefs::update(|s| s.stage_screen_apps = n),
+                Some(Action::StageOverflowDock(to_dock)) => {
+                    prefs::update(|s| s.stage_overflow_to_dock = to_dock)
+                }
                 Some(Action::StageTilt) => prefs::update(|s| s.stage_tilt = !s.stage_tilt),
-                Some(Action::StageLive) => prefs::update(|s| s.stage_live = !s.stage_live),
-                Some(Action::AdminGames) => prefs::update(|s| s.admin_games = !s.admin_games),
-                Some(Action::StageIcons(m)) => prefs::update(|s| s.stage_icons = m),
+                Some(Action::StageIcons(mode)) => prefs::update(|s| s.stage_icons = mode),
+                Some(Action::StagePreview(mode)) => {
+                    let next = match mode {
+                        0 => azr_core::settings::StagePreviewMode::None,
+                        1 => azr_core::settings::StagePreviewMode::Static,
+                        _ => azr_core::settings::StagePreviewMode::HoverLive,
+                    };
+                    let current = prefs::get().stage_preview_mode;
+                    let allow_live = next != azr_core::settings::StagePreviewMode::HoverLive
+                        || current == azr_core::settings::StagePreviewMode::HoverLive
+                        || MessageBoxW(
+                            Some(hwnd),
+                            &windows::core::HSTRING::from(prefs::tr(
+                                "Live preview may use more CPU, RAM, and GPU. If your PC feels slow or freezes, switch to Static image or lower the settings.",
+                            )),
+                            &windows::core::HSTRING::from(prefs::tr("Live preview")),
+                            MB_OKCANCEL | MB_ICONINFORMATION | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+                        ) == IDOK;
+                    if allow_live {
+                        prefs::update(|s| s.stage_preview_mode = next);
+                    }
+                }
                 Some(Action::MacKeys) => prefs::update(|s| s.mac_shortcuts = !s.mac_shortcuts),
                 Some(Action::Accent(i)) => prefs::update(|s| s.accent = i),
                 Some(Action::IconStyle(m)) => prefs::update(|s| {

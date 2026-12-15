@@ -20,6 +20,25 @@ const MIN_SETTLE_MS: u32 = 32;
 // otherwise minimize -> queue -> Dock -> queue loops forever.
 const OWN_MIN_TTL: Duration = Duration::from_millis(azr_core::stage::MINIMIZE_ECHO_MS);
 
+/// A new minimize must wait until both the current slide and foreground handoff
+/// are complete; otherwise apply() retires the current fly early.
+fn minimize_must_wait(flying: bool, foreground_handoff: bool) -> bool {
+    flying || foreground_handoff
+}
+
+#[cfg(test)]
+mod minimize_flight_tests {
+    use super::minimize_must_wait;
+
+    #[test]
+    fn rapid_minimizes_wait_for_each_active_flight_and_handoff() {
+        assert!(minimize_must_wait(true, false));
+        assert!(minimize_must_wait(false, true));
+        assert!(minimize_must_wait(true, true));
+        assert!(!minimize_must_wait(false, false));
+    }
+}
+
 /// Minimize bookkeeping kept in `St`.
 pub(super) struct MinState {
     /// Minimize events waiting for [`MIN_SETTLE_MS`].
@@ -28,6 +47,10 @@ pub(super) struct MinState {
     pub(super) outs: Vec<(String, Rect)>,
     /// Windows Azr minimized itself (queue overflow); their event is not a user minimize.
     pub(super) own: Vec<(isize, Instant)>,
+    /// Windows restored while Stage classifies whether a minimize should enter the queue.
+    pub(super) restored_early: Vec<isize>,
+    /// Minimize commands held by the CBT hook while Stage classifies them.
+    pub(super) blocked: Vec<isize>,
     /// Snapshot requests started at EVENT_SYSTEM_MINIMIZESTART.
     pub(super) capture_pending: std::collections::HashMap<isize, String>,
     /// Snapshots completed before the window was parked, keyed by HWND.
@@ -43,6 +66,8 @@ impl Default for MinState {
             pending: Vec::new(),
             outs: Vec::new(),
             own: Vec::new(),
+            restored_early: Vec::new(),
+            blocked: Vec::new(),
             capture_pending: std::collections::HashMap::new(),
             pre_shots: std::collections::HashMap::new(),
             to_park: Vec::new(),
@@ -54,7 +79,21 @@ impl Default for MinState {
 pub(super) fn on_message(hwnd: isize) -> LRESULT {
     with(|s| {
         if s.active {
-            s.queue_minimize(hwnd);
+            s.queue_minimize(hwnd, false);
+        }
+    });
+    LRESULT(0)
+}
+
+/// A global CBT hook held the minimize command before Windows changed the
+/// window state. Queue it using Stage's normal path; declined requests are
+/// completed as real minimizes.
+pub(super) fn on_cbt_minimize(hwnd: isize) -> LRESULT {
+    with(|s| {
+        if s.active {
+            s.queue_minimize(hwnd, true);
+        } else {
+            s.complete_minimize(hwnd);
         }
     });
     LRESULT(0)
@@ -105,6 +144,23 @@ pub(super) fn on_timer(ctl: HWND) {
 }
 
 impl St {
+    pub(super) fn complete_minimize(&mut self, hwnd: isize) {
+        if focus::is_minimized(hwnd) {
+            return;
+        }
+        let hook_ready = self
+            .cbt_hook
+            .as_ref()
+            .is_none_or(|hook| hook.allow_next_minimize(hwnd));
+        if !hook_ready {
+            log::line("stage", "CBT bypass table full; disabling minimize hook");
+            self.cbt_hook.take();
+        }
+        unsafe {
+            let _ = ShowWindow(HWND(hwnd as *mut _), SW_MINIMIZE);
+        }
+    }
+
     /// Asks the model, with the settings read now, what switching to `app` changes.
     /// `hwnd` is the window that came to the front.
     pub(super) fn focus_model(&mut self, app: &str, running: &[String], hwnd: isize) -> Change {
@@ -295,25 +351,25 @@ impl St {
     }
 
     /// The minimize button sends the window's app to the front of the queue.
-    fn on_minimize(&mut self, hwnd: isize) {
+    fn on_minimize(&mut self, hwnd: isize) -> bool {
         let _span = crate::stall::Span::new("on_minimize");
         if !prefs::get().stage_minimize_to_queue
             || crate::fullscreen::on_selected()
             || super::paused()
             || is_own(hwnd)
         {
-            return;
+            return false;
         }
         let wins = {
             let _s = crate::stall::Span::new("stage_windows");
             stage_windows()
         };
         let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) else {
-            return;
+            return false;
         };
         let app = self.minimize_card(w, &wins);
         if app.is_empty() || excluded(&app) || self.refused.iter().any(|r| r == app_of(&app)) {
-            return;
+            return false;
         }
         let running = running_apps(&wins, &self.refused, &self.model.split_windows());
         self.model.prune(&running);
@@ -322,7 +378,9 @@ impl St {
         self.model.overflow_to_dock = prefs::get().stage_overflow_to_dock;
         self.quiet = false;
         // Whatever happens next, this window's own echo events must not re-enter.
-        self.min.own.push((hwnd, Instant::now()));
+        if !self.min.own.iter().any(|(owned, _)| *owned == hwnd) {
+            self.min.own.push((hwnd, Instant::now()));
+        }
         if let Some(bitmap) = self.min.pre_shots.remove(&hwnd) {
             self.shots.insert(app.clone(), bitmap);
         }
@@ -338,25 +396,30 @@ impl St {
                 .iter()
                 .any(|group| group.iter().any(|queued| queued == &app));
             if already_queued {
-                self.min.to_park.push((hwnd, app));
+                if !self.min.to_park.iter().any(|(queued, _)| *queued == hwnd) {
+                    self.min.to_park.push((hwnd, app));
+                }
                 unsafe {
                     SetTimer(Some(self.ctl), T_MIN, 1, None);
                 }
             }
-            return;
+            return already_queued;
         }
         self.finish_fly();
         let Some(outs) = self.slide_start(hwnd, &app) else {
             self.model = before;
-            return;
+            return false;
         };
         self.min.outs = outs;
         self.apply(ch, &wins, 0);
         // Park right after this message, once the fly is on screen.
-        self.min.to_park.push((hwnd, app));
+        if !self.min.to_park.iter().any(|(queued, _)| *queued == hwnd) {
+            self.min.to_park.push((hwnd, app));
+        }
         unsafe {
             SetTimer(Some(self.ctl), T_MIN, 1, None);
         }
+        true
     }
 
     /// Parks the windows whose fly started on the previous message. A window
@@ -396,15 +459,42 @@ impl St {
         }
     }
 
+    /// Forget parks that were refused long enough ago (`rules::refusal_active`).
+    fn expire_refusals(&mut self) {
+        self.refused_at
+            .retain(|(_, t)| rules::refusal_active(t.elapsed().as_millis() as u64));
+        let keep = &self.refused_at;
+        self.refused.retain(|a| keep.iter().any(|(k, _)| k == a));
+    }
+
     fn finish_parks(&mut self, done: Vec<(isize, String, Option<park::Parked>)>) {
         let mut refused = false;
         for (hwnd, app, p) in done {
             match p {
                 // Brought back (queue card, Dock) before the worker finished:
                 // put it straight back on screen instead of hiding it.
-                Some(p) if self.model.on_screen(&app) => {
-                    winops::send(self.ctl.0 as isize, winops::Op::Unpark(self.landing(&p)));
-                    self.min.own.retain(|(w, _)| *w != hwnd);
+                // A split window card can share its executable key with a
+                // sibling that is still on screen. `on_screen` deliberately
+                // treats that card as on-screen after it rejoins the app, so
+                // an explicit queued-card check must win while this park is
+                // completing; otherwise minimizing one Chrome window
+                // immediately unparks it because another Chrome window stays
+                // visible.
+                Some(p)
+                    if self.model.on_screen(&app)
+                        && !self.model.strip.iter().any(|group| group.contains(&app)) =>
+                {
+                    let showing = self.fly.as_ref().map(|f| f.show.as_slice());
+                    if incoming_flight(showing, &app) {
+                        // A queued app can be clicked before its original park
+                        // operation returns. Keep that late result parked until
+                        // the fly-in finishes; otherwise its real HWND appears
+                        // under the moving cards and sticks out of the flight.
+                        self.keep_parked(p, &app);
+                    } else {
+                        winops::send(self.ctl.0 as isize, winops::Op::Unpark(self.landing(&p)));
+                        self.min.own.retain(|(w, _)| *w != hwnd);
+                    }
                 }
                 Some(p) => self.keep_parked(p, &app),
                 None => {
@@ -416,6 +506,8 @@ impl St {
                     if !self.refused.contains(&app) {
                         self.refused.push(app.clone());
                     }
+                    self.refused_at.retain(|(a, _)| *a != app);
+                    self.refused_at.push((app.clone(), Instant::now()));
                     refused = true;
                 }
             }
@@ -441,11 +533,15 @@ impl St {
     }
 
     /// Minimize events wait [`MIN_SETTLE_MS`] so a Win+M burst is seen whole.
-    fn queue_minimize(&mut self, hwnd: isize) {
+    fn queue_minimize(&mut self, hwnd: isize, blocked: bool) {
+        self.expire_refusals();
         // A fullscreen game's minimize event can arrive while Windows is
         // switching display modes and the fullscreen monitor latch is settling.
         // Never send that game through Stage's minimize-to-queue path.
         if crate::fullscreen::is_game_window(hwnd) || super::paused() {
+            if blocked {
+                self.complete_minimize(hwnd);
+            }
             return;
         }
         self.min.own.retain(|(_, t)| t.elapsed() < OWN_MIN_TTL);
@@ -456,6 +552,9 @@ impl St {
             .find(|&&(w, _)| w == hwnd)
             .map(|(_, t)| t.elapsed().as_millis() as u64);
         if minimize_is_echo(handled, false) {
+            if blocked {
+                self.complete_minimize(hwnd);
+            }
             return;
         }
         let source = if crate::minimize_source::from_dock(hwnd) {
@@ -469,39 +568,71 @@ impl St {
                 // Dock-made minimize: stays a plain minimize, echoes are ignored.
                 self.min.own.push((hwnd, Instant::now()));
             }
+            if blocked {
+                self.complete_minimize(hwnd);
+            }
             return;
+        }
+        // Only undo the minimize after confirming Stage can own this window.
+        // Windows must keep its normal minimize behavior for excluded windows.
+        let wins = stage_windows();
+        let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) else {
+            if blocked {
+                self.complete_minimize(hwnd);
+            }
+            return;
+        };
+        let app = self.minimize_card(w, &wins);
+        if app.is_empty()
+            || excluded(&app)
+            || is_own(hwnd)
+            || self.refused.iter().any(|r| r == app_of(&app))
+        {
+            if blocked {
+                self.complete_minimize(hwnd);
+            }
+            return;
+        }
+        if blocked {
+            if !self.min.blocked.contains(&hwnd) {
+                self.min.blocked.push(hwnd);
+            }
+        } else if !self.min.restored_early.contains(&hwnd) {
+            winops::send(self.ctl.0 as isize, winops::Op::RestoreMinimized(hwnd));
+            self.min.restored_early.push(hwnd);
         }
         // Capture before Windows finishes minimizing the window. The worker
         // keeps PrintWindow off the Stage message loop, avoiding a UI hitch.
-        if !self.min.capture_pending.contains_key(&hwnd) {
-            let wins = stage_windows();
-            if let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) {
-                // Filed under the card the window goes to (`<app>#<hwnd>` for a
-                // window card), so a picture landing after the park is kept.
-                let app = self.minimize_card(w, &wins);
-                if !app.is_empty()
-                    && !excluded(&app)
-                    && !is_own(hwnd)
-                    && !self.shot_pending.contains_key(&app)
-                {
-                    if self.shot_worker.is_none() {
-                        self.shot_worker = ShotWorker::start(self.ctl.0 as isize);
-                    }
-                    if let Some(worker) = &self.shot_worker {
-                        if worker.requests.try_send((app.clone(), hwnd)).is_ok() {
-                            self.min.capture_pending.insert(hwnd, app);
-                        }
+        if prefs::get().stage_preview_mode != azr_core::settings::StagePreviewMode::None
+            && !self.min.capture_pending.contains_key(&hwnd)
+        {
+            // Filed under the card the window goes to (`<app>#<hwnd>` for a
+            // window card), so a picture landing after the park is kept.
+            if !self.shot_pending.contains_key(&app) {
+                if self.shot_worker.is_none() {
+                    self.shot_worker = ShotWorker::start(self.ctl.0 as isize);
+                }
+                if let Some(worker) = &self.shot_worker {
+                    if worker.requests.try_send((app.clone(), hwnd)).is_ok() {
+                        self.min.capture_pending.insert(hwnd, app);
                     }
                 }
             }
         }
-        self.min.pending.push((hwnd, Instant::now()));
+        if !self.min.pending.iter().any(|(pending, _)| *pending == hwnd) {
+            self.min.pending.push((hwnd, Instant::now()));
+        }
         unsafe {
             SetTimer(Some(self.ctl), T_MIN, MIN_SETTLE_MS, None);
         }
     }
 
     fn flush_minimizes(&mut self) {
+        // A later minimize must not finish/cut off the fly already in progress.
+        // Keep its event queued until T_FLYEND releases the current animation.
+        if minimize_must_wait(self.fly.is_some(), self.front_pending.is_some()) {
+            return;
+        }
         let pending = std::mem::take(&mut self.min.pending);
         let Some(&(_, t0)) = pending.first() else {
             return;
@@ -510,15 +641,78 @@ impl St {
             .iter()
             .map(|&(w, t)| (w, t.saturating_duration_since(t0).as_millis() as u64))
             .collect();
-        let selected = minimizes_to_park(&events);
+        // A burst from several windows of one app (common with Chrome profiles)
+        // is not Win+M: keep each HWND as its own Stage card. Preserve the
+        // existing show-desktop guard for bursts spanning different apps.
+        let wins = stage_windows();
+        let keys: Vec<String> = events
+            .iter()
+            .filter_map(|(hwnd, _)| {
+                self.min.capture_pending.get(hwnd).cloned().or_else(|| {
+                    wins.iter()
+                        .find(|w| w.hwnd == *hwnd)
+                        .map(|w| key_of(&w.path))
+                })
+            })
+            .collect();
+        let same_app_burst = events.len() > 1
+            && keys.len() == events.len()
+            && keys
+                .windows(2)
+                .all(|pair| app_of(&pair[0]) == app_of(&pair[1]));
+        let selected: Vec<isize> = if same_app_burst {
+            events.iter().map(|(hwnd, _)| *hwnd).collect()
+        } else {
+            minimizes_to_park(&events)
+        };
+        if events.len() > 1 {
+            log::line(
+                "stage",
+                &format!(
+                    "minimize batch={} same_app={} queued={}",
+                    events.len(),
+                    same_app_burst,
+                    selected.len()
+                ),
+            );
+        }
         for &(hwnd, _) in &pending {
             if !selected.contains(&hwnd) {
                 self.min.capture_pending.remove(&hwnd);
                 self.min.pre_shots.remove(&hwnd);
+                if self.min.blocked.contains(&hwnd) {
+                    self.min.blocked.retain(|w| *w != hwnd);
+                    self.complete_minimize(hwnd);
+                } else if self.min.restored_early.contains(&hwnd) {
+                    winops::send(self.ctl.0 as isize, winops::Op::MinimizeAgain(hwnd));
+                    self.min.restored_early.retain(|w| *w != hwnd);
+                }
             }
         }
-        for hwnd in selected {
-            self.on_minimize(hwnd);
+        for (index, hwnd) in selected.iter().copied().enumerate() {
+            if minimize_must_wait(self.fly.is_some(), self.front_pending.is_some()) {
+                let waiting = selected[index..].iter().copied();
+                for hwnd in waiting {
+                    if let Some((_, at)) = pending.iter().find(|(pending, _)| *pending == hwnd) {
+                        if !self.min.pending.iter().any(|(queued, _)| *queued == hwnd) {
+                            self.min.pending.push((hwnd, *at));
+                        }
+                    }
+                }
+                break;
+            }
+            let restored = self.min.restored_early.contains(&hwnd);
+            let blocked = self.min.blocked.contains(&hwnd);
+            let accepted = self.on_minimize(hwnd);
+            self.min.restored_early.retain(|w| *w != hwnd);
+            self.min.blocked.retain(|w| *w != hwnd);
+            if !accepted && blocked {
+                self.complete_minimize(hwnd);
+            } else if !accepted && restored {
+                // If Stage rejected the window or could not create a queue
+                // card, finish the minimize the user originally requested.
+                winops::send(self.ctl.0 as isize, winops::Op::MinimizeAgain(hwnd));
+            }
         }
     }
 
@@ -532,7 +726,10 @@ impl St {
             return;
         }
         self.parked.push((p, app.to_string()));
-        if !self.shots.contains_key(app) && !self.shot_pending.contains_key(app) {
+        if prefs::get().stage_preview_mode != azr_core::settings::StagePreviewMode::None
+            && !self.shots.contains_key(app)
+            && !self.shot_pending.contains_key(app)
+        {
             if self.shot_worker.is_none() {
                 self.shot_worker = ShotWorker::start(self.ctl.0 as isize);
             }

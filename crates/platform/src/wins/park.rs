@@ -1,21 +1,17 @@
 use azr_core::winrect::{keep_title_bar_reachable, shift, unshift, workspace_offset};
 use std::path::Path;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, HMONITOR, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MonitorFromWindow,
+    HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const SLIVER: i32 = 4;
 
 fn rect_is_parked(r: &RECT) -> bool {
-    r.right > 0
-        && r.right <= SLIVER + 2
-        && r.bottom > 0
-        && r.bottom <= SLIVER + 2
-        && r.left < -100
-        && r.top < -50
+    azr_core::park_spot::is_parked(ltrb(r))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +24,20 @@ pub struct Parked {
     pub offset: (i32, i32),
     /// Was always-on-top: parking at the bottom drops that, unpark restores it.
     pub topmost: bool,
+}
+
+/// Placement saved when Stage undoes a minimize before classifying the event.
+/// The original state is needed for burst/failed-queue fallbacks.
+static EARLY_RESTORES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<isize, (Parked, WINDOWPLACEMENT)>>,
+> = std::sync::OnceLock::new();
+
+fn early_restores(
+) -> std::sync::MutexGuard<'static, std::collections::HashMap<isize, (Parked, WINDOWPLACEMENT)>> {
+    EARLY_RESTORES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 fn h(v: isize) -> HWND {
@@ -84,6 +94,13 @@ fn placement(w: HWND) -> Option<WINDOWPLACEMENT> {
     Some(wp)
 }
 
+fn restore_minimized(w: HWND, mut placement: WINDOWPLACEMENT) {
+    placement.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+    unsafe {
+        let _ = SetWindowPlacement(w, &placement);
+    }
+}
+
 /// Offset between `rcNormalPosition` (workspace coordinates, shifted by
 /// appbars such as the menu bar) and screen coordinates. Tool windows already
 /// use screen coordinates.
@@ -116,17 +133,124 @@ fn is_topmost(w: HWND) -> bool {
     unsafe { GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
-fn parked_spot(size: (i32, i32)) -> (i32, i32, i32, i32) {
-    let (pw, ph) = (size.0.max(200), size.1.max(120));
-    (SLIVER - pw, SLIVER - ph, pw, ph)
+/// Rects of the windows currently parked (any step, or the old spot).
+fn parked_rects(skip: HWND) -> Vec<Ltrb> {
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let (out, skip) = &mut *(lparam.0 as *mut (Vec<Ltrb>, HWND));
+        let mut r = RECT::default();
+        if hwnd != *skip && GetWindowRect(hwnd, &mut r).is_ok() && rect_is_parked(&r) {
+            out.push(ltrb(&r));
+        }
+        BOOL(1)
+    }
+    let mut state = (Vec::new(), skip);
+    unsafe {
+        let _ = EnumWindows(
+            Some(each),
+            LPARAM(&mut state as *mut (Vec<Ltrb>, HWND) as isize),
+        );
+    }
+    state.0
+}
+
+/// Serialises pick-a-step-and-move: the window-ops worker and the UI thread
+/// (repark) could otherwise both pick the same free step.
+static PARK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Steps just handed out, until the (async) move shows in the window list.
+static RECENT_STEPS: std::sync::Mutex<Vec<(isize, Ltrb, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Height of the live menu bar, 0 when it is missing or hidden.
+fn menu_bar_height() -> i32 {
+    unsafe {
+        let Ok(bar) = FindWindowW(windows::core::w!("AzrMenuBar"), None) else {
+            return 0;
+        };
+        let mut r = RECT::default();
+        if !IsWindowVisible(bar).as_bool() || GetWindowRect(bar, &mut r).is_err() {
+            return 0;
+        }
+        // The steps hide under the bar only when it sits on the primary
+        // monitor's top-left, where windows are parked.
+        if r.left != 0 || r.top != 0 {
+            return 0;
+        }
+        (r.bottom - r.top).max(0)
+    }
+}
+
+/// True when another monitor lies where the parked window would reach.
+fn other_monitor_in_the_way(area: Ltrb) -> bool {
+    unsafe extern "system" fn each(mon: HMONITOR, _: HDC, _: *mut RECT, lparam: LPARAM) -> BOOL {
+        let (area, hit) = &mut *(lparam.0 as *mut (Ltrb, bool));
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut info).as_bool() && info.dwFlags & 1 == 0
+        /* MONITORINFOF_PRIMARY */
+        {
+            let m = info.rcMonitor;
+            if m.left < area.2 && m.right > area.0 && m.top < area.3 && m.bottom > area.1 {
+                *hit = true;
+            }
+        }
+        BOOL(1)
+    }
+    let mut state = (area, false);
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(each),
+            LPARAM(&mut state as *mut (Ltrb, bool) as isize),
+        );
+    }
+    state.1
+}
+
+/// Menu bar height the staircase is built for; 0 (the old single 4x4 spot)
+/// when there is no bar to hide under or another monitor would show the steps.
+fn staircase_bar(size: (i32, i32)) -> i32 {
+    let bar = menu_bar_height();
+    if bar <= 0 {
+        return 0;
+    }
+    let area = azr_core::park_spot::spot(0, size, bar);
+    let reach = (area.0, area.1, area.2, azr_core::park_spot::MAX_BAR);
+    if other_monitor_in_the_way(reach) {
+        0
+    } else {
+        bar
+    }
 }
 
 fn move_to_parked_spot(w: HWND, size: (i32, i32)) {
-    let (x, y, pw, ph) = parked_spot(size);
+    // Each parked window keeps its own pixel: stacked on one corner, the lower
+    // ones stop painting. The window being parked is not parked yet, so it
+    // never counts itself.
+    let _guard = PARK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let bar = staircase_bar(size);
+    // The move runs after the lock is released: steps handed out in the last
+    // second count as taken until the window list shows them.
+    let mut taken = parked_rects(w);
+    let mut recent = RECENT_STEPS.lock().unwrap_or_else(|e| e.into_inner());
+    recent.retain(|(h, _, at)| {
+        *h != w.0 as isize && at.elapsed() < std::time::Duration::from_secs(1)
+    });
+    taken.extend(recent.iter().map(|(_, rect, _)| *rect));
+    let step = azr_core::park_spot::lowest_free_step(&taken, bar);
+    let (l, t, r, b) = azr_core::park_spot::spot(step, size, bar);
+    recent.push((w.0 as isize, (l, t, r, b), std::time::Instant::now()));
+    drop(recent);
+    drop(_guard);
     unsafe {
-        // Bottom of the Z-order: when the focused window goes away, Windows
-        // must never pick a queued window as the next focus.
-        let _ = SetWindowPos(w, Some(HWND_BOTTOM), x, y, pw, ph, SWP_NOACTIVATE);
+        // Keep the app's current Z-order while moving it off-screen. This is
+        // how upstream keeps Chromium and other GPU apps painting for WGC.
+        // Outside PARK_LOCK: a hung app must not hold the lock (and through
+        // repark, the UI thread) while Windows waits for it.
+        let _ = SetWindowPos(w, None, l, t, r - l, b - t, SWP_NOACTIVATE | SWP_NOZORDER);
     }
 }
 
@@ -186,6 +310,60 @@ pub fn park(hwnd: isize) -> Option<Parked> {
     }
 }
 
+/// Restore a just-minimized window without activating it. Stage does this only
+/// after confirming that the window is eligible for its minimize-to-queue path.
+pub fn restore_minimize_for_queue(hwnd: isize) -> bool {
+    unsafe {
+        let w = h(hwnd);
+        if !IsWindow(Some(w)).as_bool() || !IsIconic(w).as_bool() {
+            return false;
+        }
+        let Some(original) = placement(w) else {
+            return false;
+        };
+        let offset = offset_of(w);
+        let rect = shift(ltrb(&original.rcNormalPosition), offset);
+        let saved = Parked {
+            hwnd,
+            rect,
+            maximized: original.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0,
+            offset,
+            topmost: is_topmost(w),
+        };
+        let mut restore = original;
+        restore.flags = WINDOWPLACEMENT_FLAGS(restore.flags.0 & !WPF_RESTORETOMAXIMIZED.0);
+        restore.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+        if SetWindowPlacement(w, &restore).is_err() {
+            return false;
+        }
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+        }
+        if IsIconic(w).as_bool() {
+            return false;
+        }
+        early_restores().insert(hwnd, (saved, original));
+        true
+    }
+}
+
+/// Complete the user's original minimize if Stage declines the queue action.
+pub fn minimize_after_early_restore(hwnd: isize) {
+    unsafe {
+        let w = h(hwnd);
+        if !IsWindow(Some(w)).as_bool() {
+            early_restores().remove(&hwnd);
+            return;
+        }
+        if let Some((_, mut original)) = early_restores().remove(&hwnd) {
+            original.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+            let _ = SetWindowPlacement(w, &original);
+        } else if !IsIconic(w).as_bool() {
+            let _ = ShowWindow(w, SW_MINIMIZE);
+        }
+    }
+}
+
 /// A window sitting at the parked spot with no saved place (its record was
 /// lost): centred on its nearest screen, same size, without taking focus.
 /// False when it is not parked or cannot move.
@@ -235,36 +413,97 @@ pub fn park_minimized(hwnd: isize) -> Option<Parked> {
         if !IsWindow(Some(w)).as_bool() {
             return None;
         }
+        let early = early_restores().remove(&hwnd);
         if !IsIconic(w).as_bool() {
+            if let Some((saved, original)) = early {
+                let mut cur = RECT::default();
+                if GetWindowRect(w, &mut cur).is_err() {
+                    restore_minimized(w, original);
+                    return None;
+                }
+                // The minimize event was undone by an earlier worker op. Give
+                // Chromium/Electron a paint interval at its restored on-screen
+                // location before moving it off-screen; moving immediately
+                // leaves DWM/WGC with the black surface created by minimize.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if !IsWindow(Some(w)).as_bool() || IsIconic(w).as_bool() {
+                    restore_minimized(w, original);
+                    return None;
+                }
+                if GetWindowRect(w, &mut cur).is_err() {
+                    restore_minimized(w, original);
+                    return None;
+                }
+                move_to_parked_spot(w, (cur.right - cur.left, cur.bottom - cur.top));
+                if IsIconic(w).as_bool() || !is_parked(hwnd) {
+                    restore_minimized(w, original);
+                    return None;
+                }
+                give_up_foreground(w);
+                return Some(saved);
+            }
+            // A window can reach Stage through focus/queue changes without
+            // having an early-minimize restore record. Let its current
+            // on-screen frame commit before moving a GPU-backed window away.
+            // Chromium may otherwise make the first post-park WGC frame black.
+            let mut cur = RECT::default();
+            GetWindowRect(w, &mut cur).ok()?;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if !IsWindow(Some(w)).as_bool() || IsIconic(w).as_bool() {
+                return None;
+            }
             return park(hwnd);
         }
-        let original = placement(w)?;
+        let (saved, original) = match early {
+            Some((saved, original)) => (Some(saved), original),
+            None => (None, placement(w)?),
+        };
         let mut wp = original;
-        let maximized = (wp.flags.0 & WPF_RESTORETOMAXIMIZED.0) != 0;
-        let offset = offset_of(w);
-        let topmost = is_topmost(w);
-        let rect = shift(ltrb(&wp.rcNormalPosition), offset);
+        let maximized = saved
+            .map(|p| p.maximized)
+            .unwrap_or(wp.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0);
+        let offset = saved.map(|p| p.offset).unwrap_or_else(|| offset_of(w));
+        let topmost = saved.map(|p| p.topmost).unwrap_or_else(|| is_topmost(w));
+        let rect = saved
+            .map(|p| p.rect)
+            .unwrap_or_else(|| shift(ltrb(&wp.rcNormalPosition), offset));
         let size = (rect.2 - rect.0, rect.3 - rect.1);
-        let (x, y, pw, ph) = parked_spot(size);
-        wp.rcNormalPosition = to_rect(unshift((x, y, x + pw, y + ph), offset));
         wp.flags = WINDOWPLACEMENT_FLAGS(wp.flags.0 & !WPF_RESTORETOMAXIMIZED.0);
+        // Restore at the last on-screen position first. GPU apps such as
+        // Chromium can keep a black composition surface if their first
+        // non-minimized frame is created wholly off-screen.
         wp.showCmd = SW_SHOWNOACTIVATE.0 as u32;
         SetWindowPlacement(w, &wp).ok()?;
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+        }
+        // SetWindowPlacement/ShowWindow are cross-process. Wait briefly for
+        // the app to leave its minimized state and paint once before moving it
+        // to the parked spot. This runs on the window-ops worker, not the UI.
+        for _ in 0..20 {
+            if !IsIconic(w).as_bool() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if IsIconic(w).as_bool() {
+            restore_minimized(w, original);
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
         move_to_parked_spot(w, size);
-        if !is_parked(hwnd) {
-            let mut back = original;
-            back.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
-            let _ = SetWindowPlacement(w, &back);
+        if IsIconic(w).as_bool() || !is_parked(hwnd) {
+            restore_minimized(w, original);
             return None;
         }
         give_up_foreground(w);
-        Some(Parked {
+        Some(saved.unwrap_or(Parked {
             hwnd,
             rect,
             maximized,
             offset,
             topmost,
-        })
+        }))
     }
 }
 

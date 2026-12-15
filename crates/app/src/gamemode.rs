@@ -2,7 +2,10 @@
 //! game; while its process lives Stage and `focus` keep off. Windows' own
 //! surfaces (the Alt+Tab view, Start) never count, so the mode ends when the
 //! game exits. Rules live in `azr_core::gamemode`.
-use azr_core::gamemode::{exclusive_signal, stage_is_paused, starts_game, GameSession};
+use azr_core::gamemode::{
+    exclusive_signal, stage_is_paused, starts_game, taskbar_mode, GameSession, TaskbarMode,
+};
+use azr_platform::shell::taskbar;
 use azr_platform::wins::focus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -40,7 +43,7 @@ fn window_pid(hwnd: isize) -> u32 {
 
 /// Called from the 120 ms fullscreen poll. Cheap: one class lookup and one
 /// exe lookup only when a new game process is marked.
-pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool) {
+pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool, class: &str) {
     let setting = crate::prefs::get().game_mode_pause_stage;
     let mut guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let session = guard.get_or_insert_with(GameSession::default);
@@ -51,12 +54,11 @@ pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool) {
     } else {
         let pid = window_pid(foreground);
         let exclusive = exclusive_signal(exclusive_game_pid != 0 && exclusive_game_pid == pid, d3d);
-        if exclusive && !session.is_marked(pid) {
-            let class = azr_platform::wins::enumerate::class_of_window(foreground);
-            if starts_game(exclusive, &class) {
-                session.mark(pid);
-                marked = Some((pid, class));
-            }
+        if !session.is_marked(pid)
+            && (starts_game(exclusive, class) || azr_core::gamemode::windowed_game_class(class))
+        {
+            session.mark(pid);
+            marked = Some((pid, class.to_string()));
         }
         session.refresh(azr_platform::process::is_alive);
     }
@@ -72,6 +74,11 @@ pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool) {
     }
     ACTIVE.store(active, Ordering::Relaxed);
     focus::set_game_mode(active);
+    match taskbar_mode(taskbar::is_hidden(), active) {
+        TaskbarMode::AutoHideOnly => taskbar::pause_for_game(),
+        TaskbarMode::Hidden => taskbar::resume_after_game(),
+        TaskbarMode::Untouched => {}
+    }
     let paused = stage_is_paused(setting, active);
     if PAUSED.swap(paused, Ordering::Relaxed) != paused {
         // Turn Stage fully off/on instead of freezing it with windows parked.

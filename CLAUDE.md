@@ -57,6 +57,11 @@ Sếp yêu cầu: **không được tự nhìn code rồi bảo "mượt"**. Đ�
 5. Cổng rê chuột thật ~2 phút: báo sếp "đừng chạm chuột" trước khi chạy.
 6. **Sếp nói "không cần test" → cài bằng `install-gate.ps1 -Zip <zip> -SkipChecks`** (cài ngay, không đo, không từ chối khi đang có game; vẫn sao lưu bản cũ). Lời sếp lớn hơn luật này (sếp chốt 11/12/2026).
 
+## Kiểm bằng máy thật, không bằng đọc code (sếp chốt 15/12/2026)
+
+- Sau khi cài (được phép `-SkipChecks`, bỏ bước đo chuyển động của cổng), ghost **phải tự dùng máy** (computer-use: chụp màn hình, bấm, gõ phím) để làm lại đúng thao tác sếp báo lỗi và nhìn kết quả trên màn hình.
+- Báo "đã sửa" chỉ khi đã thấy tận mắt trên máy. Phần không thao tác được (vd phải vào trận game) thì ghi rõ "chưa kiểm được trên máy", không suy từ code.
+
 ## Chống lỗi cũ quay lại
 
 - Mỗi lỗi sếp báo → test tên theo tình huống (TDD) **và** một dòng trong `docs/kiem-tra-hoi-quy.md`.
@@ -69,8 +74,13 @@ Không báo "xong" khi chưa có bằng chứng test xanh. Nếu không chạy �
 
 Việc lớn (nhiều phần độc lập, hoặc > ~5 file) thì phiên chính **không tự code hết**. Phiên chính điều phối:
 
+0. **Quy trình ba tầng (sếp chốt 15/12/2026, hook `agent-model.mjs` chặn agent không ghi model):**
+   - **Opus (phiên chính)** tự đọc source, khoanh vùng nguyên nhân từ codebase.
+   - Chỗ nào khả nghi mà cần đào sâu (log, nhiều file, luồng dài) → spawn **agent Haiku** (`model: "haiku"`, chỉ đọc, không sửa) để điều tra và trả bằng chứng.
+   - Opus tổng hợp, **viết spec** vào `docs/superpowers/specs/`, chốt phạm vi từng bài toán (file được sửa, test phải có, định nghĩa xong).
+   - Giao từng bài cho **agent Sonnet** (`model: "sonnet"`) làm. Opus kiểm diff, chạy lại test, cho agent khác review rồi mới gộp.
 1. **Chia việc theo file, không chồng nhau.** Mỗi agent chỉ được sửa danh sách file ghi trong đề bài của nó. File dùng chung (`crates/core/src/lib.rs`, `crates/app/src/main.rs`, `Cargo.toml`) chỉ phiên chính sửa, trước hoặc sau khi giao việc.
-2. **Agent mặc định dùng model Sonnet** (`model: "sonnet"`), không dùng Opus vì tốn token. Chỉ phiên chính chạy model lớn.
+2. **Agent dùng Haiku để điều tra, Sonnet để code**, không dùng Opus vì tốn token. Chỉ phiên chính chạy model lớn.
 3. **Mỗi agent chạy trong worktree riêng** (`isolation: "worktree"`), nên không giẫm lên nhau và không giẫm lên thư mục của sếp.
 4. **Đề bài cho agent phải đủ để làm một mình:** mục tiêu theo hành vi người dùng, file được/không được sửa, test phải viết trước (tên test), lệnh kiểm tra, định nghĩa xong, những gì phải trả về (nhánh, diff tóm tắt, output test nguyên văn).
 5. **Chống treo (bắt buộc):**

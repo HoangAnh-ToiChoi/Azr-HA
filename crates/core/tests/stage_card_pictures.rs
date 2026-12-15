@@ -1,5 +1,4 @@
-//! Still pictures on queue cards (Chrome and other Chromium apps have no live
-//! preview: they stop painting once parked). The picture is retaken every time
+//! Static fallback pictures on queue cards. The picture is retaken every time
 //! a window leaves the screen for the queue, so a card never keeps an old
 //! picture, or the picture of a window that has since become its own card.
 

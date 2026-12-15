@@ -8,7 +8,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW,
+    GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW,
     WS_EX_TOOLWINDOW,
 };
 
@@ -19,6 +19,20 @@ const HIDDEN_EXES: &[&str] = &[
     "textinputhost.exe",
     "startmenuexperiencehost.exe",
     "systemsettingsbroker.exe",
+];
+
+// These tray-based Vietnamese IMEs should not be moved or captured as app
+// windows by Stage. Keep their config windows available to the Alt+Tab list.
+const INPUT_UTILITY_EXES: &[&str] = &[
+    "evkey.exe",
+    "evkey32.exe",
+    "evkey64.exe",
+    "evkeyarm64.exe",
+    "unikey.exe",
+    "unikeynt.exe",
+    "unikey64.exe",
+    "openkey.exe",
+    "gotiengviet.exe",
 ];
 
 fn text_of(hwnd: HWND) -> String {
@@ -118,6 +132,7 @@ struct Ctx {
     own_pid: u32,
     include_shell_cloaked: bool,
     keep_unknown: bool,
+    keep_input_utilities: bool,
     out: Vec<Win>,
 }
 
@@ -168,6 +183,9 @@ unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if HIDDEN_EXES.contains(&file) {
         return BOOL(1);
     }
+    if INPUT_UTILITY_EXES.contains(&file) && !ctx.keep_input_utilities {
+        return BOOL(1);
+    }
     let class = class_of(hwnd);
     if file == "explorer.exe" && class != "CabinetWClass" && class != "ExploreWClass" {
         return BOOL(1);
@@ -201,18 +219,24 @@ pub fn for_desktop_previews(own_pid: u32) -> Vec<Win> {
 }
 
 fn list_with_cloak(own_pid: u32, include_shell_cloaked: bool) -> Vec<Win> {
-    collect(own_pid, include_shell_cloaked, false)
+    collect(own_pid, include_shell_cloaked, false, false)
 }
 
 /// Windows for Alt+Tab: also those whose exe is hidden from us (a game
 /// behind an anti-cheat), so the match can be picked to go back into it.
 pub fn list_for_switcher(own_pid: u32) -> Vec<Win> {
-    collect(own_pid, false, true)
+    collect(own_pid, false, true, true)
 }
 
-fn collect(own_pid: u32, include_shell_cloaked: bool, keep_unknown: bool) -> Vec<Win> {
+fn collect(
+    own_pid: u32,
+    include_shell_cloaked: bool,
+    keep_unknown: bool,
+    keep_input_utilities: bool,
+) -> Vec<Win> {
     let mut ctx = Ctx {
         keep_unknown,
+        keep_input_utilities,
         include_shell_cloaked,
         own_pid,
         out: Vec::new(),
@@ -223,18 +247,23 @@ fn collect(own_pid: u32, include_shell_cloaked: bool, keep_unknown: bool) -> Vec
     ctx.out
 }
 
-/// Best candidate for an app's real window: titled, uncloaked, not an IME or
-/// helper window. Prefers a visible window over a hidden one, then the largest.
+/// Best visible candidate for an app's real window: titled, not an IME or
+/// helper window. Hidden controller windows must not be restored as app UI.
 pub fn main_window_of(pid: u32) -> Option<isize> {
     struct Ctx {
         pid: u32,
-        best: Option<(isize, bool, i32)>,
+        best: Option<(isize, i32)>,
     }
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ctx = &mut *(lparam.0 as *mut Ctx);
         let mut p = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut p));
         if p != ctx.pid {
+            return BOOL(1);
+        }
+        // Tray-only apps often keep a hidden controller HWND. It can be much
+        // larger than the real dialog; restoring it produces a blank window.
+        if !IsWindowVisible(hwnd).as_bool() {
             return BOOL(1);
         }
         let class = class_of(hwnd);
@@ -271,12 +300,8 @@ pub fn main_window_of(pid: u32) -> Option<isize> {
         let mut r = RECT::default();
         let _ = GetWindowRect(hwnd, &mut r);
         let area = (r.right - r.left) * (r.bottom - r.top);
-        let visible = IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool();
-        if ctx
-            .best
-            .map_or(true, |(_, sv, sa)| (visible, area) > (sv, sa))
-        {
-            ctx.best = Some((hwnd.0 as isize, visible, area));
+        if ctx.best.map_or(true, |(_, sa)| area > sa) {
+            ctx.best = Some((hwnd.0 as isize, area));
         }
         BOOL(1)
     }
@@ -284,7 +309,7 @@ pub fn main_window_of(pid: u32) -> Option<isize> {
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut ctx as *mut Ctx as isize));
     }
-    ctx.best.map(|(h, _, _)| h)
+    ctx.best.map(|(h, _)| h)
 }
 
 pub fn windows_of(pid: u32) -> Vec<isize> {

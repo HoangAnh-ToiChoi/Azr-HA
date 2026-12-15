@@ -20,6 +20,7 @@ mod mission;
 mod motion;
 mod netmenu;
 mod notch;
+mod notification;
 mod paths;
 mod popup;
 mod power;
@@ -42,6 +43,7 @@ mod trayapps;
 mod updates;
 mod widgets;
 mod window_home;
+mod winmove_log;
 
 use azr_core::visibility::policy::Mode;
 use azr_platform::{log, shell::taskbar};
@@ -216,6 +218,7 @@ fn main() {
     let Ok(main_hwnd) = mainwin::create() else {
         return;
     };
+    notification::init(&host.compositor);
     single_instance::listen(event, main_hwnd);
     mainwin::add_tray(main_hwnd);
     if let Some(s) = args.exit_after {

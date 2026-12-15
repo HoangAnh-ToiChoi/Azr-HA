@@ -124,10 +124,10 @@ static STARTING: AtomicBool = AtomicBool::new(false);
 /// The admin prompt is shown at most once per run: a "No" is not asked again.
 static ASKED: AtomicBool = AtomicBool::new(false);
 
-/// Start the helper if the setting is on and it is not running yet.
+/// Start the helper when Azr's Alt+Tab switcher is enabled and it is not running yet.
 /// The first time, registers its task (Windows asks for admin once).
 pub fn ensure_running() {
-    if !crate::prefs::get().admin_games || !helper_window().0.is_null() {
+    if !helper_window().0.is_null() {
         return;
     }
     if STARTING.swap(true, Ordering::AcqRel) {

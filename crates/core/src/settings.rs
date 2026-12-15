@@ -73,6 +73,41 @@ impl Theme {
     pub const ALL: [Theme; 3] = [Theme::Auto, Theme::Light, Theme::Dark];
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StagePreviewMode {
+    None,
+    #[default]
+    Static,
+    HoverLive,
+}
+
+impl StagePreviewMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "none" | "off" | "0" => Some(Self::None),
+            "static" | "still" | "1" => Some(Self::Static),
+            "hover" | "live-hover" | "2" => Some(Self::HoverLive),
+            _ => None,
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Static => "static",
+            Self::HoverLive => "hover",
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Static => 1,
+            Self::HoverLive => 2,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlurStyle {
     Frosted,
@@ -382,18 +417,16 @@ pub struct Settings {
     pub stage_sequential: bool,
     /// Azr's own volume/brightness popup (top center) replaces Windows' one.
     pub hud_custom: bool,
+    /// Show Azr-owned update notices. Windows and other app notifications remain Shell-managed.
+    pub azr_update_notice: bool,
     /// Win+A opens Azr's Control Center instead of Windows Quick Settings.
     pub win_a_cc: bool,
     /// Control Center background: 0 today's look, 1 dark glass, 2 solid dark, 3 light.
     pub cc_style: u8,
     /// Stage queue cards tilted in perspective (left edge higher and nearer).
     pub stage_tilt: bool,
-    /// Queue cards play the app live (costs the GPU driver, ~40 MB); off = still pictures.
-    pub stage_live: bool,
-    /// A small helper running as administrator relays Alt+Tab and brings
-    /// windows back while a program running as administrator (Garena games)
-    /// is in front. Off by default; turning it on asks for admin once.
-    pub admin_games: bool,
+    /// Preview policy for cards in the Stage queue.
+    pub stage_preview_mode: StagePreviewMode,
     /// Win+V opens Azr's clipboard history, Ctrl+Win+V Azr's Sound panel.
     pub win_v_azr: bool,
     /// Hide Windows' snap-layouts bar that drops down when dragging a window to the top.
@@ -450,7 +483,7 @@ impl Default for Settings {
             stage_speed: 100,
             stage_desktop_click: true,
             stage_media: false,
-            game_mode_pause_stage: false,
+            game_mode_pause_stage: true,
             stage_icons: 2,
             stage_titles: true,
             hide_desktop_icons: true,
@@ -484,17 +517,17 @@ impl Default for Settings {
             shortcuts: [None; 3],
             launchpad_icon: 0,
             stage_screen_apps: 1,
-            stage_minimize_to_queue: false,
-            stage_minimize_window_alone: false,
+            stage_minimize_to_queue: true,
+            stage_minimize_window_alone: true,
             stage_overflow_to_dock: false,
             notch_glance_media: false,
-            stage_sequential: false,
+            stage_sequential: true,
             hud_custom: false,
+            azr_update_notice: true,
             win_a_cc: false,
             cc_style: 0,
             stage_tilt: false,
-            stage_live: false,
-            admin_games: false,
+            stage_preview_mode: StagePreviewMode::HoverLive,
             win_v_azr: false,
             hide_snap_bar: false,
         }
@@ -503,8 +536,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn first_launch() -> Self {
-        // The fork owner's setup, except the Window manager page (left as upstream)
-        // and machine/person-specific values (greeting name, main display).
+        // The fork owner's setup, except machine/person-specific values.
         Self {
             takeover: true,
             autostart: true,
@@ -536,6 +568,12 @@ impl Settings {
             stage_gap: 11,
             stage_media: true,
             game_mode_pause_stage: true,
+            stage_minimize_to_queue: true,
+            stage_minimize_window_alone: true,
+            stage_overflow_to_dock: false,
+            stage_sequential: true,
+            stage_desktop_click: true,
+            stage_preview_mode: StagePreviewMode::HoverLive,
             widget_style: 1,
             overview_alt_tab: true,
             launchpad_icon: 3,
@@ -552,6 +590,8 @@ impl Settings {
     pub fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
         let mut legacy_glass = false;
+        let mut legacy_stage_live = None;
+        let mut stage_preview_mode = None;
         for line in text.trim_start_matches('\u{feff}').lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -587,20 +627,21 @@ impl Settings {
                         s.stage_overflow_to_dock = b;
                     }
                 }
-                "hud_custom" | "win_a_cc" | "stage_tilt" | "stage_live" | "win_v_azr"
-                | "hide_snap_bar" | "admin_games" => {
+                "hud_custom" | "azr_update_notice" | "win_a_cc" | "stage_tilt" | "win_v_azr"
+                | "hide_snap_bar" => {
                     if let Some(b) = parse_bool(v) {
                         match k {
                             "hide_snap_bar" => s.hide_snap_bar = b,
                             "hud_custom" => s.hud_custom = b,
+                            "azr_update_notice" => s.azr_update_notice = b,
                             "win_a_cc" => s.win_a_cc = b,
                             "win_v_azr" => s.win_v_azr = b,
-                            "stage_live" => s.stage_live = b,
-                            "admin_games" => s.admin_games = b,
                             _ => s.stage_tilt = b,
                         }
                     }
                 }
+                "stage_live" => legacy_stage_live = parse_bool(v),
+                "stage_preview_mode" => stage_preview_mode = StagePreviewMode::parse(v),
                 "cc_style" => {
                     if let Ok(n) = v.parse::<u8>() {
                         s.cc_style = n.min(3);
@@ -998,6 +1039,18 @@ impl Settings {
         if legacy_glass {
             s.menubar_glass = false;
         }
+        s.stage_preview_mode = stage_preview_mode.unwrap_or_else(|| match legacy_stage_live {
+            Some(true) => StagePreviewMode::HoverLive,
+            Some(false) => StagePreviewMode::Static,
+            None => s.stage_preview_mode,
+        });
+        // Keep the owner's selected Window Management behavior fixed even when
+        // an older settings file still contains the controls hidden in this build.
+        s.stage_desktop_click = true;
+        s.game_mode_pause_stage = true;
+        s.stage_minimize_to_queue = true;
+        s.stage_minimize_window_alone = true;
+        s.stage_sequential = true;
         s
     }
 
@@ -1101,22 +1154,22 @@ stage_sequential={}
         ));
         text.push_str(&format!(
             "hud_custom={}
+azr_update_notice={}
 win_a_cc={}
 cc_style={}
 stage_tilt={}
-stage_live={}
+stage_preview_mode={}
 win_v_azr={}
 hide_snap_bar={}
-admin_games={}
 ",
             self.hud_custom,
+            self.azr_update_notice,
             self.win_a_cc,
             self.cc_style,
             self.stage_tilt,
-            self.stage_live,
+            self.stage_preview_mode.key(),
             self.win_v_azr,
             self.hide_snap_bar,
-            self.admin_games
         ));
         text.push_str(&format!(
             "launchpad_key={}\nlaunchpad_icon={}\n",
@@ -1723,7 +1776,7 @@ mod operation_option_tests {
     use super::*;
 
     #[test]
-    fn fresh_install_keeps_the_original_behaviour() {
+    fn window_management_uses_the_owner_selected_behavior() {
         for s in [
             Settings::default(),
             Settings::first_launch(),
@@ -1731,17 +1784,18 @@ mod operation_option_tests {
         ] {
             assert_eq!(s.stage_screen_apps, 1, "one app on the main screen");
             assert!(
-                !s.stage_minimize_to_queue,
-                "minimize still goes to the Dock"
+                s.stage_minimize_to_queue,
+                "minimize goes to the right queue"
             );
             assert!(
-                !s.stage_minimize_window_alone,
-                "minimize still takes the whole app"
+                s.stage_minimize_window_alone,
+                "only the selected window moves"
             );
             assert!(
                 !s.stage_overflow_to_dock,
                 "full queue still returns to screen"
             );
+            assert!(s.stage_sequential && s.stage_desktop_click && s.game_mode_pause_stage);
             assert_ne!(s.notch, Behavior::Maximized, "top bar mode is unchanged");
         }
         for s in [Settings::default(), Settings::parse("")] {
@@ -1768,6 +1822,7 @@ mod operation_option_tests {
     fn new_install_gets_azr_volume_popup_win_a_and_glass_control_center() {
         let s = Settings::first_launch();
         assert!(s.hud_custom && s.win_a_cc && s.win_v_azr && s.clipboard_history);
+        assert!(s.azr_update_notice);
         assert!(
             s.hide_snap_bar,
             "drag-to-top snap bar hidden for new installs"
@@ -1778,18 +1833,24 @@ mod operation_option_tests {
         );
         assert!(Settings::parse(&s.serialize()).hide_snap_bar);
         assert_eq!(s.cc_style, 1);
-        assert!(!s.stage_tilt, "Window manager page stays upstream");
+        assert!(!s.stage_tilt, "the queue tilt remains configurable");
         let old = Settings::parse("");
-        assert!(!old.hud_custom && !old.win_a_cc && !old.stage_tilt && !old.win_v_azr);
+        assert!(!old.hud_custom && !old.win_a_cc && !old.win_v_azr && !old.stage_tilt);
+        assert!(
+            old.azr_update_notice,
+            "update notices stay enabled by default"
+        );
         assert_eq!(old.cc_style, 0, "existing users keep today's look");
         let t = Settings::parse(
             "hud_custom=true
+azr_update_notice=false
 win_a_cc=true
 cc_style=3
 stage_tilt=true
 ",
         );
         assert!(t.hud_custom && t.win_a_cc && t.stage_tilt);
+        assert!(!t.azr_update_notice);
 
         assert_eq!(t.cc_style, 3);
         assert_eq!(Settings::parse("cc_style=9").cc_style, 3, "clamped");
@@ -1829,30 +1890,43 @@ stage_tilt=true
     }
 
     #[test]
-    fn queue_cards_are_still_pictures_unless_live_preview_is_turned_on() {
-        // Live previews load the GPU driver into Azr (~40 MB) and keep the GPU busy.
-        for s in [
-            Settings::default(),
-            Settings::first_launch(),
-            Settings::parse(""),
+    fn stage_preview_mode_has_three_options_and_migrates_old_settings() {
+        assert_eq!(
+            Settings::parse("").stage_preview_mode,
+            StagePreviewMode::HoverLive
+        );
+        assert_eq!(
+            Settings::parse("stage_live=false").stage_preview_mode,
+            StagePreviewMode::Static
+        );
+        assert_eq!(
+            Settings::parse("stage_live=true").stage_preview_mode,
+            StagePreviewMode::HoverLive
+        );
+        assert_eq!(
+            Settings::parse("stage_live=true\nstage_preview_mode=none").stage_preview_mode,
+            StagePreviewMode::None
+        );
+        for mode in [
+            StagePreviewMode::None,
+            StagePreviewMode::Static,
+            StagePreviewMode::HoverLive,
         ] {
-            assert!(!s.stage_live);
+            let mut s = Settings::default();
+            s.stage_preview_mode = mode;
+            assert_eq!(Settings::parse(&s.serialize()).stage_preview_mode, mode);
         }
         assert!(
-            !Settings::default().admin_games,
-            "admin helper is off until the user turns it on"
+            !Settings::default().serialize().contains("admin_games="),
+            "admin helper is always managed by the Alt+Tab switcher, not a user setting"
         );
-        assert!(Settings::parse(&Settings::parse("admin_games=true").serialize()).admin_games);
-        let on = Settings::parse("stage_live=true");
-        assert!(on.stage_live);
-        assert!(Settings::parse(&on.serialize()).stage_live);
     }
 
     #[test]
     fn new_install_keeps_window_manager_off_and_nothing_personal() {
         let s = Settings::first_launch();
         assert!(!s.stage, "Stage Manager stays off");
-        assert!(!s.stage_minimize_to_queue && !s.stage_sequential);
+        assert!(s.stage_minimize_to_queue && s.stage_sequential);
         assert_eq!(s.stage_screen_apps, 1);
         assert!(
             s.greet_name.as_str().is_empty(),
@@ -1870,7 +1944,7 @@ launchpad_key=1
 stage_media=true",
         );
         assert_eq!(s.stage_screen_apps, 1);
-        assert!(!s.stage_minimize_to_queue && !s.stage_overflow_to_dock);
+        assert!(s.stage_minimize_to_queue && !s.stage_overflow_to_dock);
         assert!(!s.notch_glance_media);
         assert_eq!(s.notch, Behavior::Smart);
         assert_eq!(s.launchpad_key, 1);
@@ -1878,14 +1952,12 @@ stage_media=true",
     }
 
     #[test]
-    fn game_mode_pause_is_off_by_default_and_round_trips() {
-        assert!(!Settings::parse("stage=true").game_mode_pause_stage);
+    fn game_mode_pause_is_fixed_on_and_legacy_values_are_ignored() {
+        assert!(Settings::parse("stage=true\ngame_mode_pause_stage=false").game_mode_pause_stage);
         assert!(Settings::first_launch().game_mode_pause_stage);
         let mut s = Settings::default();
-        s.game_mode_pause_stage = true;
-        assert!(Settings::parse(&s.serialize()).game_mode_pause_stage);
         s.game_mode_pause_stage = false;
-        assert!(!Settings::parse(&s.serialize()).game_mode_pause_stage);
+        assert!(Settings::parse(&s.serialize()).game_mode_pause_stage);
     }
 
     #[test]
@@ -1927,15 +1999,11 @@ notch_glance_media=true",
     }
 
     #[test]
-    fn stage_slide_order_defaults_to_together_and_round_trips() {
-        assert!(
-            !Settings::default().stage_sequential,
-            "swap animates together by default"
-        );
-        let s = Settings::parse("stage_sequential=true");
+    fn stage_slide_order_is_fixed_to_sequential() {
+        assert!(Settings::default().stage_sequential);
+        let s = Settings::parse("stage_sequential=false");
         assert!(s.stage_sequential);
         assert!(Settings::parse(&s.serialize()).stage_sequential);
-        assert!(!Settings::parse("stage_sequential=maybe").stage_sequential);
     }
 
     #[test]

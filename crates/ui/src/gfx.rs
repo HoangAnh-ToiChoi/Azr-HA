@@ -18,6 +18,15 @@ use windows::Win32::System::WinRT::Composition::{
 use windows::UI::Composition::{CompositionDrawingSurface, CompositionGraphicsDevice, Compositor};
 use windows_core::{Interface, Result};
 
+pub struct HardwareDevice {
+    device: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+}
+
+// SAFETY: the D3D device is free-threaded; the immediate context is handed off
+// once and only used by the caller after the worker has finished initialization.
+unsafe impl Send for HardwareDevice {}
+
 #[derive(Clone)]
 pub struct Gfx {
     device: ID3D11Device,
@@ -47,8 +56,38 @@ impl Gfx {
         Self::with_hardware(comp, true)
     }
 
+    pub fn hardware_on_worker() -> Result<std::sync::mpsc::Receiver<Result<HardwareDevice>>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("azr-live-gfx".into())
+            .spawn(move || {
+                use windows::Win32::System::Com::{
+                    CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED,
+                };
+                if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_err() } {
+                    let _ = tx.send(Err(windows_core::Error::empty()));
+                    return;
+                }
+                let device = create_hardware_device();
+                unsafe { CoUninitialize() };
+                let _ = tx.send(device);
+            })
+            .map_err(|_| windows_core::Error::empty())?;
+        Ok(rx)
+    }
+
+    pub fn from_hardware(comp: &Compositor, prepared: HardwareDevice) -> Result<Gfx> {
+        let interop: ICompositorInterop = comp.cast()?;
+        let graphics = unsafe { interop.CreateGraphicsDevice(&prepared.device)? };
+        Ok(Gfx {
+            device: prepared.device,
+            ctx: prepared.ctx,
+            graphics,
+        })
+    }
+
     fn with_hardware(comp: &Compositor, prefer_hw: bool) -> Result<Gfx> {
-        let (device, ctx) = if prefer_hw {
+        let prepared = if prefer_hw {
             // On laptops with two GPUs the default one can be the discrete GPU, whose
             // driver alone costs tens of MB and ~20 threads; the screen runs on the
             // power-saving GPU anyway.
@@ -59,13 +98,13 @@ impl Gfx {
             create_device(D3D_DRIVER_TYPE_WARP)
                 .or_else(|_| create_device(D3D_DRIVER_TYPE_HARDWARE))?
         };
-        let interop: ICompositorInterop = comp.cast()?;
-        let graphics = unsafe { interop.CreateGraphicsDevice(&device)? };
-        Ok(Gfx {
-            device,
-            ctx,
-            graphics,
-        })
+        Self::from_hardware(
+            comp,
+            HardwareDevice {
+                device: prepared.0,
+                ctx: prepared.1,
+            },
+        )
     }
 
     pub fn d3d_device(&self) -> Result<windows::Graphics::DirectX::Direct3D11::IDirect3DDevice> {
@@ -174,6 +213,13 @@ impl Gfx {
         }
         Ok(())
     }
+}
+
+fn create_hardware_device() -> Result<HardwareDevice> {
+    let (device, ctx) = create_low_power_device()
+        .or_else(|_| create_device(D3D_DRIVER_TYPE_HARDWARE))
+        .or_else(|_| create_device(D3D_DRIVER_TYPE_WARP))?;
+    Ok(HardwareDevice { device, ctx })
 }
 
 fn create_low_power_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {

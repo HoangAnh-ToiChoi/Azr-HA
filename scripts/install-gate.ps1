@@ -69,6 +69,19 @@ function Stop-Azr {
         Start-Sleep -Milliseconds 250
     }
 }
+# Copies a build over the install. azr_minimize_hook.dll is loaded by other
+# programs (Chrome, Claude...) and cannot be overwritten while they run: a file
+# with the same content is skipped, a changed locked one is renamed aside first.
+function Copy-Build([string]$From, [string]$To) {
+    $root = (Resolve-Path $From).Path.TrimEnd('\')
+    foreach ($f in Get-ChildItem $From -Recurse -File) {
+        $dst = Join-Path $To $f.FullName.Substring($root.Length).TrimStart('\')
+        New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+        if ((Test-Path $dst) -and ((Get-FileHash $dst).Hash -eq (Get-FileHash $f.FullName).Hash)) { continue }
+        try { Copy-Item $f.FullName $dst -Force -ErrorAction Stop }
+        catch { Move-Item $dst "$dst.old" -Force; Copy-Item $f.FullName $dst -Force }
+    }
+}
 $backup = "$Target.prev"
 if (Test-Path $backup) { Remove-Item $backup -Recurse -Force }
 Stop-Azr
@@ -79,7 +92,7 @@ $tmp = Join-Path $env:TEMP 'azr-gate-unpack'
 if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
 Expand-Archive -Force $Zip $tmp
 $exe = Get-ChildItem $tmp -Recurse -Filter azr.exe | Select-Object -First 1
-Copy-Item "$($exe.DirectoryName)\*" $Target -Recurse -Force
+Copy-Build $exe.DirectoryName $Target
 Remove-Item $tmp -Recurse -Force
 Start-Process explorer.exe "$Target\azr.exe"
 if ($SkipChecks) { Write-Host 'GATE: SKIPPED (installed without measuring, user said skip)'; exit 0 }
@@ -91,7 +104,7 @@ Start-Sleep -Seconds 20
 # Live queue previews (a setting, off by default) load the GPU driver: the user
 # allowed 80 MB while they are on; the default stays 50 MB.
 $cfg = Join-Path $env:APPDATA 'Azr\settings.cfg'
-if ((Test-Path $cfg) -and (Select-String -Path $cfg -Pattern '^stage_live=true' -Quiet)) {
+if ((Test-Path $cfg) -and (Select-String -Path $cfg -Pattern '^(stage_live=true|stage_preview_mode=hover)$' -Quiet)) {
     $MaxMb = [math]::Max($MaxMb, 80)
 }
 $ram = & powershell -NoProfile -ExecutionPolicy Bypass -File "$here\measure-ram.ps1" -MaxMb $MaxMb
@@ -106,7 +119,7 @@ $report | ForEach-Object { Write-Host $_ }
 if (-not $pass -and -not $KeepOnFail -and (Test-Path $backup)) {
     Stop-Azr
     Start-Sleep -Seconds 1
-    Copy-Item "$backup\*" $Target -Recurse -Force
+    Copy-Build $backup $Target
     Start-Process explorer.exe "$Target\azr.exe"
     Write-Host 'rolled back to the previous build'
 }

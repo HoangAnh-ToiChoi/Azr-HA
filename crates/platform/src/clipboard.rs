@@ -20,11 +20,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CF_UNICODETEXT: u32 = 13;
 const CF_DIB: u32 = 8;
-/// Images: thumbnail long side, largest original kept, and the history caps (memory only).
+/// Images: thumbnail long side; originals are kept in a bounded disk cache.
 const THUMB_MAX: u32 = 320;
-/// Big enough for a full 1440p screenshot (14.7 MB) so it pastes back sharp.
-const ORIGINAL_MAX: usize = 16 * 1024 * 1024;
 const DIB_READ_MAX: usize = 256 * 1024 * 1024;
+const DIB_STORE_MAX: usize = 32 * 1024 * 1024;
+const IMAGE_STORE_BYTES: u64 = 512 * 1024 * 1024;
 const KEEP_SECS: i64 = 8 * 60 * 60; // matches the "last 8 hours" text in the panel
 const MAX_ITEMS: usize = 100;
 const MAX_CHARS: usize = 4000;
@@ -36,7 +36,7 @@ pub struct Entry {
     pub text: String,
 }
 
-/// A copied picture: a BGRA thumbnail for the list plus, when small enough, the original DIB.
+/// A copied picture: a BGRA thumbnail for the list plus an optional on-disk original DIB.
 #[derive(Clone, Debug)]
 pub struct Image {
     pub id: u64,
@@ -44,12 +44,12 @@ pub struct Image {
     pub w: u32,
     pub h: u32,
     pub thumb: Arc<Vec<u8>>,
-    original: Option<Arc<Vec<u8>>>,
+    original: Option<std::path::PathBuf>,
 }
 
 impl Image {
     fn bytes(&self) -> usize {
-        self.thumb.len() + self.original.as_ref().map_or(0, |o| o.len())
+        self.thumb.len()
     }
 }
 
@@ -62,6 +62,7 @@ static HISTORY: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 /// Oldest first.
 static IMAGES: Mutex<Vec<Image>> = Mutex::new(Vec::new());
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static IMAGE_STORE_LOADED: AtomicBool = AtomicBool::new(false);
 static HWND_LISTENER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 fn now_secs() -> i64 {
@@ -84,24 +85,167 @@ pub fn push(history: &mut Vec<Entry>, text: &str, now: i64) {
 
 /// Adds `img` (newest last), replacing an identical one and evicting the oldest past the caps.
 fn push_image(list: &mut Vec<Image>, img: Image, max_entries: usize, max_total: usize) {
-    list.retain(|e| e.id != img.id && img.at - e.at <= KEEP_SECS);
+    let mut kept = Vec::with_capacity(list.len());
+    for old in list.drain(..) {
+        if old.id == img.id || img.at - old.at > KEEP_SECS {
+            if old.id != img.id || old.original != img.original {
+                remove_image_file(&old);
+            }
+        } else {
+            kept.push(old);
+        }
+    }
+    *list = kept;
     let sizes: Vec<usize> = list.iter().map(Image::bytes).collect();
     let mut gone = image_budget(&sizes, img.bytes(), max_entries, max_total);
     gone.sort_unstable_by(|a, b| b.cmp(a));
     for i in gone {
+        remove_image_file(&list[i]);
         list.remove(i);
     }
     list.push(img);
 }
 
+fn image_dir() -> std::path::PathBuf {
+    if let Some(config) = std::env::var_os("AZR_CONFIG_DIR") {
+        return std::path::PathBuf::from(config).join("clipboard-images");
+    }
+    std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Azr")
+        .join("clipboard-images")
+}
+
+fn image_path(id: u64) -> std::path::PathBuf {
+    image_dir().join(format!("{id:016x}.dib"))
+}
+
+/// Keep full-resolution data on disk; only thumbnails count against the RAM budget.
+fn store_image(img: &mut Image, dib: &[u8]) {
+    if dib.len() > DIB_STORE_MAX {
+        return;
+    }
+    let dir = image_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = image_path(img.id);
+    if std::fs::write(&path, dib).is_ok() {
+        img.original = Some(path);
+    }
+}
+
+fn remove_image_file(img: &Image) {
+    if let Some(path) = &img.original {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Remove expired, evicted, or over-budget full-resolution image files.
+fn prune_image_files() {
+    let Ok(entries) = std::fs::read_dir(image_dir()) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, u64, u64, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension()?.to_str()? != "dib" {
+                return None;
+            }
+            let id = u64::from_str_radix(path.file_stem()?.to_str()?, 16).ok()?;
+            let meta = e.metadata().ok()?;
+            Some((
+                meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+                id,
+                meta.len(),
+                path,
+            ))
+        })
+        .collect();
+    files.sort_by_key(|(time, _, _, _)| *time);
+    let alive: std::collections::HashSet<u64> = IMAGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|img| img.id)
+        .collect();
+    let mut bytes: u64 = files.iter().map(|(_, _, size, _)| *size).sum();
+    let mut count = files.len();
+    for (_, id, size, path) in files {
+        if !alive.contains(&id) || count > MAX_IMAGES || bytes > IMAGE_STORE_BYTES {
+            if std::fs::remove_file(path).is_ok() {
+                count = count.saturating_sub(1);
+                bytes = bytes.saturating_sub(size);
+            }
+        }
+    }
+}
+
+fn load_image_store() {
+    if IMAGE_STORE_LOADED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(image_dir()) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension()?.to_str()? != "dib" {
+                return None;
+            }
+            Some((e.metadata().ok()?.modified().ok()?, path))
+        })
+        .collect();
+    files.sort_by_key(|(time, _)| *time);
+    let mut restored = Vec::new();
+    for (time, path) in files.into_iter().rev().take(MAX_IMAGES).rev() {
+        let Ok(dib) = std::fs::read(&path) else {
+            continue;
+        };
+        if dib.len() > DIB_READ_MAX {
+            continue;
+        }
+        let at = time
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        if let Some(mut img) = image_from_dib(&dib, at) {
+            img.original = Some(path);
+            restored.push(img);
+        }
+    }
+    let now = now_secs();
+    restored.retain(|img| now - img.at <= KEEP_SECS);
+    let mut images = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    for img in restored {
+        push_image(&mut images, img, MAX_IMAGES, MAX_IMAGE_BYTES);
+    }
+    drop(images);
+    prune_image_files();
+}
+
 /// Drops text and pictures older than the keep time (no timer: runs on each clipboard change).
 fn prune_expired(now: i64) {
     HISTORY.lock().unwrap().retain(|e| now - e.at <= KEEP_SECS);
-    IMAGES.lock().unwrap().retain(|e| now - e.at <= KEEP_SECS);
+    let mut images = IMAGES.lock().unwrap();
+    let mut kept = Vec::with_capacity(images.len());
+    for img in images.drain(..) {
+        if now - img.at > KEEP_SECS {
+            remove_image_file(&img);
+        } else {
+            kept.push(img);
+        }
+    }
+    *images = kept;
 }
 
 /// Pictures in history, newest first.
 pub fn images() -> Vec<Image> {
+    load_image_store();
     let now = now_secs();
     let mut g = IMAGES.lock().unwrap();
     g.retain(|e| now - e.at <= KEEP_SECS);
@@ -180,7 +324,7 @@ fn image_from_dib(dib: &[u8], now: i64) -> Option<Image> {
         w,
         h,
         thumb: Arc::new(thumb),
-        original: (dib.len() <= ORIGINAL_MAX).then(|| Arc::new(dib.to_vec())),
+        original: None,
     })
 }
 
@@ -193,7 +337,13 @@ pub fn history() -> Vec<Entry> {
 
 pub fn clear() {
     HISTORY.lock().unwrap().clear();
-    IMAGES.lock().unwrap().clear();
+    let mut images = IMAGES.lock().unwrap();
+    for img in images.iter() {
+        remove_image_file(img);
+    }
+    images.clear();
+    drop(images);
+    prune_image_files();
 }
 
 pub fn set_enabled(on: bool) {
@@ -297,7 +447,11 @@ unsafe fn read_dib() -> Option<Clip> {
     if p.is_null() {
         return None;
     }
-    let img = image_from_dib(std::slice::from_raw_parts(p, size), now_secs());
+    let bytes = std::slice::from_raw_parts(p, size);
+    let img = image_from_dib(bytes, now_secs()).map(|mut img| {
+        store_image(&mut img, bytes);
+        img
+    });
     let _ = GlobalUnlock(g);
     img.map(Clip::Image)
 }
@@ -309,7 +463,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             match read_clip(hwnd) {
                 Some(Clip::Text(t)) => push(&mut HISTORY.lock().unwrap(), &t, now_secs()),
                 Some(Clip::Image(i)) => {
-                    push_image(&mut IMAGES.lock().unwrap(), i, MAX_IMAGES, MAX_IMAGE_BYTES)
+                    {
+                        let mut images = IMAGES.lock().unwrap();
+                        push_image(&mut images, i, MAX_IMAGES, MAX_IMAGE_BYTES);
+                    }
+                    prune_image_files();
                 }
                 None => {}
             }
@@ -320,6 +478,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 }
 
 pub fn init() -> windows_core::Result<()> {
+    load_image_store();
     unsafe {
         let hi = GetModuleHandleW(None)?.into();
         let class = w!("AzrClipboard");
@@ -407,8 +566,12 @@ pub fn copy_image(id: u64) -> bool {
     let Some(img) = IMAGES.lock().unwrap().iter().find(|i| i.id == id).cloned() else {
         return false;
     };
-    match &img.original {
-        Some(o) => set_clip(CF_DIB, o),
+    match img
+        .original
+        .as_ref()
+        .and_then(|path| std::fs::read(path).ok())
+    {
+        Some(original) => set_clip(CF_DIB, &original),
         None => set_clip(CF_DIB, &dib_from_bgra(img.w, img.h, &img.thumb)),
     }
 }
