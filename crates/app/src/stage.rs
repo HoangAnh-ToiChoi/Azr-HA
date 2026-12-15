@@ -2528,8 +2528,10 @@ impl St {
     }
 
     fn check_overlap(&mut self) {
-        if crate::fullscreen::on_selected() || crate::fullscreen::display_guard::busy() || paused()
-        {
+        let blocked = crate::fullscreen::on_selected()
+            || crate::fullscreen::display_guard::busy()
+            || paused();
+        if blocked {
             if let Some(strip) = self.strip.as_mut() {
                 strip.shown = false;
                 strip.popup.hide();
@@ -2564,7 +2566,8 @@ impl St {
         } else {
             (r.left as f32) < strip.w - 6.0 * strip.dpi
         };
-        let want_shown = !overlap || self.peek;
+        let want_shown =
+            rules::strip_wanted(prefs::get().stage_strip_pinned, overlap, self.peek, blocked);
         self.set_strip_shown(want_shown);
     }
 

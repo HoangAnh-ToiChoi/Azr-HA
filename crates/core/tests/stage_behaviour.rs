@@ -9,7 +9,8 @@ use azr_core::stage::{
 use azr_core::stage::{
     card_depth, card_turn, dock_activation_may_minimize, dock_click,
     dock_click_after_dock_minimize, early_restore_delay_ms, is_double_click, minimize_route,
-    minimizes_to_park, needs_dock_snapshot, DockClick, MinimizeRoute, MinimizeSource, Stage,
+    minimizes_to_park, needs_dock_snapshot, strip_wanted, DockClick, MinimizeRoute, MinimizeSource,
+    Stage,
 };
 
 #[test]
@@ -1213,4 +1214,28 @@ fn live_captures_wait_only_briefly_after_a_card_lands() {
     assert_eq!(LIVE_AFTER_FLY_MS, 150);
     assert!(!live_may_start(false, Some(149)));
     assert!(live_may_start(false, Some(150)));
+}
+
+#[test]
+fn pinned_strip_stays_visible_when_a_window_covers_it() {
+    assert!(strip_wanted(true, true, false, false));
+    assert!(strip_wanted(true, true, true, false));
+}
+
+#[test]
+fn pinned_strip_still_hides_for_fullscreen_and_game() {
+    assert!(!strip_wanted(true, false, false, true));
+    assert!(!strip_wanted(true, true, true, true));
+}
+
+#[test]
+fn auto_hide_strip_hides_when_a_window_covers_it() {
+    assert!(!strip_wanted(false, true, false, false));
+    assert!(strip_wanted(false, false, false, false));
+}
+
+#[test]
+fn auto_hide_strip_peeks_when_hovered() {
+    assert!(strip_wanted(false, true, true, false));
+    assert!(!strip_wanted(false, true, true, true));
 }

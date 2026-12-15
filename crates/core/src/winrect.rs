@@ -198,6 +198,25 @@ pub fn pushed_off_screen(before: Rect, after: Rect, screen: Rect) -> bool {
     mostly_inside(before, screen) && !mostly_inside(after, screen)
 }
 
+/// Whether a window that was just pushed off the screen edge should be moved
+/// back: only when nobody is dragging it, Azr does not own its position
+/// (parked or minimized) and no game is running.
+pub fn should_rescue_offscreen(
+    pushed: bool,
+    mouse_down: bool,
+    parked: bool,
+    minimized: bool,
+    game: bool,
+) -> bool {
+    pushed && !mouse_down && !parked && !minimized && !game
+}
+
+/// Where a rescued window goes: same size, centred in `work` (the work area
+/// of the monitor nearest to it), shrunk only if it is bigger than `work`.
+pub fn rescue_rect(r: Rect, work: Rect) -> Rect {
+    centered_in((r.2 - r.0, r.3 - r.1), work)
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -306,5 +325,43 @@ mod tests {
             (110, 100, 410, 400),
             screen
         ));
+    }
+
+    #[test]
+    fn a_window_thrown_off_the_left_edge_is_brought_back() {
+        assert!(should_rescue_offscreen(true, false, false, false, false));
+        let work = (0, 0, 2560, 1400);
+        let r = rescue_rect((-2348, 52, 240, 1254), work);
+        assert!(mostly_inside(r, work));
+    }
+
+    #[test]
+    fn a_window_the_user_is_dragging_is_left_alone() {
+        assert!(!should_rescue_offscreen(true, true, false, false, false));
+        assert!(!should_rescue_offscreen(true, false, true, false, false));
+        assert!(!should_rescue_offscreen(true, false, false, true, false));
+        assert!(!should_rescue_offscreen(true, false, false, false, true));
+        assert!(!should_rescue_offscreen(false, false, false, false, false));
+    }
+
+    #[test]
+    fn a_rescued_window_keeps_its_size_and_fits_the_work_area() {
+        let work = (0, 0, 1920, 1040);
+        let r = rescue_rect((-1500, 10, -500, 710), work);
+        assert_eq!((r.2 - r.0, r.3 - r.1), (1000, 700));
+        assert_eq!(r, (460, 170, 1460, 870));
+    }
+
+    #[test]
+    fn a_rescued_window_bigger_than_the_work_area_is_shrunk_to_it() {
+        let work = (0, 0, 1000, 800);
+        assert_eq!(rescue_rect((-3000, 0, 100, 2000), work), work);
+    }
+
+    #[test]
+    fn a_rescued_window_lands_on_a_left_monitor_with_negative_coordinates() {
+        let work = (-1920, 0, 0, 1040);
+        let r = rescue_rect((-4000, 100, -3000, 600), work);
+        assert_eq!(r, (-1460, 270, -460, 770));
     }
 }

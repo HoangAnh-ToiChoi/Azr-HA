@@ -415,6 +415,8 @@ pub struct Settings {
     pub notch_glance_media: bool,
     /// Stage swap: the leaving app slides to the queue first, then the chosen one slides in.
     pub stage_sequential: bool,
+    /// Right-hand window strip stays visible even when a window covers it.
+    pub stage_strip_pinned: bool,
     /// Azr's own volume/brightness popup (top center) replaces Windows' one.
     pub hud_custom: bool,
     /// Show Azr-owned update notices. Windows and other app notifications remain Shell-managed.
@@ -522,6 +524,7 @@ impl Default for Settings {
             stage_overflow_to_dock: false,
             notch_glance_media: false,
             stage_sequential: true,
+            stage_strip_pinned: false,
             hud_custom: false,
             azr_update_notice: true,
             win_a_cc: false,
@@ -572,6 +575,7 @@ impl Settings {
             stage_minimize_window_alone: true,
             stage_overflow_to_dock: false,
             stage_sequential: true,
+            stage_strip_pinned: false,
             stage_desktop_click: true,
             stage_preview_mode: StagePreviewMode::HoverLive,
             widget_style: 1,
@@ -797,6 +801,11 @@ impl Settings {
                 "stage" => {
                     if let Some(b) = parse_bool(v) {
                         s.stage = b;
+                    }
+                }
+                "stage_strip_pinned" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.stage_strip_pinned = b;
                     }
                 }
                 "stage_right" => {
@@ -1144,13 +1153,15 @@ stage_minimize_window_alone={}
 stage_overflow_to_dock={}
 notch_glance_media={}
 stage_sequential={}
+stage_strip_pinned={}
 ",
             self.stage_screen_apps,
             self.stage_minimize_to_queue,
             self.stage_minimize_window_alone,
             self.stage_overflow_to_dock,
             self.notch_glance_media,
-            self.stage_sequential
+            self.stage_sequential,
+            self.stage_strip_pinned
         ));
         text.push_str(&format!(
             "hud_custom={}
@@ -1996,6 +2007,14 @@ notch_glance_media=true",
     fn old_stage_trigger_key_from_the_first_draft_is_ignored() {
         let s = Settings::parse("stage_trigger=minimize");
         assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn strip_pinned_setting_round_trips() {
+        assert!(!Settings::default().stage_strip_pinned);
+        let s = Settings::parse("stage_strip_pinned=true");
+        assert!(s.stage_strip_pinned);
+        assert!(Settings::parse(&s.serialize()).stage_strip_pinned);
     }
 
     #[test]
