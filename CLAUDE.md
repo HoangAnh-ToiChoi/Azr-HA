@@ -62,6 +62,14 @@ Sếp yêu cầu: **không được tự nhìn code rồi bảo "mượt"**. Đ�
 - Sau khi cài (được phép `-SkipChecks`, bỏ bước đo chuyển động của cổng), ghost **phải tự dùng máy** (computer-use: chụp màn hình, bấm, gõ phím) để làm lại đúng thao tác sếp báo lỗi và nhìn kết quả trên màn hình.
 - Báo "đã sửa" chỉ khi đã thấy tận mắt trên máy. Phần không thao tác được (vd phải vào trận game) thì ghi rõ "chưa kiểm được trên máy", không suy từ code.
 
+## Hiệu năng đi cùng tính năng, không tối ưu dồn cuối (sếp chốt 15/12/2026)
+
+1. **Ngân sách trong spec:** mỗi spec ghi rõ giới hạn của tính năng: giao diện đứng ≤ 24 ms, RAM tăng tối đa bao nhiêu MB, lúc rảnh không tốn thêm CPU. Agent làm theo giới hạn đó ngay từ đầu.
+2. **Mỗi bản cài đều đo (không đụng chuột):** sau khi cài, kể cả `-SkipChecks`, chạy `powershell -File scripts\perf-snapshot.ps1 -Label "<tên bản>"`. Script đo RAM/CPU 15 s và tổng hợp `stall`/`span` của phiên Azr hiện tại, rồi thêm một dòng vào `docs/hieu-nang-theo-ban.md`. Bản mới tệ hơn bản trước thì tìm gốc trước khi làm tiếp.
+3. **Luật hiệu năng là test:** luật giữ máy nhẹ (tần suất hỏi, hoãn khi đang bay, dừng khi ẩn, giới hạn số phiên) phải là hàm thuần trong `core`, có test tên theo tình huống. Tối ưu làm hỏng tính năng thì test tính năng đỏ, thêm tính năng làm nặng máy thì test hiệu năng đỏ.
+4. **Thiết kế rẻ từ gốc:** chờ sự kiện thay vì hỏi liên tục; việc nặng (chụp ảnh, liệt kê cửa sổ, DestroyWindow) không làm trên luồng giao diện; ẩn đi thì dừng hẳn; đã tạo thì dùng lại.
+5. **Không sửa theo đoán:** có số đo hoặc phép thử trên máy trước, mỗi lần đổi một chỗ, đo trước và sau. Đổi hành vi thì so với bản sếp thấy đúng (vd bản 1.3 của Dock) trước khi sửa.
+
 ## Chống lỗi cũ quay lại
 
 - Mỗi lỗi sếp báo → test tên theo tình huống (TDD) **và** một dòng trong `docs/kiem-tra-hoi-quy.md`.

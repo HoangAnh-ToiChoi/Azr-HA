@@ -165,6 +165,8 @@ const VI: &[(&str, &str)] = &[
         "Tạm dừng Quản lý cửa sổ khi chơi game",
     ),
     ("Window list position", "Vị trí danh sách cửa sổ"),
+    ("Right-hand window strip", "Dải cửa sổ bên phải"),
+    ("Keep windows", "Giữ cửa sổ"),
     ("Left", "Trái"),
     ("Right", "Phải"),
     ("Desktop icons", "Biểu tượng màn hình nền"),

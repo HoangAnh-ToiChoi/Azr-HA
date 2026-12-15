@@ -231,6 +231,7 @@ enum Action {
     StagePreview(u8),
     StageFlag(u8),
     StageRight(bool),
+    StageStripPinned(bool),
     StageIcons(u8),
     StageScreenApps(u8),
     StageOverflowDock(bool),
@@ -2569,6 +2570,14 @@ impl Win {
                             if s.stage_right { 1 } else { 0 },
                         ),
                         RowDef::Segments(
+                            prefs::tr("Right-hand window strip"),
+                            vec![
+                                (prefs::tr("Auto-hide"), Action::StageStripPinned(false)),
+                                (prefs::tr("Keep windows"), Action::StageStripPinned(true)),
+                            ],
+                            if s.stage_strip_pinned { 1 } else { 0 },
+                        ),
+                        RowDef::Segments(
                             prefs::tr("Desktop icons"),
                             vec![
                                 (prefs::tr("Hidden"), Action::StageIcons(0)),
@@ -3979,6 +3988,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     _ => s.stage_titles = !s.stage_titles,
                 }),
                 Some(Action::StageRight(right)) => prefs::update(|s| s.stage_right = right),
+                Some(Action::StageStripPinned(pinned)) => {
+                    prefs::update(|s| s.stage_strip_pinned = pinned)
+                }
                 Some(Action::StageScreenApps(n)) => prefs::update(|s| s.stage_screen_apps = n),
                 Some(Action::StageOverflowDock(to_dock)) => {
                     prefs::update(|s| s.stage_overflow_to_dock = to_dock)

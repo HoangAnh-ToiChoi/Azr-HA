@@ -333,6 +333,14 @@ pub fn restore_minimize_for_queue(hwnd: isize) -> bool {
         let mut restore = original;
         restore.flags = WINDOWPLACEMENT_FLAGS(restore.flags.0 & !WPF_RESTORETOMAXIMIZED.0);
         restore.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+        crate::log::line(
+            "park",
+            &format!(
+                "restore_minimize_for_queue hwnd={hwnd} normal={:?} showCmd={}",
+                ltrb(&restore.rcNormalPosition),
+                restore.showCmd
+            ),
+        );
         if SetWindowPlacement(w, &restore).is_err() {
             return false;
         }
@@ -517,6 +525,13 @@ pub fn unpark(p: &Parked) {
             Some((work, _)) => keep_title_bar_reachable(p.rect, work),
             None => p.rect,
         };
+        crate::log::line(
+            "park",
+            &format!(
+                "unpark hwnd={} rect={rect:?} saved={:?} maximized={}",
+                p.hwnd, p.rect, p.maximized
+            ),
+        );
         if p.maximized {
             if let Some(mut wp) = placement(w) {
                 wp.rcNormalPosition = to_rect(unshift(rect, p.offset));
@@ -548,6 +563,13 @@ pub fn unpark_minimized(p: &Parked) {
             Some((work, _)) => keep_title_bar_reachable(p.rect, work),
             None => p.rect,
         };
+        crate::log::line(
+            "park",
+            &format!(
+                "unpark_minimized hwnd={} rect={rect:?} saved={:?} maximized={}",
+                p.hwnd, p.rect, p.maximized
+            ),
+        );
         if let Some(mut wp) = placement(w) {
             wp.rcNormalPosition = to_rect(unshift(rect, p.offset));
             let restore_max = if p.maximized {
