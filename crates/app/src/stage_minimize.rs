@@ -532,6 +532,16 @@ impl St {
         )])
     }
 
+    /// Finishes a minimize Stage undid early (to picture the window). The
+    /// minimize event this raises is Stage's own: recorded so `queue_minimize`
+    /// treats it as an echo instead of restoring the window again (a multi-app
+    /// burst otherwise restores and re-minimizes forever).
+    pub(super) fn minimize_again(&mut self, hwnd: isize) {
+        self.min.own.retain(|(w, _)| *w != hwnd);
+        self.min.own.push((hwnd, Instant::now()));
+        winops::send(self.ctl.0 as isize, winops::Op::MinimizeAgain(hwnd));
+    }
+
     /// Minimize events wait [`MIN_SETTLE_MS`] so a Win+M burst is seen whole.
     fn queue_minimize(&mut self, hwnd: isize, blocked: bool) {
         self.expire_refusals();
@@ -684,7 +694,7 @@ impl St {
                     self.min.blocked.retain(|w| *w != hwnd);
                     self.complete_minimize(hwnd);
                 } else if self.min.restored_early.contains(&hwnd) {
-                    winops::send(self.ctl.0 as isize, winops::Op::MinimizeAgain(hwnd));
+                    self.minimize_again(hwnd);
                     self.min.restored_early.retain(|w| *w != hwnd);
                 }
             }
@@ -711,7 +721,7 @@ impl St {
             } else if !accepted && restored {
                 // If Stage rejected the window or could not create a queue
                 // card, finish the minimize the user originally requested.
-                winops::send(self.ctl.0 as isize, winops::Op::MinimizeAgain(hwnd));
+                self.minimize_again(hwnd);
             }
         }
     }

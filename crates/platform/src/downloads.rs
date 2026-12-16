@@ -1,9 +1,36 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+/// Thư mục Tải xuống thật của người dùng (theo Windows, kể cả khi đã dời ổ).
 pub fn folder() -> Option<PathBuf> {
-    let p = PathBuf::from(std::env::var_os("USERPROFILE")?).join("Downloads");
-    p.is_dir().then_some(p)
+    pick(
+        known_downloads(),
+        std::env::var_os("USERPROFILE").map(PathBuf::from),
+        |p| p.is_dir(),
+    )
+}
+
+fn pick(
+    known: Option<PathBuf>,
+    home: Option<PathBuf>,
+    is_dir: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    known
+        .filter(|p| is_dir(p))
+        .or_else(|| home.map(|h| h.join("Downloads")).filter(|p| is_dir(p)))
+}
+
+fn known_downloads() -> Option<PathBuf> {
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+    };
+    unsafe {
+        let ptr = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?;
+        let s = ptr.to_string().ok();
+        CoTaskMemFree(Some(ptr.0.cast()));
+        s.map(PathBuf::from)
+    }
 }
 
 fn skip(name: &str) -> bool {
@@ -39,6 +66,33 @@ pub fn latest(n: usize) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_follow_the_folder_windows_says() {
+        // Sếp đã dời Tải xuống sang D:\Downloads, thư mục cũ trong C:\Users vẫn còn.
+        let got = pick(
+            Some(PathBuf::from(r"D:\Downloads")),
+            Some(PathBuf::from(r"C:\Users\a")),
+            |_| true,
+        );
+        assert_eq!(got, Some(PathBuf::from(r"D:\Downloads")));
+    }
+
+    #[test]
+    fn downloads_fall_back_to_home_when_windows_has_no_answer() {
+        let home = Some(PathBuf::from(r"C:\Users\a"));
+        assert_eq!(
+            pick(None, home.clone(), |_| true),
+            Some(PathBuf::from(r"C:\Users\a\Downloads"))
+        );
+        // Thư mục Windows trả về đã bị xoá: dùng thư mục nhà.
+        assert_eq!(
+            pick(Some(PathBuf::from(r"E:\gone")), home, |p| !p
+                .starts_with(r"E:\")),
+            Some(PathBuf::from(r"C:\Users\a\Downloads"))
+        );
+        assert_eq!(pick(None, None, |_| true), None);
+    }
 
     #[test]
     fn partial_downloads_are_hidden() {

@@ -960,6 +960,22 @@ pub fn strip_wanted(pinned: bool, overlapped: bool, peek: bool, blocked: bool) -
 #[cfg(test)]
 mod tests {
     #[test]
+    fn minimizing_three_apps_at_once_does_not_flicker_forever() {
+        use super::{minimize_is_echo, minimizes_to_park};
+        // Claude, VS Code, Chrome minimized together (Win+M, a screen takeover).
+        let burst = [(1, 0), (2, 5), (3, 9)];
+        // A multi-app burst is not queued: Stage minimizes them again itself.
+        assert!(minimizes_to_park(&burst).is_empty());
+        // That re-minimize comes back as minimize events a few ms later. Stage
+        // recorded it as its own, so it is an echo: no restore, no new round.
+        for _ in [1, 2, 3] {
+            assert!(minimize_is_echo(Some(4), false));
+        }
+        // A window Stage never touched is a real minimize.
+        assert!(!minimize_is_echo(None, false));
+    }
+
+    #[test]
     fn a_window_windows_refuses_to_capture_is_not_retried_forever() {
         let wanted = vec![("msinfo".to_string(), 7), ("notepad".to_string(), 8)];
         // msinfo32 was refused once: go on to the next app, never back to it.
