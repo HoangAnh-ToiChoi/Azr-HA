@@ -14,13 +14,15 @@
 </div>
 
 > **Azr-HA** is a personal fork of [Ericismee/Azr](https://github.com/Ericismee/Azr) with extra, opt-in window options (Stage queue with up to 3 apps, minimize-to-queue, "hide top bar when maximized", compact track info on the Island) and fixes (mouse cursor in fullscreen games, Dock launches, Windows-key focus, Vietnamese typing in Launchpad).
-> **[Download Azr-HA vip pro 2 installer (.exe)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-2/Azr-HA-vip-pro-2-Setup-Windows11-x64.exe)** · double-click to install · or the [vip pro 2 portable ZIP](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-2/Azr-HA-vip-pro-2-Windows-x64-Portable.zip). All credit for Azr goes to its original author; licensed under PolyForm Noncommercial (see [LICENSE.md](LICENSE.md)).
+> **[Download Azr-HA vip pro 3 installer (.exe)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-3/Azr-HA-vip-pro-3-Setup-Windows11-x64.exe)** · double-click to install · or the [vip pro 3 portable ZIP](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-3/Azr-HA-vip-pro-3-Windows-x64-Portable.zip). All credit for Azr goes to its original author; licensed under PolyForm Noncommercial (see [LICENSE.md](LICENSE.md)).
 
-> **New in vip pro 2:** right-hand window strip with *Auto-hide* or *Keep windows* (always visible, hides for fullscreen video and games) · every queue card stays live (Discord, Chrome…), not only the first · smoother app switching from the queue and the Dock (build 1.3 Dock flow restored) · windows no longer glued into one card after a game · windows thrown off screen are brought back · volume HUD follows the percent, Control Center shows the real level · in games, volume/brightness keys and Windows' own bar are left to Windows.
+> **New in vip pro 3:** the Dock's Downloads stack opens your real Downloads folder, even when it was moved to another drive · minimizing several apps at once (Win+M) no longer makes windows flicker endlessly · Docker opens from the Dock even when it is not running yet · Dock right-click → Open starts games through their launcher (Delta Force).
+>
+> **Also in vip pro 2:** right-hand window strip with *Auto-hide* or *Keep windows* (always visible, hides for fullscreen video and games) · every queue card stays live (Discord, Chrome…), not only the first · smoother app switching from the queue and the Dock (build 1.3 Dock flow restored) · windows no longer glued into one card after a game · windows thrown off screen are brought back · volume HUD follows the percent, Control Center shows the real level · in games, volume/brightness keys and Windows' own bar are left to Windows.
 
 Azr is a desktop customization app for **Windows 11**, inspired by macOS. It adds a Dock, Dynamic Island, menu bar, quick controls, and desktop widgets, with appearance settings you can adjust to suit your workflow. Available in English and Vietnamese.
 
-**[Download Azr-HA vip pro 2](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-2/Azr-HA-vip-pro-2-Setup-Windows11-x64.exe)** · [Share your desktop](https://github.com/Ericismee/Azr/discussions/3) · [Screenshots](#screenshots) · [Tiếng Việt](README.vi.md)
+**[Download Azr-HA vip pro 3](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-3/Azr-HA-vip-pro-3-Setup-Windows11-x64.exe)** · [Share your desktop](https://github.com/Ericismee/Azr/discussions/3) · [Screenshots](#screenshots) · [Tiếng Việt](README.vi.md)
 
 ## Main features
 
@@ -72,9 +74,9 @@ In this Task Manager snapshot, Azr shows **6.6 MB** of memory and **0.1% CPU**, 
 
 ## Download and run
 
-**[Download the Azr-HA vip pro 2 installer for Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-2/Azr-HA-vip-pro-2-Setup-Windows11-x64.exe)**. Double-click it: Azr-HA installs to `%LOCALAPPDATA%\Programs\Azr-HA` without admin rights, adds a Start menu shortcut and can be removed from Settings → Apps.
+**[Download the Azr-HA vip pro 3 installer for Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-3/Azr-HA-vip-pro-3-Setup-Windows11-x64.exe)**. Double-click it: Azr-HA installs to `%LOCALAPPDATA%\Programs\Azr-HA` without admin rights, adds a Start menu shortcut and can be removed from Settings → Apps.
 
-Prefer no installer? Use the **[vip pro 2 portable ZIP](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-2/Azr-HA-vip-pro-2-Windows-x64-Portable.zip)**: extract the whole archive, then open `azr.exe`. To start it with Windows, turn on *Start at login* in Settings.
+Prefer no installer? Use the **[vip pro 3 portable ZIP](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-3/Azr-HA-vip-pro-3-Windows-x64-Portable.zip)**: extract the whole archive, then open `azr.exe`. To start it with Windows, turn on *Start at login* in Settings.
 
 The files are unsigned: if SmartScreen warns, choose *More info → Run anyway*. Each [release](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest) lists their SHA-256. With default settings Azr-HA uses about 25–30 MB of RAM; with live previews in the queue turned on, up to about 75 MB.
 
