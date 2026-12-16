@@ -263,13 +263,22 @@ pub fn poll() {
 /// but a browser or Electron window covering the screen is video, not a game.
 pub fn game_blocks_hud() -> bool {
     let front = focus::foreground();
+    // A game session (loading screen, windowed match, Alt+Tab out) leaves the
+    // popup to Windows throughout, not only while it is fullscreen.
+    // Checked first: this runs on the keyboard hook thread, keep it short.
+    // (Game sessions exist only with "pause Stage in games" on.)
+    let session = gamemode::active();
+    if session {
+        return true;
+    }
     if front == 0 || crate::topmost::is_own_window(front) {
-        return exclusive();
+        return session || exclusive();
     }
     let class = azr_platform::wins::enumerate::class_of_window(front);
     let covers = !matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
         && azr_platform::wins::overlap::primary_fullscreen(front);
     azr_core::hud::keys::game_keeps_windows_popup(
+        session,
         exclusive(),
         is_game_window(front),
         covers,

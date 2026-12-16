@@ -817,7 +817,14 @@ impl Stage {
         }
         let on_screen = self.current.iter().position(|a| a == app);
         let group = match on_screen {
-            Some(i) if self.screen_apps > 1 || self.sibling_on_screen(app) => {
+            // Apps left on screen after a game (`loose`) are not a group the
+            // user built: one minimizing itself leaves the others in place.
+            Some(i)
+                if self.screen_apps > 1
+                    || self.sibling_on_screen(app)
+                    || self.loose.iter().any(|a| a == app) =>
+            {
+                self.loose.retain(|a| a != app);
                 vec![self.current.remove(i)]
             }
             Some(_) => std::mem::take(&mut self.current),

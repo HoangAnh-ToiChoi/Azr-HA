@@ -94,6 +94,7 @@ pub fn open_with_fallbacks(path: String, name: String) {
                     .starts_with(r"shell:AppsFolder\")
                     .then(|| registered_executable(&app.path))
                     .flatten(),
+                listed: app.listed,
                 name: app.name,
                 path: app.path,
             })

@@ -37,12 +37,16 @@ pub fn volume_key_action(vk: u32, hud_custom: bool, game_active: bool) -> KeyAct
 /// Electron window covering the screen is video or F11, not a game; any other
 /// covering window is still treated as a game, borderless ones included.
 pub fn game_keeps_windows_popup(
+    game_session: bool,
     exclusive: bool,
     game_window: bool,
     covers_screen: bool,
     class: &str,
 ) -> bool {
-    exclusive || game_window || (covers_screen && !crate::gamemode::browser_like(class))
+    game_session
+        || exclusive
+        || game_window
+        || (covers_screen && !crate::gamemode::browser_like(class))
 }
 
 /// New volume (0..=1) after `steps` key presses, snapped to whole percents like Windows.
@@ -121,6 +125,30 @@ pub fn hud_top_center(screen_w: i32, box_w: i32, island_bottom: i32, dpi: f32) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn during_a_game_the_volume_popup_stays_with_windows_even_in_a_window() {
+        // League's loading screen is a plain window, not fullscreen yet: Azr
+        // must not show its own popup next to Windows' one.
+        assert!(super::game_keeps_windows_popup(
+            true,
+            false,
+            false,
+            false,
+            "RiotWindowClass"
+        ));
+    }
+
+    #[test]
+    fn without_a_game_a_normal_window_keeps_azrs_popup() {
+        assert!(!super::game_keeps_windows_popup(
+            false,
+            false,
+            false,
+            false,
+            "Chrome_WidgetWin_1"
+        ));
+    }
+
     use super::*;
 
     #[test]
@@ -135,7 +163,7 @@ mod tests {
     #[test]
     fn fullscreen_youtube_or_discord_keeps_azr_volume_popup() {
         for class in ["Chrome_WidgetWin_1", "MozillaWindowClass"] {
-            assert!(!game_keeps_windows_popup(false, false, true, class));
+            assert!(!game_keeps_windows_popup(false, false, false, true, class));
         }
     }
 
@@ -145,24 +173,34 @@ mod tests {
         assert!(game_keeps_windows_popup(
             false,
             false,
+            false,
             true,
             "RiotWindowClass"
         ));
         // Unknown full-screen window: stay safe.
-        assert!(game_keeps_windows_popup(false, false, true, "SomeEngine"));
         assert!(game_keeps_windows_popup(
+            false,
+            false,
+            false,
+            true,
+            "SomeEngine"
+        ));
+        assert!(game_keeps_windows_popup(
+            false,
             true,
             false,
             false,
             "Chrome_WidgetWin_1"
         ));
         assert!(game_keeps_windows_popup(
+            false,
             false,
             true,
             true,
             "Chrome_WidgetWin_1"
         ));
         assert!(!game_keeps_windows_popup(
+            false,
             false,
             false,
             false,
