@@ -167,3 +167,29 @@ mod force_quit_tests {
         assert!(!force_quit_supported_image("game.exe"));
     }
 }
+
+/// Whether a process with this file name (e.g. `com.docker.backend.exe`) runs.
+pub fn is_running(image_name: &str) -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut e = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = false;
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok && !found {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+            found = String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(image_name);
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}

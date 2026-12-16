@@ -81,7 +81,9 @@ fn attempt(file: &str, params: Option<&str>) -> bool {
 /// first (keeps "Run as administrator" and a game's launcher); then the raw
 /// exe and the other fallbacks, each tried only if Windows refuses the last.
 pub fn open_with_fallbacks(path: String, name: String) {
-    use azr_core::launch_target::{launch_order, may_match, Candidate, Installed};
+    use azr_core::launch_target::{
+        app_link_service, launch_order, may_match, Candidate, Installed,
+    };
     off_thread(move || {
         let user = std::env::var("USERNAME").unwrap_or_default();
         // Resolve shortcut targets lazily, only for plausible names.
@@ -99,7 +101,8 @@ pub fn open_with_fallbacks(path: String, name: String) {
                 path: app.path,
             })
             .collect();
-        for candidate in launch_order(&path, &name, &installed, &user) {
+        let link_ready = app_link_service(&path).is_some_and(crate::process::is_running);
+        for candidate in launch_order(&path, &name, &installed, &user, link_ready) {
             let accepted = match &candidate {
                 Candidate::Open(file) => attempt(file, None),
                 Candidate::Run { file, params } => attempt(file, Some(params)),
