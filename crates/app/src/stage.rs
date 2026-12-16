@@ -908,7 +908,7 @@ impl St {
             }
         }
         for hwnd in std::mem::take(&mut self.min.restored_early) {
-            winops::send(self.ctl.0 as isize, winops::Op::MinimizeAgain(hwnd));
+            self.minimize_again(hwnd);
         }
         unsafe {
             let _ = KillTimer(Some(self.ctl), T_SHOT);

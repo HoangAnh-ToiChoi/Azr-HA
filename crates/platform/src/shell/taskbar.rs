@@ -21,9 +21,6 @@ const ABS_AUTOHIDE: i32 = 1;
 const ABS_ALWAYSONTOP: i32 = 2;
 
 static HIDDEN: AtomicBool = AtomicBool::new(false);
-/// A game runs: the taskbar is left to plain Windows auto-hide (marker and
-/// guard stay, so exit and crash still restore it).
-static GAME_PAUSED: AtomicBool = AtomicBool::new(false);
 
 struct Active {
     marker: Marker,
@@ -227,7 +224,6 @@ pub fn marker_exists(path: &Path) -> bool {
 pub fn restore_marker(m: &Marker) -> bool {
     let Some(p) = primary() else { return false };
     HIDDEN.store(false, Ordering::Relaxed);
-    GAME_PAUSED.store(false, Ordering::Relaxed);
     abm_set_state(
         p,
         if m.abstate >= 0 {
@@ -319,7 +315,6 @@ pub fn restore() -> bool {
     remove_enforcer();
     let Some(a) = active else {
         HIDDEN.store(false, Ordering::Relaxed);
-        GAME_PAUSED.store(false, Ordering::Relaxed);
         return true;
     };
     let ok = restore_marker(&a.marker);
@@ -332,36 +327,8 @@ pub fn restore() -> bool {
     ok
 }
 
-/// During a game: let Windows own the taskbar (auto-hide, not parked) so its
-/// volume/brightness bar can show. Only when Azr hid it; idempotent.
-pub fn pause_for_game() {
-    if !is_hidden() || GAME_PAUSED.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    remove_enforcer();
-    let m = lock(&ACTIVE).as_ref().map(|a| a.marker.clone());
-    if let (Some(m), Some(p)) = (m, primary()) {
-        abm_set_state(p, ABS_AUTOHIDE);
-        restore_window(p, m.primary, m.primary_visible);
-        for s in secondaries() {
-            let id = s.0 as isize;
-            restore_window(s, m.secondary_rect(id), !m.hidden_secondaries.contains(&id));
-        }
-    }
-    crate::log::line("taskbar", "game on: left to Windows auto-hide");
-}
-
-/// Game over: hide the taskbar again as before. Idempotent.
-pub fn resume_after_game() {
-    if !GAME_PAUSED.swap(false, Ordering::Relaxed) {
-        return;
-    }
-    reassert();
-    crate::log::line("taskbar", "game off: hidden again");
-}
-
 pub fn reassert() {
-    if !is_hidden() || GAME_PAUSED.load(Ordering::Relaxed) {
+    if !is_hidden() {
         return;
     }
     if let Some(p) = primary() {
@@ -383,7 +350,7 @@ unsafe extern "system" fn enforcer(
     _thread: u32,
     _time: u32,
 ) {
-    if !is_hidden() || GAME_PAUSED.load(Ordering::Relaxed) || id_object != 0 || hwnd.0.is_null() {
+    if !is_hidden() || id_object != 0 || hwnd.0.is_null() {
         return;
     }
     let c = class_of(hwnd);

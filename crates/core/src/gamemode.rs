@@ -101,46 +101,9 @@ pub fn stage_is_paused(setting_on: bool, game_mode: bool) -> bool {
     setting_on && game_mode
 }
 
-/// What Azr does with the Windows taskbar. Windows 11 draws its own volume
-/// and brightness bar through the taskbar; with the bar hidden and parked
-/// off-screen that bar cannot show, so during a game it is left to Windows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskbarMode {
-    /// Azr hides it fully (parked off-screen), as always.
-    Hidden,
-    /// Plain Windows auto-hide: Azr keeps hands off, the OSD can show.
-    AutoHideOnly,
-    /// Azr never hid it, so there is nothing to manage.
-    Untouched,
-}
-
-pub fn taskbar_mode(takeover_hidden: bool, game_active: bool) -> TaskbarMode {
-    match (takeover_hidden, game_active) {
-        (false, _) => TaskbarMode::Untouched,
-        (true, true) => TaskbarMode::AutoHideOnly,
-        (true, false) => TaskbarMode::Hidden,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn during_a_game_the_taskbar_is_left_to_windows_so_its_volume_bar_shows() {
-        assert_eq!(taskbar_mode(true, true), TaskbarMode::AutoHideOnly);
-    }
-
-    #[test]
-    fn after_the_game_azr_hides_the_taskbar_again() {
-        assert_eq!(taskbar_mode(true, false), TaskbarMode::Hidden);
-    }
-
-    #[test]
-    fn azr_never_touches_a_taskbar_it_did_not_hide() {
-        assert_eq!(taskbar_mode(false, true), TaskbarMode::Untouched);
-        assert_eq!(taskbar_mode(false, false), TaskbarMode::Untouched);
-    }
 
     #[test]
     fn only_an_exclusive_d3d_window_starts_game_mode() {

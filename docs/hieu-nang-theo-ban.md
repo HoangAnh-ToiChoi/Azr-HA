@@ -9,3 +9,14 @@ Bản mới tệ hơn bản trước: tìm gốc (dòng `stall`/`span` trong log
 | 2026-12-15 13:00 | bản đầu (HUD, poll chậm lại) | 44,1 MB (đỉnh 91) | 0,61 % | 1 lần, lâu nhất 32 ms | live.release 31, sync_live 32 | — |
 | 2026-12-15 17:55 | bản 11 (bậc thang, đổi app mượt) | 67,2 MB (đỉnh 67,3) | 0,54 % | 3 lần, lâu nhất 56 ms | menubar.render 245 (lúc khởi động), observe_now 140, apply 138 | 7 phút |
 | 2026-12-15 22:10 | strip pin + chống văng | 72.8 MB (đỉnh 74.6) | 0.67 % | 5 lần, lâu nhất 74 ms | menubar.render 273, observe_now 128, apply.loop 124 | 1 phút |
+| 2026-12-16 00:34 | game release + docker | 65.2 MB (đỉnh 67.0) | 0.77 % | 4 lần, lâu nhất 62 ms | menubar.render 303, observe_now 155, apply 153 | 1 phút |
+| 2026-12-16 00:49 | docker dashboard link | 65.9 MB (đỉnh 67.4) | 0.88 % | 7 lần, lâu nhất 81 ms | menubar.render 407, observe_now 338, apply 335 | 1 phút |
+| 2026-12-16 01:04 | hud theo game, bo xep lai sau tran | 66.4 MB (đỉnh 66.6) | 0.72 % | 1 lần, lâu nhất 72 ms | menubar.render 385, observe_now 205, apply 203 | 1 phút |
+| 2026-12-16 01:09 | readme-vip-pro-2 + docker | 65.6 MB (đỉnh 104.9) | 3.96 % | 2 lần, lâu nhất 68 ms | menubar.render 289, observe_now 155, apply.loop 153 | 1 phút |
+| 2026-12-16 01:11 | readme-vip-pro-2 + docker (lan 2) | 65.8 MB (đỉnh 66.5) | 0.85 % | 9 lần, lâu nhất 106 ms | menubar.render 289, observe_now 155, apply 153 | 2 phút |
+| 2026-12-16 01:22 | fix/game-release-and-dock-launch | 64.0 MB (đỉnh 64.1) | 0.52 % | 2 lần, lâu nhất 63 ms | menubar.render 308, observe_now 153, apply 151 | 1 phút |
+| 2026-12-16 01:28 | sau tran khong keo cua so khac | 66.7 MB (đỉnh 66.8) | 0.45 % | 1 lần, lâu nhất 53 ms | menubar.render 269, observe_now 133, apply.loop 131 | 1 phút |
+| 2026-12-16 21:04 | fix/downloads-known-folder | 63.8 MB (đỉnh 84.3) | 0.54 % | 2 lần, lâu nhất 83 ms | menubar.render 319, observe_now 234, apply 232 | 0 phút |
+| 2026-12-16 21:09 | fix/downloads-known-folder (lan 2; 177/191 lần đứng rơi vào đúng phút ghost điều khiển màn hình bằng computer-use, ngoài phút đó 2–4 lần/phút như bản cũ) | 67.7 MB (đỉnh 70.4) | 0.50 % | 191 lần, lâu nhất 2721 ms | menubar.render 319, observe_now 234, apply 232 | 6 phút |
+| 2026-12-16 21:33 | fix minimize loop (nhieu app cung luc) | 82.4 MB (đỉnh 83.9) | 0.58 % | 18 lần, lâu nhất 140 ms | menubar.render 566, observe_now 389, apply.loop 385 | 3 phút |
+| 2026-12-16 21:34 | fix minimize loop (lan 2, may yen) | 69.6 MB (đỉnh 81.9) | 0.55 % | 20 lần, lâu nhất 140 ms | menubar.render 566, observe_now 389, apply.loop 385 | 4 phút |

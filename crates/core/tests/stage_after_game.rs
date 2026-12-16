@@ -161,12 +161,14 @@ fn switching_after_a_match_queues_each_app_alone() {
 }
 
 #[test]
-fn minimizing_after_a_match_queues_each_app_alone() {
+fn minimizing_after_a_match_queues_only_that_app_as_its_own_card() {
+    // Sếp 16/12: after a game nothing else may be minimized along with it.
     let mut st = Stage::default();
     st.set_screen_apps(1);
     st.resume_quiet(&s(&["chrome", "riot"]));
     st.minimize("riot");
-    assert_eq!(st.strip, vec![s(&["riot"]), s(&["chrome"])]);
+    assert_eq!(st.strip, vec![s(&["riot"])]);
+    assert_eq!(st.current, s(&["chrome"]));
 }
 
 #[test]
@@ -224,4 +226,42 @@ fn after_a_match_the_last_used_app_is_the_top_card() {
     st.focus("chrome", &s(&[]));
     st.desktop();
     assert_eq!(st.strip[0], s(&["chrome"]), "last used on top");
+}
+
+#[test]
+fn after_a_game_an_app_minimizing_itself_does_not_take_the_others_along() {
+    // Log 1797358327: the League client minimized itself after the match and
+    // Chrome and Claude flew to the strip with it (`fly: start n=3`).
+    let mut st = Stage::default();
+    st.set_screen_apps(1);
+    st.resume_quiet(&s(&["leagueclient", "chrome", "claude"]));
+    let ch = st.minimize("leagueclient");
+    assert_eq!(ch.park, s(&["leagueclient"]));
+    assert_eq!(st.current, s(&["chrome", "claude"]));
+}
+
+#[test]
+fn a_normal_stage_group_still_minimizes_together() {
+    let mut st = Stage::default();
+    st.set_screen_apps(1);
+    st.add_to_stage("chrome");
+    st.add_to_stage("claude");
+    let ch = st.minimize("chrome");
+    assert_eq!(ch.park, s(&["chrome", "claude"]));
+    assert!(st.current.is_empty());
+}
+
+#[test]
+fn after_a_game_windows_handing_focus_to_chrome_keeps_claude_on_screen() {
+    // The League client minimizes itself, Windows activates Chrome: that is
+    // not the user's switch, Claude must stay where it is.
+    let mut st = Stage::default();
+    st.set_screen_apps(1);
+    st.resume_quiet(&s(&["leagueclient", "chrome", "claude"]));
+    st.minimize("leagueclient");
+    let ch = st.focus("chrome", &s(&["leagueclient", "chrome", "claude"]));
+    assert!(ch.park.is_empty(), "parked {:?}", ch.park);
+    let mut on = st.current.clone();
+    on.sort();
+    assert_eq!(on, s(&["chrome", "claude"]));
 }

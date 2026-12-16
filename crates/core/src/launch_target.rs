@@ -11,6 +11,8 @@ pub struct Installed {
     pub name: String,
     pub path: String,
     pub target: Option<String>,
+    /// Shown in the Start menu. Auto-discovered exes (e.g. a CLI) are not.
+    pub listed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,7 +132,7 @@ pub fn fallbacks(path: &str, name: &str, installed: &[Installed], user: &str) ->
     // (b) name match: item name or the exe's own/parent folder name
     let mut keys = folder_keys(path, user);
     keys.push(name_key(name));
-    for app in installed {
+    for app in installed.iter().filter(|a| a.listed) {
         if keys.contains(&name_key(&app.name)) {
             push(Candidate::Open(app.path.clone()));
         }
@@ -178,10 +180,20 @@ fn installed_under(path: &str, app_name: &str) -> bool {
 /// it keeps the shortcut's "Run as administrator" flag and arguments, and for a
 /// game whose exe is started by a launcher it opens the launcher. The raw exe
 /// and the other fallbacks follow.
+/// Apps that keep running windowless in the background (started with
+/// Windows) and only show their window through their own link: launching the
+/// exe or Start shortcut again shows nothing.
+fn app_link(path: &str) -> Option<&'static str> {
+    let docker = norm(path).contains(r"\docker\docker\")
+        && file_stem(path).eq_ignore_ascii_case("Docker Desktop");
+    docker.then_some("docker-desktop://dashboard/open")
+}
+
 pub fn launch_order(path: &str, name: &str, installed: &[Installed], user: &str) -> Vec<Candidate> {
     let exact = norm(path);
     let mut out: Vec<Candidate> = installed
         .iter()
+        .filter(|app| app.listed)
         .filter(|app| {
             app.target.as_deref().is_some_and(|t| norm(t) == exact)
                 || same_app(&app.name, name)
@@ -190,6 +202,9 @@ pub fn launch_order(path: &str, name: &str, installed: &[Installed], user: &str)
         .map(|app| Candidate::Open(app.path.clone()))
         .collect();
     out.dedup();
+    if let Some(link) = app_link(path) {
+        out.insert(0, Candidate::Open(link.to_string()));
+    }
     for c in candidates(path, name, installed, user) {
         if !out.contains(&c) {
             out.push(c);
@@ -209,6 +224,13 @@ mod tests {
             name: name.into(),
             path: path.into(),
             target: target.map(Into::into),
+            listed: true,
+        }
+    }
+    fn unlisted(name: &str, path: &str) -> Installed {
+        Installed {
+            listed: false,
+            ..app(name, path, None)
         }
     }
     fn open(p: &str) -> Candidate {
@@ -235,6 +257,51 @@ mod tests {
                 Some(r"C:\Windows\notepad.exe"),
             ),
         ]
+    }
+
+    const DOCKER_EXE: &str = r"C:\Program Files\Docker\Docker\frontend\Docker Desktop.exe";
+    const DOCKER_CLI: &str = r"C:\Program Files\Docker\Docker\resources\bin\docker.exe";
+    const DOCKER_DASHBOARD: &str = "docker-desktop://dashboard/open";
+    const DOCKER_LNK: &str = r"C:\ProgramData\Microsoft\Windows\Start Menu\Docker Desktop.lnk";
+
+    #[test]
+    fn docker_cli_under_bin_does_not_outrank_docker_desktop() {
+        let list = [
+            unlisted("docker", DOCKER_CLI),
+            app("Docker Desktop", DOCKER_LNK, None),
+        ];
+        let c = launch_order(DOCKER_EXE, "Docker Desktop", &list, USER);
+        assert!(c[1] == open(DOCKER_LNK) || c[1] == open(DOCKER_EXE));
+        assert!(!c.contains(&open(DOCKER_CLI)));
+        let only_cli = [unlisted("docker", DOCKER_CLI)];
+        let c = launch_order(DOCKER_EXE, "Docker Desktop", &only_cli, USER);
+        assert_eq!(c[1], open(DOCKER_EXE));
+        assert!(!c.contains(&open(DOCKER_CLI)));
+    }
+
+    #[test]
+    fn start_menu_shortcut_still_outranks_raw_exe() {
+        let list = [app("Notepad++", r"C:\Start\Notepad++.lnk", None)];
+        let exe = r"C:\Program Files\Notepad++\notepad++.exe";
+        let c = launch_order(exe, "Notepad++", &list, USER);
+        assert_eq!(c, vec![open(r"C:\Start\Notepad++.lnk"), open(exe)]);
+    }
+
+    #[test]
+    fn docker_desktop_running_in_the_background_opens_its_dashboard() {
+        // Docker starts with Windows, windowless; launching its exe or Start
+        // shortcut again shows nothing. Its own link opens the dashboard.
+        let list = [app("Docker Desktop", DOCKER_LNK, None)];
+        let c = launch_order(DOCKER_EXE, "Docker Desktop", &list, USER);
+        assert_eq!(c[0], open(DOCKER_DASHBOARD));
+        assert_eq!(&c[1..], &[open(DOCKER_LNK), open(DOCKER_EXE)]);
+    }
+
+    #[test]
+    fn other_apps_get_no_dashboard_link() {
+        let exe = r"C:\Program Files\Notepad++\notepad++.exe";
+        let c = launch_order(exe, "Notepad++", &[], USER);
+        assert!(!c.contains(&open(DOCKER_DASHBOARD)));
     }
 
     #[test]
