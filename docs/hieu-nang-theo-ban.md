@@ -20,3 +20,4 @@ Bản mới tệ hơn bản trước: tìm gốc (dòng `stall`/`span` trong log
 | 2026-12-16 21:09 | fix/downloads-known-folder (lan 2; 177/191 lần đứng rơi vào đúng phút ghost điều khiển màn hình bằng computer-use, ngoài phút đó 2–4 lần/phút như bản cũ) | 67.7 MB (đỉnh 70.4) | 0.50 % | 191 lần, lâu nhất 2721 ms | menubar.render 319, observe_now 234, apply 232 | 6 phút |
 | 2026-12-16 21:33 | fix minimize loop (nhieu app cung luc) | 82.4 MB (đỉnh 83.9) | 0.58 % | 18 lần, lâu nhất 140 ms | menubar.render 566, observe_now 389, apply.loop 385 | 3 phút |
 | 2026-12-16 21:34 | fix minimize loop (lan 2, may yen) | 69.6 MB (đỉnh 81.9) | 0.55 % | 20 lần, lâu nhất 140 ms | menubar.render 566, observe_now 389, apply.loop 385 | 4 phút |
+| 2026-12-16 22:12 | vip pro 3 | 65.3 MB (đỉnh 65.3) | 0.71 % | 4 lần, lâu nhất 88 ms | menubar.render 313, observe_now 309, apply.loop 307 | 1 phút |
