@@ -184,12 +184,29 @@ fn installed_under(path: &str, app_name: &str) -> bool {
 /// Windows) and only show their window through their own link: launching the
 /// exe or Start shortcut again shows nothing.
 fn app_link(path: &str) -> Option<&'static str> {
-    let docker = norm(path).contains(r"\docker\docker\")
-        && file_stem(path).eq_ignore_ascii_case("Docker Desktop");
-    docker.then_some("docker-desktop://dashboard/open")
+    is_docker_desktop(path).then_some("docker-desktop://dashboard/open")
 }
 
-pub fn launch_order(path: &str, name: &str, installed: &[Installed], user: &str) -> Vec<Candidate> {
+fn is_docker_desktop(path: &str) -> bool {
+    norm(path).contains(r"\docker\docker\")
+        && file_stem(path).eq_ignore_ascii_case("Docker Desktop")
+}
+
+/// The background process an app's own link talks to. The link only works
+/// while it runs: otherwise it quits silently, though Windows reports the
+/// launch as accepted.
+pub fn app_link_service(path: &str) -> Option<&'static str> {
+    is_docker_desktop(path).then_some("com.docker.backend.exe")
+}
+
+/// `link_ready`: the [`app_link_service`] of `path` is running.
+pub fn launch_order(
+    path: &str,
+    name: &str,
+    installed: &[Installed],
+    user: &str,
+    link_ready: bool,
+) -> Vec<Candidate> {
     let exact = norm(path);
     let mut out: Vec<Candidate> = installed
         .iter()
@@ -202,7 +219,7 @@ pub fn launch_order(path: &str, name: &str, installed: &[Installed], user: &str)
         .map(|app| Candidate::Open(app.path.clone()))
         .collect();
     out.dedup();
-    if let Some(link) = app_link(path) {
+    if let Some(link) = app_link(path).filter(|_| link_ready) {
         out.insert(0, Candidate::Open(link.to_string()));
     }
     for c in candidates(path, name, installed, user) {
@@ -270,11 +287,11 @@ mod tests {
             unlisted("docker", DOCKER_CLI),
             app("Docker Desktop", DOCKER_LNK, None),
         ];
-        let c = launch_order(DOCKER_EXE, "Docker Desktop", &list, USER);
+        let c = launch_order(DOCKER_EXE, "Docker Desktop", &list, USER, true);
         assert!(c[1] == open(DOCKER_LNK) || c[1] == open(DOCKER_EXE));
         assert!(!c.contains(&open(DOCKER_CLI)));
         let only_cli = [unlisted("docker", DOCKER_CLI)];
-        let c = launch_order(DOCKER_EXE, "Docker Desktop", &only_cli, USER);
+        let c = launch_order(DOCKER_EXE, "Docker Desktop", &only_cli, USER, true);
         assert_eq!(c[1], open(DOCKER_EXE));
         assert!(!c.contains(&open(DOCKER_CLI)));
     }
@@ -283,7 +300,7 @@ mod tests {
     fn start_menu_shortcut_still_outranks_raw_exe() {
         let list = [app("Notepad++", r"C:\Start\Notepad++.lnk", None)];
         let exe = r"C:\Program Files\Notepad++\notepad++.exe";
-        let c = launch_order(exe, "Notepad++", &list, USER);
+        let c = launch_order(exe, "Notepad++", &list, USER, true);
         assert_eq!(c, vec![open(r"C:\Start\Notepad++.lnk"), open(exe)]);
     }
 
@@ -292,15 +309,27 @@ mod tests {
         // Docker starts with Windows, windowless; launching its exe or Start
         // shortcut again shows nothing. Its own link opens the dashboard.
         let list = [app("Docker Desktop", DOCKER_LNK, None)];
-        let c = launch_order(DOCKER_EXE, "Docker Desktop", &list, USER);
+        let c = launch_order(DOCKER_EXE, "Docker Desktop", &list, USER, true);
         assert_eq!(c[0], open(DOCKER_DASHBOARD));
         assert_eq!(&c[1..], &[open(DOCKER_LNK), open(DOCKER_EXE)]);
     }
 
     #[test]
+    fn docker_desktop_not_started_yet_opens_its_shortcut_not_the_dashboard_link() {
+        // Docker is not running: its link asks the Docker backend, finds no
+        // backend, quits silently, yet Windows reports the launch as accepted,
+        // so nothing would open. Start Docker the normal way instead.
+        let list = [app("Docker Desktop", DOCKER_LNK, None)];
+        let c = launch_order(DOCKER_EXE, "Docker Desktop", &list, USER, false);
+        assert_eq!(c, vec![open(DOCKER_LNK), open(DOCKER_EXE)]);
+        assert_eq!(app_link_service(DOCKER_EXE), Some("com.docker.backend.exe"));
+        assert_eq!(app_link_service(r"C:\Tools\notepad.exe"), None);
+    }
+
+    #[test]
     fn other_apps_get_no_dashboard_link() {
         let exe = r"C:\Program Files\Notepad++\notepad++.exe";
-        let c = launch_order(exe, "Notepad++", &[], USER);
+        let c = launch_order(exe, "Notepad++", &[], USER, true);
         assert!(!c.contains(&open(DOCKER_DASHBOARD)));
     }
 
@@ -312,7 +341,7 @@ mod tests {
             r"shell:AppsFolder\df",
             Some(r"D:\Delta Force\launcher\df_garena_launcher.exe"),
         )];
-        let c = launch_order(exe, "Delta Force", &list, USER);
+        let c = launch_order(exe, "Delta Force", &list, USER, true);
         assert_eq!(c[0], open(r"shell:AppsFolder\df"));
         assert!(c.contains(&open(exe)), "raw exe stays as a fallback");
     }
@@ -324,7 +353,7 @@ mod tests {
         for name in ["DeltaForce", "DeltaForceClient-Win64-Shipping"] {
             assert!(may_match(exe, name, USER, "Delta Force"));
             assert_eq!(
-                launch_order(exe, name, &list, USER)[0],
+                launch_order(exe, name, &list, USER, true)[0],
                 open(r"shell:AppsFolder\df")
             );
         }
@@ -333,14 +362,17 @@ mod tests {
     #[test]
     fn app_with_its_own_shortcut_opens_through_the_shortcut() {
         let exe = r"C:\Windows\notepad.exe";
-        let c = launch_order(exe, "Notepad", &apps(), USER);
+        let c = launch_order(exe, "Notepad", &apps(), USER, true);
         assert_eq!(c, vec![open(r"shell:AppsFolder\np"), open(exe)]);
     }
 
     #[test]
     fn app_without_a_shortcut_still_opens_its_exe() {
         let exe = r"D:\Tools\thing.exe";
-        assert_eq!(launch_order(exe, "Thing", &apps(), USER), vec![open(exe)]);
+        assert_eq!(
+            launch_order(exe, "Thing", &apps(), USER, true),
+            vec![open(exe)]
+        );
     }
 
     #[test]

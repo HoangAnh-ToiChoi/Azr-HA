@@ -2479,7 +2479,14 @@ impl Dock {
             }
             CMD_OPEN => {
                 if let Some(it) = &info.item {
-                    crate::spotlight::open_app(&it.path);
+                    // Same route as a click: Start shortcut (launcher, "Run as
+                    // administrator" flag) before the raw exe. A game such as
+                    // Delta Force exits when its exe is started without them.
+                    if !crate::stage::bring_if_queued(&it.path) {
+                        dock_launch::open(&it.path, &it.name);
+                        log::line("dock", &format!("menu: luncurkan {}", it.path));
+                    }
+                    crate::spotlight::record_usage(&it.path, false);
                 } else if let Some(key) = info.special {
                     if key == START_KEY {
                         if !crate::menubar::open_system_menu() {
