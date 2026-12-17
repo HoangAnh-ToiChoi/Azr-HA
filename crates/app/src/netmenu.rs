@@ -441,8 +441,8 @@ impl Net {
                 .ok()
                 .map(|mut m| {
                     m.set_card(Some(CARD));
-                    m.set_panel_look(crate::prefs::clipboard_panel_look(crate::prefs::look(
-                        crate::prefs::Role::Dock,
+                    m.set_panel_look(azr_core::settings::readable_panel(crate::prefs::look(
+                        crate::prefs::Role::Themed,
                     )));
                     m
                 });

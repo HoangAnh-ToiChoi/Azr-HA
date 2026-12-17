@@ -188,6 +188,7 @@ const VI: &[(&str, &str)] = &[
     ("Red", "Đỏ"),
     ("Yellow", "Vàng"),
     ("Graphite", "Xám than"),
+    ("Brand red", "Đỏ thương hiệu"),
     ("Documents", "Tài liệu"),
     ("Music", "Nhạc"),
     ("Recents", "Gần đây"),

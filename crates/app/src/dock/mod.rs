@@ -96,7 +96,7 @@ const CMD_FORCE_QUIT: usize = 13;
 const CMD_STACK: usize = 100;
 const CMD_RECENT_DOCS: usize = 200;
 const RECENTS_KEEP: usize = 8;
-const RECENTS_SHOW: usize = 3;
+const RECENTS_SHOW: usize = 5;
 const DOWNLOADS_KEY: &str = "\u{0}downloads";
 
 fn downloads_key() -> String {

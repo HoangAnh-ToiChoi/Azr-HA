@@ -21,3 +21,5 @@ Bản mới tệ hơn bản trước: tìm gốc (dòng `stall`/`span` trong log
 | 2026-12-16 21:33 | fix minimize loop (nhieu app cung luc) | 82.4 MB (đỉnh 83.9) | 0.58 % | 18 lần, lâu nhất 140 ms | menubar.render 566, observe_now 389, apply.loop 385 | 3 phút |
 | 2026-12-16 21:34 | fix minimize loop (lan 2, may yen) | 69.6 MB (đỉnh 81.9) | 0.55 % | 20 lần, lâu nhất 140 ms | menubar.render 566, observe_now 389, apply.loop 385 | 4 phút |
 | 2026-12-16 22:12 | vip pro 3 | 65.3 MB (đỉnh 65.3) | 0.71 % | 4 lần, lâu nhất 88 ms | menubar.render 313, observe_now 309, apply.loop 307 | 1 phút |
+| 2026-12-17 00:43 | fix/force-quit-brain-recents5 (Win+Tab, buoc dong dau nao) | 67.8 MB (đỉnh 67.8) | 0.66 % | 6 lần, lâu nhất 82 ms | menubar.render 262, observe_now 144, apply.loop 142 | 1 phút |
+| 2026-12-17 19:18 | fix/force-quit-brain-recents5 (mau do, % keo am luong) | 72.6 MB (đỉnh 72.7) | 0.84 % | 7 lần, lâu nhất 352 ms | menubar.render 239, observe_now 217, apply 216 | 1 phút |

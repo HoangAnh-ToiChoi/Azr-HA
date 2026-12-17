@@ -1,3 +1,4 @@
+pub mod family;
 pub mod hide;
 pub mod items;
 pub mod layout;

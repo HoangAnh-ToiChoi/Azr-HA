@@ -190,7 +190,9 @@ unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if file == "explorer.exe" && class != "CabinetWClass" && class != "ExploreWClass" {
         return BOOL(1);
     }
-    let mut path = path;
+    // A helper process drawing an app's window shows as that app (Steam, not
+    // Steam Client WebHelper), so the Dock groups, names and starts it right.
+    let mut path = crate::process::brain_image(pid, &path).unwrap_or(path);
     if file == "applicationframehost.exe" {
         if class != "ApplicationFrameWindow" {
             return BOOL(1);

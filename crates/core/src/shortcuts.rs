@@ -41,6 +41,14 @@ impl Command {
 pub const ALT: u8 = 1;
 pub const CTRL: u8 = 2;
 pub const SHIFT: u8 = 4;
+/// The Windows key. Chords with it are taken by Azr's keyboard hook, since
+/// Windows keeps Win+Tab and Win+Space for itself.
+pub const WIN: u8 = 8;
+
+/// Shift, Ctrl, Alt and Win (either side): held with a key, never the key itself.
+pub fn is_modifier_key(vk: u16) -> bool {
+    matches!(vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chord {
@@ -51,7 +59,7 @@ pub struct Chord {
 impl Chord {
     pub fn new(modifiers: u8, key: u16) -> Option<Self> {
         if modifiers == 0
-            || modifiers & !(CTRL | ALT | SHIFT) != 0
+            || modifiers & !(CTRL | ALT | SHIFT | WIN) != 0
             || !matches!(
                 key, 0x08 | 0x09 | 0x0D | 0x1B | 0x20..=0x28 | 0x2D..=0x2E | 0x30..=0x39
                     | 0x41..=0x5A | 0x70..=0x7A | 0x7C..=0x87 | 0xBA..=0xC0 | 0xDB..=0xDE
@@ -63,6 +71,8 @@ impl Chord {
             || (key == 0x1B && modifiers & (CTRL | SHIFT) == CTRL | SHIFT)
             || (key == 0x2E && modifiers & (CTRL | ALT) == CTRL | ALT)
             || (key == 0xC0 && modifiers & ALT != 0)
+            // Windows locks the PC on Win+L before any hook sees it.
+            || (key == 0x4C && modifiers & WIN != 0)
         {
             return None;
         }
@@ -78,9 +88,19 @@ impl Chord {
         format!("{},{}", self.modifiers, self.key)
     }
 
+    /// Win chords cannot be registered with Windows; the keyboard hook takes them.
+    pub fn uses_hook(self) -> bool {
+        self.modifiers & WIN != 0
+    }
+
+    /// The key just pressed, with exactly these modifiers held, is this chord.
+    pub fn held(self, key: u16, modifiers: u8) -> bool {
+        self.key == key && self.modifiers == modifiers
+    }
+
     pub fn label(self) -> String {
         let mut parts = Vec::new();
-        for (mask, name) in [(CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Shift")] {
+        for (mask, name) in [(WIN, "Win"), (CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Shift")] {
             if self.modifiers & mask != 0 {
                 parts.push(name.to_owned());
             }
@@ -135,5 +155,43 @@ mod tests {
             assert_eq!(Chord::new(mods, key), None);
         }
         assert_eq!(Chord::parse("2,255"), None);
+    }
+
+    #[test]
+    fn overview_can_be_win_tab() {
+        let chord = Chord::new(WIN, 0x09).unwrap();
+        assert_eq!(chord.label(), "Win + Tab");
+        assert!(chord.uses_hook());
+        assert_eq!(Chord::parse(&chord.encode()), Some(chord));
+    }
+
+    #[test]
+    fn search_can_be_win_space() {
+        let chord = Chord::new(WIN, 0x20).unwrap();
+        assert_eq!(chord.label(), "Win + Space");
+        assert!(chord.uses_hook());
+        assert!(!Chord::new(ALT, 0x20).unwrap().uses_hook());
+    }
+
+    #[test]
+    fn win_l_is_refused_because_windows_locks_the_pc_first() {
+        assert_eq!(Chord::new(WIN, b'L' as u16), None);
+        assert_eq!(Chord::new(WIN | CTRL, b'L' as u16), None);
+    }
+
+    #[test]
+    fn a_held_win_chord_matches_only_its_exact_keys() {
+        let chord = Chord::new(WIN, 0x09).unwrap();
+        assert!(chord.held(0x09, WIN));
+        assert!(!chord.held(0x09, WIN | SHIFT));
+        assert!(!chord.held(0x09, ALT));
+        assert!(!chord.held(0x20, WIN));
+    }
+
+    #[test]
+    fn recording_win_tab_waits_for_tab_after_the_win_key() {
+        assert!(is_modifier_key(0x5B) && is_modifier_key(0x5C));
+        assert!(is_modifier_key(0xA2) && is_modifier_key(0x10));
+        assert!(!is_modifier_key(0x09) && !is_modifier_key(0x20));
     }
 }

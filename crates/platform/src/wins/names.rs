@@ -41,6 +41,15 @@ pub fn file_version(path: &str) -> Option<(u16, u16, u16, u16)> {
 }
 
 fn read(path: &str) -> String {
+    read_field(path, "FileDescription")
+}
+
+/// The publisher written in the exe (`Valve Corporation`), or empty.
+pub fn company(path: &str) -> String {
+    read_field(path, "CompanyName")
+}
+
+fn read_field(path: &str, field: &str) -> String {
     unsafe {
         let wide = HSTRING::from(path);
         let size = GetFileVersionInfoSizeW(&wide, None);
@@ -67,7 +76,7 @@ fn read(path: &str) -> String {
         } else {
             "040904b0".to_string()
         };
-        let key = HSTRING::from(format!("\\StringFileInfo\\{lang}\\FileDescription"));
+        let key = HSTRING::from(format!("\\StringFileInfo\\{lang}\\{field}"));
         if VerQueryValueW(buf.as_ptr() as *const _, &key, &mut ptr, &mut len).as_bool() && len > 1 {
             let s = std::slice::from_raw_parts(ptr as *const u16, len as usize);
             return PCWSTR(s.as_ptr())

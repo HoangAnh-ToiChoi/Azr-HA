@@ -26,6 +26,8 @@ pub const ALT_TAB: u32 = 2;
 pub const VOLUME_KEYS: u32 = 4;
 /// Win+A / Win+V / Ctrl+Win+V open Azr's panels (while `win_a_cc` / `win_v_azr` is on).
 pub const WIN_A: u32 = 8;
+/// Win+key shortcuts set in Settings (Win+Tab for Overview, Win+Space for Search).
+pub const WIN_CHORD: u32 = 16;
 
 const VK_LWIN: u32 = 0x5B;
 const VK_RWIN: u32 = 0x5C;
@@ -92,7 +94,7 @@ pub fn reinstall_due(since_install: Duration, install_failed: bool) -> bool {
 
 /// The hook thread is needed exactly while someone wants a hook.
 pub fn thread_needed(wanted: u32) -> bool {
-    wanted & (WIN_TAP | ALT_TAB | VOLUME_KEYS | WIN_A) != 0
+    wanted & (WIN_TAP | ALT_TAB | VOLUME_KEYS | WIN_A | WIN_CHORD) != 0
 }
 
 /// Turn the volume-key and Win+A hooks on or off to match the settings.
@@ -319,6 +321,15 @@ unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
         if wanted & WIN_TAP != 0 && launchpad::on_key(key, wp) {
             return LRESULT(1);
         }
+        if wanted & WIN_CHORD != 0
+            && crate::shortcuts::on_win_chord(
+                key.vkCode as u16,
+                matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN),
+                key.dwExtraInfo,
+            )
+        {
+            return LRESULT(1);
+        }
         if wanted & ALT_TAB != 0 && switcher::on_key(key, wp) {
             return LRESULT(1);
         }
@@ -355,5 +366,6 @@ mod tests {
         assert!(thread_needed(WIN_TAP));
         assert!(thread_needed(ALT_TAB));
         assert!(thread_needed(WIN_TAP | ALT_TAB));
+        assert!(thread_needed(WIN_CHORD));
     }
 }

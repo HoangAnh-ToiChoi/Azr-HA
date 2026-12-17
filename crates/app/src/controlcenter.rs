@@ -1752,7 +1752,9 @@ impl Cc {
             _ if p.h >= 2 => {
                 let d = 46.0 * dpi;
                 let disc: Rect = (r.0 + 12.0 * dpi, r.1 + 12.0 * dpi, d, d);
-                let (bg, fg) = if on {
+                let (bg, fg) = if on && !energy {
+                    (prefs::accent_c(245), WHITE)
+                } else if on {
                     (
                         Color {
                             A: 245,
@@ -1827,7 +1829,9 @@ impl Cc {
                 let d = r.3 * 0.58;
                 let off = (r.3 - d) / 2.0;
                 let disc: Rect = (r.0 + off, r.1 + off, d, d);
-                let (bg, fg) = if on {
+                let (bg, fg) = if on && !energy {
+                    (prefs::accent_c(245), WHITE)
+                } else if on {
                     (
                         Color {
                             A: 245,

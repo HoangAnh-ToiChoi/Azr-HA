@@ -1,8 +1,8 @@
 use crate::prefs;
 use azr_core::settings::Settings;
-use azr_core::shortcuts::{Chord, Command, ALT, CTRL, SHIFT};
+use azr_core::shortcuts::{Chord, Command, ALT, CTRL, SHIFT, WIN};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU16, AtomicU32, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
@@ -31,6 +31,11 @@ thread_local! {
 }
 
 static CAPTURE: AtomicIsize = AtomicIsize::new(0);
+/// Win chords for the hook thread, one per command: `modifiers << 16 | key`, 0 = none.
+static HOOK_CHORDS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+static HOOK_TARGET: AtomicIsize = AtomicIsize::new(0);
+/// The key of a Win chord whose press the hook took: its repeats and release go too.
+static HOOK_HELD: AtomicU16 = AtomicU16::new(0);
 static CONSUMED_KEY: AtomicU16 = AtomicU16::new(0);
 
 fn effective(settings: &Settings, command: Command) -> Chord {
@@ -51,15 +56,33 @@ impl Controller {
         } else {
             primary
         };
+        if chord.uses_hook() {
+            // Windows keeps Win+Tab / Win+Space; the keyboard hook takes them instead.
+            if let Some(old) = old {
+                unsafe {
+                    let _ = UnregisterHotKey(Some(self.hwnd), old.id);
+                }
+            }
+            HOOK_TARGET.store(self.hwnd.0 as isize, Ordering::Relaxed);
+            HOOK_CHORDS[index].store(
+                u32::from(chord.modifiers) << 16 | u32::from(chord.key),
+                Ordering::Relaxed,
+            );
+            self.bindings[index] = Some(Binding { id: primary, chord });
+            sync_hook();
+            return true;
+        }
         unsafe {
             let modifiers = HOT_KEY_MODIFIERS(u32::from(chord.modifiers)) | MOD_NOREPEAT;
             if RegisterHotKey(Some(self.hwnd), id, modifiers, u32::from(chord.key)).is_err() {
                 return false;
             }
-            if let Some(old) = old {
+            if let Some(old) = old.filter(|b| !b.chord.uses_hook()) {
                 let _ = UnregisterHotKey(Some(self.hwnd), old.id);
             }
         }
+        HOOK_CHORDS[index].store(0, Ordering::Relaxed);
+        sync_hook();
         self.bindings[index] = Some(Binding { id, chord });
         true
     }
@@ -72,6 +95,69 @@ impl Controller {
             self.windows_key = enabled;
         }
     }
+}
+
+fn sync_hook() {
+    if HOOK_CHORDS.iter().any(|c| c.load(Ordering::Relaxed) != 0) {
+        crate::keyhook::enable(crate::keyhook::WIN_CHORD);
+    } else {
+        crate::keyhook::disable(crate::keyhook::WIN_CHORD);
+    }
+}
+
+/// Runs on the hook thread: a Win chord bound to a command (Win+Tab for
+/// Overview). Swallows it so Windows' own Task View or input switcher stays
+/// shut, and runs the command as if its hotkey fired. Injected presses count:
+/// a touchpad gesture set to a custom shortcut arrives that way.
+pub(crate) unsafe fn on_win_chord(vk: u16, down: bool, extra: usize) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    if extra == crate::launchpad::KEY_MASK_TAG {
+        return false;
+    }
+    if !down {
+        return HOOK_HELD
+            .compare_exchange(vk, 0, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok();
+    }
+    let held = |vk: i32| GetAsyncKeyState(vk) < 0;
+    let win = held(0x5B) || held(0x5C);
+    if HOOK_HELD.load(Ordering::Relaxed) == vk {
+        if win {
+            return true; // auto-repeat
+        }
+        HOOK_HELD.store(0, Ordering::Relaxed); // its release was lost
+    }
+    // Settings is recording a shortcut, or the key it just recorded is still held.
+    if CAPTURE.load(Ordering::Relaxed) != 0 || CONSUMED_KEY.load(Ordering::Relaxed) == vk {
+        return false;
+    }
+    if !win {
+        return false;
+    }
+    let modifiers = WIN
+        | (if held(0x12) { ALT } else { 0 })
+        | (if held(0x11) { CTRL } else { 0 })
+        | (if held(0x10) { SHIFT } else { 0 });
+    let Some(index) = HOOK_CHORDS.iter().position(|c| {
+        let c = c.load(Ordering::Relaxed);
+        c != 0
+            && Chord {
+                modifiers: (c >> 16) as u8,
+                key: c as u16,
+            }
+            .held(vk, modifiers)
+    }) else {
+        return false;
+    };
+    HOOK_HELD.store(vk, Ordering::Relaxed);
+    crate::launchpad::mask_key(); // the Win release must not open Start
+    let _ = PostMessageW(
+        Some(HWND(HOOK_TARGET.load(Ordering::Relaxed) as *mut _)),
+        windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY,
+        WPARAM((BASE + index as i32) as usize),
+        LPARAM(0),
+    );
+    true
 }
 
 pub fn init(hwnd: HWND) {
@@ -105,6 +191,11 @@ pub fn sync() {
 pub fn shutdown() {
     CONTROLLER.with(|slot| {
         if let Some(controller) = slot.borrow_mut().take() {
+            for chord in &HOOK_CHORDS {
+                chord.store(0, Ordering::Relaxed);
+            }
+            HOOK_HELD.store(0, Ordering::Relaxed);
+            sync_hook();
             for binding in controller.bindings.into_iter().flatten() {
                 unsafe {
                     let _ = UnregisterHotKey(Some(controller.hwnd), binding.id);
@@ -205,7 +296,7 @@ pub fn end_capture(hwnd: HWND) {
     let _ = CAPTURE.compare_exchange(hwnd.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
 }
 
-pub fn capture_key(vk: u16, down: bool, alt: bool, ctrl: bool, shift: bool) -> bool {
+pub fn capture_key(vk: u16, down: bool, alt: bool, ctrl: bool, shift: bool, win: bool) -> bool {
     if !down
         && CONSUMED_KEY
             .compare_exchange(vk, 0, Ordering::Relaxed, Ordering::Relaxed)
@@ -220,14 +311,18 @@ pub fn capture_key(vk: u16, down: bool, alt: bool, ctrl: bool, shift: bool) -> b
     if window == 0 || window != (unsafe { GetForegroundWindow() }.0 as isize) {
         return false;
     }
-    if matches!(vk, 0x10..=0x12 | 0xA0..=0xA5) {
+    // Win is a modifier like Ctrl: Windows must see both its press and release.
+    if azr_core::shortcuts::is_modifier_key(vk) || !down {
         return false;
     }
-    if !down {
-        return matches!(vk, 0x5B | 0x5C);
-    }
     CONSUMED_KEY.store(vk, Ordering::Relaxed);
-    let modifiers = (if alt { ALT } else { 0 })
+    if win {
+        unsafe {
+            crate::launchpad::mask_key(); // the Win release must not open Start
+        }
+    }
+    let modifiers = (if win { WIN } else { 0 })
+        | (if alt { ALT } else { 0 })
         | (if ctrl { CTRL } else { 0 })
         | (if shift { SHIFT } else { 0 });
     unsafe {

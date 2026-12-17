@@ -185,7 +185,10 @@ impl BarStyle {
 
 pub const ACCENT_MULTI: u8 = 255;
 
-pub const ACCENTS: [[u8; 3]; 8] = [
+/// Azr-HA brand red (#CC2C2C), the last accent swatch.
+pub const BRAND_RED: [u8; 3] = [0xCC, 0x2C, 0x2C];
+
+pub const ACCENTS: [[u8; 3]; 9] = [
     [10, 132, 255],
     [175, 82, 222],
     [255, 55, 95],
@@ -194,6 +197,7 @@ pub const ACCENTS: [[u8; 3]; 8] = [
     [255, 204, 0],
     [48, 209, 88],
     [142, 142, 147],
+    BRAND_RED,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -851,7 +855,7 @@ impl Settings {
                             if n == ACCENT_MULTI as i32 {
                                 ACCENT_MULTI
                             } else {
-                                n.clamp(0, 7) as u8
+                                n.clamp(0, ACCENTS.len() as i32 - 1) as u8
                             }
                         })
                         .unwrap_or(s.accent)
@@ -1642,7 +1646,15 @@ dock_margin=900",
         assert_eq!(s.icon_variant, 2);
         let again = Settings::parse(&s.serialize());
         assert_eq!((again.accent, again.icon_variant), (ACCENT_MULTI, 2));
-        assert_eq!(Settings::parse("accent=9\n").accent, 7);
+        assert_eq!(Settings::parse("accent=9\n").accent, 8);
+    }
+
+    #[test]
+    fn brand_red_can_be_picked_as_the_accent_and_survives_a_restart() {
+        let s = Settings::parse("accent=8\n");
+        assert_eq!(ACCENTS[s.accent as usize], BRAND_RED);
+        assert_eq!(BRAND_RED, [0xCC, 0x2C, 0x2C]);
+        assert_eq!(Settings::parse(&s.serialize()).accent, 8);
     }
 
     #[test]

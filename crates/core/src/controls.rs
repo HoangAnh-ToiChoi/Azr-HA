@@ -441,8 +441,34 @@ pub fn output_icon(name: &str) -> OutputIcon {
     }
 }
 
+/// The "57%" shown beside a volume or brightness slider.
+pub fn percent_label(level: f32) -> String {
+    let level = if level.is_nan() {
+        0.0
+    } else {
+        level.clamp(0.0, 1.0)
+    };
+    format!("{}%", (level * 100.0).round() as u32)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dragging_a_volume_slider_changes_the_percent_shown() {
+        use super::percent_label;
+        assert_eq!(percent_label(0.05), "5%");
+        assert_eq!(percent_label(0.574), "57%");
+        assert_eq!(percent_label(1.0), "100%");
+    }
+
+    #[test]
+    fn percent_label_stays_in_range_for_odd_levels() {
+        use super::percent_label;
+        assert_eq!(percent_label(-0.2), "0%");
+        assert_eq!(percent_label(1.7), "100%");
+        assert_eq!(percent_label(f32::NAN), "0%");
+    }
+
     use super::*;
     #[test]
     fn realtek_speakers_get_a_speaker_icon() {

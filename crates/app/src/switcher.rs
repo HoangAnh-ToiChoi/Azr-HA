@@ -89,6 +89,10 @@ fn in_match() -> bool {
 
 /// Runs on the hook thread: true when the key is captured and must be swallowed.
 pub(crate) unsafe fn on_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
+    // Azr's own masking key (sent so a Win release keeps Start shut) is not typing.
+    if key.dwExtraInfo == crate::launchpad::KEY_MASK_TAG {
+        return false;
+    }
     let alt = key.flags.contains(LLKHF_ALTDOWN);
     let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
     let vk = key.vkCode as u16;
@@ -100,14 +104,14 @@ pub(crate) unsafe fn on_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
         return true;
     }
 
-    // Keep the Windows Task View chord in Explorer, including during key capture.
-    if vk == VK_TAB.0
-        && (GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0)
-    {
-        return false;
-    }
-    if crate::shortcuts::capture_key(vk, down, alt, ctrl, shift) {
+    let win = GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
+    // Settings may record Win+Tab as a shortcut.
+    if crate::shortcuts::capture_key(vk, down, alt, ctrl, shift, win) {
         return true;
+    }
+    // Otherwise Win+Tab stays Windows' Task View (unless a shortcut took it).
+    if vk == VK_TAB.0 && win {
+        return false;
     }
 
     if vk == VK_ESCAPE.0 && ctrl && shift && down {

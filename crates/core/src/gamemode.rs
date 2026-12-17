@@ -57,6 +57,14 @@ pub fn windowed_game_class(class: &str) -> bool {
     )
 }
 
+/// A game-engine window that fills the screen (borderless fullscreen) before
+/// Windows reports exclusive fullscreen. Filling the screen is required: a
+/// launcher drawn with the same engine (Steam's window is an SDL_app) is not
+/// a game, or game mode would stay on, with Stage off, while it runs.
+pub fn windowed_game(class: &str, fills_screen: bool) -> bool {
+    fills_screen && windowed_game_class(class)
+}
+
 /// Chromium/Electron (Chrome, Discord, Claude) and Firefox. Windows'
 /// fullscreen flag lags after Alt+Tab, so one of these can be in front while
 /// it still reads "D3D fullscreen"; it must never become the game.
@@ -218,5 +226,22 @@ mod tests {
         assert!(stage_is_paused(true, true));
         assert!(!stage_is_paused(true, false));
         assert!(!stage_is_paused(false, true));
+    }
+
+    #[test]
+    fn steam_window_is_not_a_game() {
+        // Steam's own window is an SDL_app too, but it does not fill the screen.
+        assert!(!windowed_game("SDL_app", false));
+    }
+
+    #[test]
+    fn a_borderless_unreal_game_filling_the_screen_is_a_game() {
+        assert!(windowed_game("UnrealWindow", true));
+        assert!(windowed_game("SDL_app", true));
+    }
+
+    #[test]
+    fn a_maximized_browser_is_never_a_game() {
+        assert!(!windowed_game("Chrome_WidgetWin_1", true));
     }
 }

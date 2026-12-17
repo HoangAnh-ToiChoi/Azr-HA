@@ -294,7 +294,7 @@ enum Thumb {
     Icon(azr_core::settings::IconStyle),
 }
 
-const ACCENT_NAMES: [&str; 9] = [
+const ACCENT_NAMES: [&str; 10] = [
     "Multicolor",
     "Blue",
     "Purple",
@@ -304,6 +304,7 @@ const ACCENT_NAMES: [&str; 9] = [
     "Yellow",
     "Green",
     "Graphite",
+    "Brand red",
 ];
 
 fn row_label(r: &RowDef) -> &'static str {

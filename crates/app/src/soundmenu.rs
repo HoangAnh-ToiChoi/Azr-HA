@@ -89,6 +89,16 @@ struct Slider {
     fill: SpriteVisual,
     fill_clip: CompositionRoundedRectangleGeometry,
     thumb: Vec<SpriteVisual>,
+    label: Option<Label>,
+}
+
+/// The percent text beside a slider, redrawn while it is dragged.
+struct Label {
+    parent: ContainerVisual,
+    rect: Rect,
+    size: f32,
+    sprite: SpriteVisual,
+    text: String,
 }
 
 enum Action {
@@ -407,8 +417,13 @@ impl SoundMenu {
         Some((v, geometry))
     }
 
-    fn image(&self, parent: &ContainerVisual, surface: &CompositionDrawingSurface, r: Rect) {
-        let draw = || -> windows::core::Result<()> {
+    fn image(
+        &self,
+        parent: &ContainerVisual,
+        surface: &CompositionDrawingSurface,
+        r: Rect,
+    ) -> Option<SpriteVisual> {
+        let draw = || -> windows::core::Result<SpriteVisual> {
             let brush = self.comp.CreateSurfaceBrushWithSurface(surface)?;
             brush.SetStretch(CompositionStretch::Uniform)?;
             let v = self.comp.CreateSpriteVisual()?;
@@ -419,9 +434,10 @@ impl SoundMenu {
                 Y: r.1,
                 Z: 0.0,
             })?;
-            parent.Children()?.InsertAtTop(&v)
+            parent.Children()?.InsertAtTop(&v)?;
+            Ok(v)
         };
-        let _ = draw();
+        draw().ok()
     }
 
     fn text(
@@ -432,29 +448,29 @@ impl SoundMenu {
         weight: i32,
         color: [u8; 3],
         r: Rect,
-    ) {
+    ) -> Option<SpriteVisual> {
         let px = (size * self.scale).round().max(1.0) as i32;
-        let Some(mut bitmap) = render(
+        let mut bitmap = render(
             value,
             &Style { px, weight },
             r.2.max(1.0) as i32,
             r.3.max(1.0) as i32,
-        ) else {
-            return;
-        };
+        )?;
         for pixel in bitmap.bgra.chunks_exact_mut(4) {
             let alpha = pixel[3] as u32;
             pixel[0] = (color[2] as u32 * alpha / 255) as u8;
             pixel[1] = (color[1] as u32 * alpha / 255) as u8;
             pixel[2] = (color[0] as u32 * alpha / 255) as u8;
         }
-        if let Ok(surface) = self.gfx.surface_from_bgra(bitmap.w, bitmap.h, &bitmap.bgra) {
-            self.image(
-                parent,
-                &surface,
-                (r.0, r.1, bitmap.w as f32, bitmap.h as f32),
-            );
-        }
+        let surface = self
+            .gfx
+            .surface_from_bgra(bitmap.w, bitmap.h, &bitmap.bgra)
+            .ok()?;
+        self.image(
+            parent,
+            &surface,
+            (r.0, r.1, bitmap.w as f32, bitmap.h as f32),
+        )
     }
 
     fn symbol(&self, parent: &ContainerVisual, sym: Sym, r: Rect) {
@@ -463,7 +479,7 @@ impl SoundMenu {
             .gfx
             .surface_from_bgra(px, px, &symbols::render(sym, px, self.ink))
         {
-            self.image(parent, &surface, r);
+            let _ = self.image(parent, &surface, r);
         }
     }
 
@@ -514,7 +530,55 @@ impl SoundMenu {
             fill,
             fill_clip,
             thumb,
+            label: None,
         });
+    }
+
+    /// Ties the percent text just drawn to the slider created last.
+    fn attach_label(
+        &mut self,
+        parent: &ContainerVisual,
+        rect: Rect,
+        size: f32,
+        sprite: Option<SpriteVisual>,
+        text: String,
+    ) {
+        if let (Some(slider), Some(sprite)) = (self.sliders.last_mut(), sprite) {
+            slider.label = Some(Label {
+                parent: parent.clone(),
+                rect,
+                size,
+                sprite,
+                text,
+            });
+        }
+    }
+
+    /// Redraws a slider's percent text when the rounded value changed.
+    fn refresh_label(&mut self, index: usize, level: f32) {
+        let text = azr_core::controls::percent_label(level);
+        let Some(label) = self.sliders[index].label.as_ref() else {
+            return;
+        };
+        if label.text == text {
+            return;
+        }
+        let (parent, rect, size, old) = (
+            label.parent.clone(),
+            label.rect,
+            label.size,
+            label.sprite.clone(),
+        );
+        let Some(sprite) = self.text(&parent, &text, size, 500, self.dim_ink, rect) else {
+            return;
+        };
+        if let Ok(children) = parent.Children() {
+            let _ = children.Remove(&old);
+        }
+        if let Some(label) = self.sliders[index].label.as_mut() {
+            label.sprite = sprite;
+            label.text = text;
+        }
     }
 
     fn render(&mut self) {
@@ -642,15 +706,9 @@ impl SoundMenu {
                 self.ink,
                 (pad + 12.0 * s, 117.0 * s, inner - 82.0 * s, 20.0 * s),
             );
-            let level = format!("{}%", (self.master.level * 100.0).round() as u32);
-            self.text(
-                &root,
-                &level,
-                12.0,
-                500,
-                self.dim_ink,
-                (w - pad - 50.0 * s, 117.0 * s, 41.0 * s, 20.0 * s),
-            );
+            let level = azr_core::controls::percent_label(self.master.level);
+            let level_rect = (w - pad - 50.0 * s, 117.0 * s, 41.0 * s, 20.0 * s);
+            let level_sprite = self.text(&root, &level, 12.0, 500, self.dim_ink, level_rect);
             let mute = (pad + 9.0 * s, 139.0 * s, 34.0 * s, 34.0 * s);
             self.button(
                 &root,
@@ -668,12 +726,16 @@ impl SoundMenu {
                 Sym::SpeakerWave,
                 (w - pad - 34.0 * s, 146.0 * s, 20.0 * s, 20.0 * s),
             );
+            let before = self.sliders.len();
             self.slider(
                 &root,
                 VolumeTarget::Device,
                 (pad + 52.0 * s, 141.0 * s, inner - 94.0 * s, 30.0 * s),
                 self.master.level,
             );
+            if self.sliders.len() > before {
+                self.attach_label(&root, level_rect, 12.0, level_sprite, level);
+            }
             self.text(
                 &root,
                 prefs::tr("Volume mixer"),
@@ -816,15 +878,9 @@ impl SoundMenu {
                     self.ink,
                     (pad + 52.0 * s, y + 5.0 * s, inner - 114.0 * s, 22.0 * s),
                 );
-                let volume = format!("{}%", (session.level * 100.0).round() as u32);
-                self.text(
-                    &list,
-                    &volume,
-                    11.0,
-                    500,
-                    self.dim_ink,
-                    (w - pad - 51.0 * s, y + 6.0 * s, 42.0 * s, 20.0 * s),
-                );
+                let volume = azr_core::controls::percent_label(session.level);
+                let volume_rect = (w - pad - 51.0 * s, y + 6.0 * s, 42.0 * s, 20.0 * s);
+                let volume_sprite = self.text(&list, &volume, 11.0, 500, self.dim_ink, volume_rect);
                 let mute = (w - pad - 41.0 * s, y + 23.0 * s, 30.0 * s, 30.0 * s);
                 let target = VolumeTarget::App(session.pid);
                 self.button(
@@ -842,12 +898,16 @@ impl SoundMenu {
                     self.actions
                         .push(((mute.0, first, mute.2, last - first), Action::Mute(target)));
                 }
+                let before = self.sliders.len();
                 self.slider(
                     &list,
                     target,
                     (pad + 52.0 * s, y + 23.0 * s, inner - 105.0 * s, 30.0 * s),
                     session.level,
                 );
+                if self.sliders.len() > before {
+                    self.attach_label(&list, volume_rect, 11.0, volume_sprite, volume);
+                }
             }
         }
         if rows == 0 {
@@ -913,6 +973,7 @@ impl SoundMenu {
                 }
             }
         }
+        self.refresh_label(index, level);
     }
 
     fn end_drag(&mut self) -> bool {

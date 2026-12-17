@@ -53,7 +53,12 @@ pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool, class: &str) 
         let exclusive = exclusive_signal(exclusive_game_pid != 0 && exclusive_game_pid == pid, d3d);
         if pid != 0
             && !session.is_marked(pid)
-            && (starts_game(exclusive, class) || azr_core::gamemode::windowed_game_class(class))
+            && (starts_game(exclusive, class)
+                || (azr_core::gamemode::windowed_game_class(class)
+                    && azr_core::gamemode::windowed_game(
+                        class,
+                        azr_platform::wins::overlap::primary_fullscreen(foreground),
+                    )))
         {
             session.mark(pid);
             marked = Some((pid, class.to_string()));
