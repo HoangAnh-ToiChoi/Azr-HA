@@ -11,7 +11,7 @@ use crate::paths;
 use crate::strip::Strip;
 use azr_core::dock::hide::{self, IdleHide, IdleTimer, RevealZone};
 use azr_core::dock::items::{key_of, merge, package_family, Item, Pin};
-use azr_core::dock::layout::{hit, layout, Layout, Metrics, Slot};
+use azr_core::dock::layout::{hit, layout, Layout, Magnify, Metrics, Slot};
 use azr_core::dock::reorder;
 use azr_core::visibility::policy::{should_hide, Inputs, Mode};
 use azr_platform::icons;
@@ -157,7 +157,7 @@ pub struct Dock {
     content: ContainerVisual,
     props: CompositionPropertySet,
     k_anim: SpringScalarNaturalMotionAnimation,
-    exprs_ok: bool,
+    magnify: Magnify,
     k_on: bool,
 
     dpi: f32,
@@ -463,7 +463,7 @@ impl Dock {
                     p
                 },
                 k_anim: spring(&host.compositor, 0.72, 85)?,
-                exprs_ok: false,
+                magnify: Magnify::Placed,
                 k_on: false,
                 dpi,
                 m,
@@ -1145,7 +1145,7 @@ impl Dock {
     }
 
     fn bind_expressions(&mut self) {
-        self.exprs_ok = false;
+        self.magnify = self.magnify.placed();
         self.k_on = false;
         let _ = self.props.InsertScalar(&HSTRING::from("k"), 0.0);
         if self.views.is_empty() {
@@ -1224,11 +1224,14 @@ impl Dock {
             Ok(())
         })();
         match r {
-            Ok(()) => self.exprs_ok = true,
-            Err(e) => log::line(
-                "dock",
-                &format!("ekspresi magnifikasi gagal, memakai jalur animasi per ikon: {e}"),
-            ),
+            Ok(()) => self.magnify = Magnify::Live,
+            Err(e) => {
+                self.magnify = Magnify::PerIcon;
+                log::line(
+                    "dock",
+                    &format!("ekspresi magnifikasi gagal, memakai jalur animasi per ikon: {e}"),
+                );
+            }
         }
     }
 
@@ -1268,6 +1271,8 @@ impl Dock {
             let _ = v.place(c.x, c.w, c.scale, self.icon_y, self.dot_y, animate);
         }
         self.layout = l;
+        // `place` took the live effects off these icons.
+        self.magnify = self.magnify.placed();
         self.last_apply = Instant::now();
     }
 
@@ -1614,6 +1619,11 @@ impl Dock {
             self.drag_update(x, y);
             return;
         }
+        if self.magnify.needs_binding(self.dragging.is_some()) && !self.views.is_empty() {
+            self.bind_expressions();
+            // Binding starts flat: let this very move grow the icons.
+            self.cursor = None;
+        }
         if !self.region_full {
             kill(self.hwnd, TIMER_REGION);
             self.set_region(true);
@@ -1650,12 +1660,13 @@ impl Dock {
             }
         }
         if self.cursor.is_some_and(|c| (c - x).abs() < 0.5)
-            || (!self.exprs_ok && self.last_apply.elapsed() < Duration::from_millis(10))
+            || (self.magnify != Magnify::Live
+                && self.last_apply.elapsed() < Duration::from_millis(10))
         {
             return;
         }
         self.cursor = Some(x);
-        if self.exprs_ok {
+        if self.magnify == Magnify::Live {
             self.layout = layout(&self.slots, Some(x), self.win.0 as f32, &self.m);
             let _ = self.props.InsertScalar(&HSTRING::from("cx"), x);
             self.set_influence(true);
@@ -1677,7 +1688,7 @@ impl Dock {
         if let Some(t) = &self.tooltip {
             t.hide();
         }
-        if self.exprs_ok {
+        if self.magnify == Magnify::Live {
             self.set_influence(false);
             self.layout = layout(&self.slots, None, self.win.0 as f32, &self.m);
         } else {
@@ -1803,9 +1814,10 @@ impl Dock {
             "dock",
             &format!("drag selesai dari={from} atas={dropped_above} berubah={changed}"),
         );
+        // Rebuilds and binds the magnification again; placing the icons after
+        // it took the effect off, and the Dock stayed flat until an app opened.
         self.signature.clear();
         self.refresh_windows();
-        self.apply(self.cursor, false);
     }
 
     fn on_click(&mut self, x: f32) {

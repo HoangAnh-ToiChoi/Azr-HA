@@ -23,3 +23,6 @@ Bản mới tệ hơn bản trước: tìm gốc (dòng `stall`/`span` trong log
 | 2026-12-16 22:12 | vip pro 3 | 65.3 MB (đỉnh 65.3) | 0.71 % | 4 lần, lâu nhất 88 ms | menubar.render 313, observe_now 309, apply.loop 307 | 1 phút |
 | 2026-12-17 00:43 | fix/force-quit-brain-recents5 (Win+Tab, buoc dong dau nao) | 67.8 MB (đỉnh 67.8) | 0.66 % | 6 lần, lâu nhất 82 ms | menubar.render 262, observe_now 144, apply.loop 142 | 1 phút |
 | 2026-12-17 19:18 | fix/force-quit-brain-recents5 (mau do, % keo am luong) | 72.6 MB (đỉnh 72.7) | 0.84 % | 7 lần, lâu nhất 352 ms | menubar.render 239, observe_now 217, apply 216 | 1 phút |
+| 2026-12-18 16:10 | CS2 lech chuot (nha dai thanh menu) | 35.8 MB (đỉnh 66.3) | 0.67 % | 12 lần, lâu nhất 324 ms | menubar.render 232, observe_now 174, apply 172 | 1 phút |
+| 2026-12-18 16:24 | Dock het ket sau keo icon, nhan game som | 77.1 MB (đỉnh 79.5) | 3.87 % | 1 lần, lâu nhất 82 ms | menubar.render 247, observe_now 87, apply 85 | 1 phút |
+| 2026-12-18 16:33 | CS2 chinh cua so ve khit man hinh | 66.9 MB (đỉnh 76.8) | 0.61 % | 3 lần, lâu nhất 93 ms | menubar.render 252, observe_now 246, apply.loop 243 | 2 phút |

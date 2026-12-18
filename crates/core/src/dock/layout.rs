@@ -135,6 +135,33 @@ pub fn hit(slots: &[Slot], l: &Layout, x: f32, m: &Metrics) -> Option<usize> {
     None
 }
 
+/// What grows the icons under the cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Magnify {
+    /// Effects bound to the cursor, run by Windows.
+    Live,
+    /// The icons were placed by hand, which took the effects off.
+    Placed,
+    /// The effects cannot be made here: each icon is animated by Azr.
+    PerIcon,
+}
+
+impl Magnify {
+    /// After every icon was placed by hand.
+    pub fn placed(self) -> Self {
+        match self {
+            Magnify::Live => Magnify::Placed,
+            other => other,
+        }
+    }
+
+    /// The effects must be bound again before the next hover, or the Dock
+    /// stays flat while names and clicks still work.
+    pub fn needs_binding(self, holding_icon: bool) -> bool {
+        self == Magnify::Placed && !holding_icon
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +242,25 @@ mod tests {
         let l = layout(&[], Some(10.0), 300.0, &m());
         assert!(l.cells.is_empty());
         assert_eq!(l.total, 0.0);
+    }
+
+    #[test]
+    fn dock_still_magnifies_after_an_icon_is_dragged_to_a_new_place() {
+        // Dropping placed every icon by hand, which takes the effect off.
+        let m = Magnify::Live.placed();
+        assert_eq!(m, Magnify::Placed);
+        assert!(m.needs_binding(false), "the next hover puts it back");
+        assert!(!Magnify::Live.needs_binding(false), "nothing to redo");
+    }
+
+    #[test]
+    fn the_effect_is_not_put_back_while_an_icon_is_held() {
+        assert!(!Magnify::Placed.needs_binding(true));
+    }
+
+    #[test]
+    fn a_machine_without_the_live_effect_never_retries_it() {
+        assert_eq!(Magnify::PerIcon.placed(), Magnify::PerIcon);
+        assert!(!Magnify::PerIcon.needs_binding(false));
     }
 }

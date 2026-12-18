@@ -72,7 +72,8 @@ pub fn game_in_front() -> bool {
 /// cannot send the game through Stage after the fullscreen state is released.
 pub fn is_game_window(hwnd: isize) -> bool {
     let game_pid = ACTIVE_GAME_PID.load(Ordering::Relaxed);
-    if game_pid == 0 || hwnd == 0 {
+    let arrived = display_guard::arrived_pid();
+    if (game_pid == 0 && arrived == 0) || hwnd == 0 {
         return false;
     }
     let mut window_pid = 0u32;
@@ -82,7 +83,7 @@ pub fn is_game_window(hwnd: isize) -> bool {
             Some(&mut window_pid),
         );
     }
-    window_pid == game_pid
+    azr_core::gamemode::game_process(window_pid, game_pid, arrived)
 }
 
 pub fn on_window(hwnd: HWND) -> bool {

@@ -8,8 +8,9 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, IsZoomed, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+    FindWindowExW, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, IsZoomed, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION, WS_EX_TOOLWINDOW,
+    WS_THICKFRAME,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -194,6 +195,90 @@ pub fn browser_class(class: &str) -> bool {
 
 pub fn foreground_is_browser(fg: isize) -> bool {
     fg != 0 && browser_class(&class_of(HWND(fg as *mut _)))
+}
+
+/// What tells a game covering its monitor from an ordinary window.
+#[derive(Clone, Debug)]
+pub struct Cover {
+    pub hwnd: isize,
+    pub class: String,
+    /// From the monitor's top-left corner.
+    pub offset: (i32, i32),
+    pub window: (i32, i32),
+    pub monitor: (i32, i32),
+    pub maximized: bool,
+    pub minimized: bool,
+}
+
+/// `hwnd` as seen on the monitor at `origin`; None when it is gone, hidden or
+/// on another monitor.
+pub fn cover_of(hwnd: isize, origin: (i32, i32)) -> Option<Cover> {
+    let h = HWND(hwnd as *mut _);
+    unsafe {
+        if hwnd == 0 || !IsWindowVisible(h).as_bool() {
+            return None;
+        }
+        let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if monitor.is_invalid() || !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let m = info.rcMonitor;
+        if (m.left, m.top) != origin {
+            return None;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r).ok()?;
+        Some(Cover {
+            hwnd,
+            class: class_of(h),
+            offset: (r.left - m.left, r.top - m.top),
+            window: (r.right - r.left, r.bottom - r.top),
+            monitor: (m.right - m.left, m.bottom - m.top),
+            maximized: IsZoomed(h).as_bool(),
+            minimized: IsIconic(h).as_bool(),
+        })
+    }
+}
+
+/// Puts a game's window exactly on its monitor, without waiting for the game.
+pub fn fit_to_monitor(hwnd: isize, origin: (i32, i32), size: (i32, i32)) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+    unsafe {
+        SetWindowPos(
+            HWND(hwnd as *mut _),
+            None,
+            origin.0,
+            origin.1,
+            size.0,
+            size.1,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+        .is_ok()
+    }
+}
+
+/// Top-level windows of `classes` on the monitor at `origin`.
+pub fn covers_of_classes(classes: &[&str], origin: (i32, i32)) -> Vec<Cover> {
+    let mut out = Vec::new();
+    for class in classes {
+        let name = windows::core::HSTRING::from(*class);
+        let mut after = None;
+        // Bounded: a window list changing underneath must not loop forever.
+        for _ in 0..64 {
+            let Ok(h) = (unsafe { FindWindowExW(None, after, &name, None) }) else {
+                break;
+            };
+            out.extend(cover_of(h.0 as isize, origin));
+            after = Some(h);
+        }
+    }
+    out
 }
 
 pub fn primary_fullscreen(fg: isize) -> bool {

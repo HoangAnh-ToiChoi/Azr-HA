@@ -25,7 +25,7 @@ pub fn paused() -> bool {
     PAUSED.load(Ordering::Relaxed)
 }
 
-fn window_pid(hwnd: isize) -> u32 {
+pub(crate) fn window_pid(hwnd: isize) -> u32 {
     let mut pid = 0u32;
     if hwnd != 0 {
         unsafe {
@@ -62,6 +62,13 @@ pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool, class: &str) 
         {
             session.mark(pid);
             marked = Some((pid, class.to_string()));
+        }
+        // Seen taking the screen while still loading behind another window:
+        // game mode starts now, not once the game is in front.
+        let arrived = super::display_guard::arrived_pid();
+        if arrived != 0 && !session.is_marked(arrived) {
+            session.mark(arrived);
+            marked = Some((arrived, "took the screen".to_string()));
         }
         session.refresh(azr_platform::process::is_alive);
     }

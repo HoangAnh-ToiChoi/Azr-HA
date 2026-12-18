@@ -50,11 +50,16 @@ pub fn starts_game(exclusive: bool, front_class: &str) -> bool {
 /// Common rendering window classes used by games that start directly in a
 /// windowed/borderless mode, before Windows reports exclusive fullscreen.
 /// Keep this allowlist narrow so ordinary maximized applications stay managed.
+pub const GAME_CLASSES: [&str; 5] = [
+    "RiotWindowClass",
+    "UnityWndClass",
+    "UnrealWindow",
+    "SDL_app",
+    "GLFW30",
+];
+
 pub fn windowed_game_class(class: &str) -> bool {
-    matches!(
-        class,
-        "RiotWindowClass" | "UnityWndClass" | "UnrealWindow" | "SDL_app" | "GLFW30"
-    )
+    GAME_CLASSES.contains(&class)
 }
 
 /// A game-engine window that fills the screen (borderless fullscreen) before
@@ -63,6 +68,21 @@ pub fn windowed_game_class(class: &str) -> bool {
 /// a game, or game mode would stay on, with Stage off, while it runs.
 pub fn windowed_game(class: &str, fills_screen: bool) -> bool {
     fills_screen && windowed_game_class(class)
+}
+
+/// Steam draws its own windows with a game engine (Big Picture covers the
+/// screen) and stays running: remembered as a game, it kept Stage off.
+pub fn game_launcher(exe: &str) -> bool {
+    let file = exe.rsplit(['\\', '/']).next().unwrap_or("");
+    ["steam.exe", "steamwebhelper.exe"]
+        .iter()
+        .any(|l| file.eq_ignore_ascii_case(l))
+}
+
+/// Whether `pid` is a game Stage must leave alone: the detected fullscreen
+/// game, or one seen taking the screen that is not in front yet.
+pub fn game_process(pid: u32, detected: u32, arrived: u32) -> bool {
+    pid != 0 && (pid == detected || pid == arrived)
 }
 
 /// Chromium/Electron (Chrome, Discord, Claude) and Firefox. Windows'
@@ -243,5 +263,24 @@ mod tests {
     #[test]
     fn a_maximized_browser_is_never_a_game() {
         assert!(!windowed_game("Chrome_WidgetWin_1", true));
+    }
+
+    #[test]
+    fn cs2_loading_behind_claude_is_never_sent_to_the_strip() {
+        // Not detected as the fullscreen game yet, only seen covering.
+        assert!(game_process(25660, 0, 25660));
+        assert!(game_process(25660, 25660, 0), "detected the usual way");
+        assert!(!game_process(77, 25660, 25660), "Claude stays managed");
+        assert!(!game_process(0, 0, 0), "a dead window is no game");
+    }
+
+    #[test]
+    fn steam_big_picture_is_not_remembered_as_a_game() {
+        assert!(game_launcher(
+            r"D:\Steam\bin\cef\cef.win64\steamwebhelper.exe"
+        ));
+        assert!(game_launcher(r"d:\steam\STEAM.EXE"));
+        assert!(!game_launcher(r"D:\Steam\steamapps\common\cs2\cs2.exe"));
+        assert!(!game_launcher(""), "unreadable path: judged by its window");
     }
 }
