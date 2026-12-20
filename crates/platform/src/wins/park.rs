@@ -545,6 +545,21 @@ pub fn unpark(p: &Parked) {
         // Back from the bottom of the Z-order, without taking focus.
         let above = if p.topmost { HWND_TOPMOST } else { HWND_TOP };
         let _ = SetWindowPos(w, Some(above), l, t, r - l, b - t, SWP_NOACTIVATE);
+        // Parked on the laptop screen, a window from a screen with another
+        // scale (spacedesk at 100 %) rescales itself on the way back and comes
+        // back smaller each trip: set the saved size once more, now that it
+        // is on its own screen.
+        let mut now = RECT::default();
+        if !IsIconic(w).as_bool()
+            && GetWindowRect(w, &mut now).is_ok()
+            && azr_core::winrect::size_needs_setting_again(rect, ltrb(&now))
+        {
+            crate::log::line(
+                "park",
+                &format!("unpark resize again hwnd={} got={:?}", p.hwnd, ltrb(&now)),
+            );
+            let _ = SetWindowPos(w, None, l, t, r - l, b - t, SWP_NOACTIVATE | SWP_NOZORDER);
+        }
         if p.maximized {
             let _ = ShowWindow(w, SW_MAXIMIZE);
         }

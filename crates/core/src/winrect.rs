@@ -248,6 +248,16 @@ pub fn rescue_rect(r: Rect, work: Rect) -> Rect {
     centered_in((r.2 - r.0, r.3 - r.1), work)
 }
 
+/// After Azr puts a parked window back, the size it actually took. An app that
+/// crossed screens with a different scale (175 % laptop, 100 % spacedesk)
+/// rescales itself on the way back: then the saved size must be set again.
+/// 1 px of slack for rounding.
+pub fn size_needs_setting_again(wanted: Rect, actual: Rect) -> bool {
+    let w = ((wanted.2 - wanted.0) - (actual.2 - actual.0)).abs();
+    let h = ((wanted.3 - wanted.1) - (actual.3 - actual.1)).abs();
+    w > 1 || h > 1
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -282,6 +292,34 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn discord_on_the_phone_screen_shrunk_by_the_trip_gets_its_size_back() {
+        // Log 20/12: saved 1202x662 on spacedesk, came back 1179x558.
+        let saved = (-1424, 225, -222, 887);
+        let came_back = (-1424, 225, -245, 783);
+        assert!(size_needs_setting_again(saved, came_back));
+    }
+
+    #[test]
+    fn a_window_that_came_back_at_its_size_is_left_alone() {
+        let saved = (100, 100, 900, 700);
+        assert!(!size_needs_setting_again(saved, saved));
+        // Only moved (title bar kept reachable): size is what matters.
+        assert!(!size_needs_setting_again(saved, (0, 52, 800, 652)));
+    }
+
+    #[test]
+    fn one_pixel_of_rounding_is_not_a_resize() {
+        let saved = (-1424, 225, -222, 887);
+        assert!(!size_needs_setting_again(saved, (-1424, 225, -223, 888)));
+    }
+
+    #[test]
+    fn a_window_that_grew_on_the_way_back_is_also_set_again() {
+        let saved = (0, 0, 1000, 600);
+        assert!(size_needs_setting_again(saved, (0, 0, 1750, 1050)));
+    }
 
     #[test]
     fn degenerate_work_area_leaves_the_window_alone() {
