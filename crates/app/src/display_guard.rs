@@ -78,7 +78,7 @@ fn watch_arrival() {
         azr_platform::log::line(
             "fullscreen",
             &format!(
-                "game window {} was {:?} at {:?} on {:?}: fitted ok={ok}",
+                "game window {} is {:?} at {:?} on {:?}: asked to fit, sent={ok}",
                 c.hwnd, c.window, c.offset, c.monitor
             ),
         );

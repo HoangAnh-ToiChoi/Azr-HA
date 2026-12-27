@@ -49,6 +49,24 @@ pub fn needs_whole_screen(class: &str) -> bool {
     class == "SDL_app"
 }
 
+/// Longest wait for a game's window to be back in its place before it is
+/// brought to the front anyway.
+pub const PLACE_MS: u64 = 250;
+
+/// Coming back to a minimized game: its window has to be in place before the
+/// game gets the focus. CS2 switches the display mode as soon as it is in
+/// front; still parked at -32000 it misses the new size, unfolds as large as
+/// the desktop and every click is off. Other apps keep the usual way, and so
+/// does a window that comes back maximized (Steam is drawn with SDL too).
+pub fn place_before_front(class: &str, minimized: bool, back_to_maximized: bool) -> bool {
+    minimized && !back_to_maximized && needs_whole_screen(class)
+}
+
+/// The window has left the spot where Windows keeps minimized windows.
+pub fn in_place(corner: (i32, i32), minimized: bool) -> bool {
+    !minimized && corner != (-32000, -32000)
+}
+
 /// The game window that took the screen, from its display change until it
 /// closes, is minimized or gives the mode back.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,6 +313,42 @@ mod tests {
         assert!(!a.fit_now(FIT_MS - 1, false), "the game may still settle");
         assert!(a.fit_now(FIT_MS, false));
         assert!(!a.fit_now(FIT_MS + 1, false), "one try at a time");
+    }
+
+    #[test]
+    fn cs2_gets_the_focus_only_after_its_window_is_back_in_place() {
+        // Recorded 28/12: the visits with the mouse off had the game in front
+        // at (-32000,-32000), no longer minimized; the good one at (0,0).
+        assert!(!in_place((-32000, -32000), false), "02:06:06 mouse off");
+        assert!(!in_place((-32000, -32000), true), "still minimized");
+        assert!(in_place((0, 0), false), "02:06:30 mouse right");
+    }
+
+    #[test]
+    fn a_game_on_a_screen_to_the_left_counts_as_in_place() {
+        assert!(in_place((-2560, 0), false));
+        assert!(in_place((-5120, -1440), false));
+    }
+
+    #[test]
+    fn alt_tab_back_to_minimized_cs2_places_its_window_first() {
+        assert!(place_before_front("SDL_app", true, false));
+        assert!(
+            !place_before_front("SDL_app", false, false),
+            "nothing to restore"
+        );
+    }
+
+    #[test]
+    fn maximized_steam_minimized_and_reopened_stays_maximized() {
+        assert!(!place_before_front("SDL_app", true, true));
+    }
+
+    #[test]
+    fn docker_chrome_and_other_games_come_back_the_usual_way() {
+        for class in ["Chrome_WidgetWin_1", "UnrealWindow", "RiotWindowClass", ""] {
+            assert!(!place_before_front(class, true, false), "{class}");
+        }
     }
 
     #[test]

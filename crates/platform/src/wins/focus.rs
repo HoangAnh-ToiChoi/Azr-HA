@@ -123,7 +123,7 @@ fn activate_with(target: isize, dock: isize, may_minimize: bool) -> bool {
         if !IsWindowVisible(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_SHOW);
         }
-        if IsIconic(hwnd).as_bool() {
+        if IsIconic(hwnd).as_bool() && !restore_in_place(target) {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
         if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
@@ -179,6 +179,48 @@ pub fn force_foreground_user_switch(target: isize) -> bool {
     ok
 }
 
+/// Unfolds a minimized CS2 without giving it the focus, and waits until its
+/// window is back in place: `SW_RESTORE` may focus it first, and the mouse is
+/// then off for the whole visit. False = not such a game, or it did not answer
+/// in time: restore as usual.
+pub fn restore_in_place(target: isize) -> bool {
+    use azr_core::visibility::game_arrival::{in_place, place_before_front, PLACE_MS};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, GetWindowRect, ShowWindowAsync, SW_SHOWNOACTIVATE, WINDOWPLACEMENT,
+        WPF_RESTORETOMAXIMIZED,
+    };
+    let class = super::enumerate::class_of_window(target);
+    let mut wp = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    let maximized = unsafe { GetWindowPlacement(h(target), &mut wp) }.is_ok()
+        && wp.flags.contains(WPF_RESTORETOMAXIMIZED);
+    if !place_before_front(&class, is_minimized(target), maximized) {
+        return false;
+    }
+    let start = std::time::Instant::now();
+    let placed = || unsafe {
+        let mut r = windows::Win32::Foundation::RECT::default();
+        GetWindowRect(h(target), &mut r).is_ok() && in_place((r.left, r.top), is_minimized(target))
+    };
+    unsafe {
+        let _ = ShowWindowAsync(h(target), SW_SHOWNOACTIVATE);
+    }
+    while !placed() && (start.elapsed().as_millis() as u64) < PLACE_MS {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let ok = placed();
+    crate::log::line(
+        "front",
+        &format!(
+            "game {target} unfolded before the focus: placed={ok} in {} ms",
+            start.elapsed().as_millis()
+        ),
+    );
+    ok
+}
+
 /// Asks for the window to come to the front and returns at once: Windows does
 /// it a moment later. Enough when Azr itself owns the foreground.
 pub fn ask_foreground(target: isize) {
@@ -224,7 +266,7 @@ pub fn force_foreground(target: isize) -> bool {
         if !IsWindowVisible(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_SHOW);
         }
-        if IsIconic(hwnd).as_bool() {
+        if IsIconic(hwnd).as_bool() && !restore_in_place(target) {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
         if GetForegroundWindow() == hwnd {

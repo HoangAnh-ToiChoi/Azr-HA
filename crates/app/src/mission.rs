@@ -644,8 +644,10 @@ pub fn commit_switch() {
             dismiss_switch();
             focus::force_foreground(hwnd)
         } else if focus::is_minimized(hwnd) {
-            unsafe {
-                let _ = ShowWindowAsync(HWND(hwnd as *mut _), SW_RESTORE);
+            if !focus::restore_in_place(hwnd) {
+                unsafe {
+                    let _ = ShowWindowAsync(HWND(hwnd as *mut _), SW_RESTORE);
+                }
             }
             dismiss_switch();
             // The user picked it: take the foreground even in a game (back into
