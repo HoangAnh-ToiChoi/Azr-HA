@@ -26,6 +26,32 @@ pub fn items(has_battery: bool) -> Vec<Item> {
     v
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatteryTint {
+    Plain,
+    Charging,
+    Saver,
+    Low,
+}
+
+/// Battery saver shows the same colour here as on the menu bar: yellow, or red
+/// once the battery is low.
+pub fn battery_tint(percent: u8, plugged: bool, charging: bool, saver: bool) -> BatteryTint {
+    if saver {
+        if percent < 20 || (percent == 20 && !charging) {
+            BatteryTint::Low
+        } else {
+            BatteryTint::Saver
+        }
+    } else if plugged {
+        BatteryTint::Charging
+    } else if percent <= 10 {
+        BatteryTint::Low
+    } else {
+        BatteryTint::Plain
+    }
+}
+
 pub fn next(i: usize, n: usize) -> usize {
     if n == 0 {
         0
@@ -204,6 +230,25 @@ mod tests {
         let (w, _) = thumb_box(32.0, 4.0, 5.0);
         assert!((w - 24.0 * 16.0 / 9.0).abs() < 0.01);
         assert_eq!(thumb_box(32.0, 4.0, f32::NAN), (24.0, 24.0));
+    }
+
+    #[test]
+    fn battery_saver_turns_the_island_battery_yellow_like_the_menu_bar() {
+        assert_eq!(battery_tint(56, false, false, true), BatteryTint::Saver);
+        assert_eq!(battery_tint(56, true, true, true), BatteryTint::Saver);
+        assert_eq!(battery_tint(20, true, true, true), BatteryTint::Saver);
+        assert_eq!(battery_tint(20, false, false, true), BatteryTint::Low);
+        assert_eq!(battery_tint(12, false, false, true), BatteryTint::Low);
+        // Plugged in at a charge limit: the menu bar is red at 20 % too.
+        assert_eq!(battery_tint(20, true, false, true), BatteryTint::Low);
+    }
+
+    #[test]
+    fn without_battery_saver_the_island_battery_keeps_its_colours() {
+        assert_eq!(battery_tint(56, false, false, false), BatteryTint::Plain);
+        assert_eq!(battery_tint(11, false, false, false), BatteryTint::Plain);
+        assert_eq!(battery_tint(10, false, false, false), BatteryTint::Low);
+        assert_eq!(battery_tint(5, true, true, false), BatteryTint::Charging);
     }
 
     #[test]

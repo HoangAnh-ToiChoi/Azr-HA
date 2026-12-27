@@ -92,6 +92,7 @@ struct WidgetAppearance {
     clock_24h: bool,
     accent: u8,
     dock: azr_core::settings::Look,
+    tier: Tier,
     gallery: azr_core::settings::Look,
 }
 
@@ -103,7 +104,8 @@ impl WidgetAppearance {
             lang: settings.lang,
             clock_24h: settings.clock_24h,
             accent: settings.accent,
-            dock: prefs::look(prefs::Role::OwnDock),
+            dock: prefs::look(prefs::Role::Dock),
+            tier: prefs::shared_tier(),
             gallery: prefs::look(prefs::Role::Themed),
         }
     }
@@ -552,7 +554,7 @@ impl Mgr {
         let m = MARGIN * d;
         let base = GlassParams::dark((w, h), RADIUS * d);
         let glass = if style() == 1 {
-            prefs::glass((w, h), RADIUS * d, prefs::Role::OwnDock)
+            prefs::glass((w, h), RADIUS * d, prefs::Role::Dock)
         } else {
             base
         };
@@ -571,12 +573,7 @@ impl Mgr {
             (h + 2.0 * m) as i32,
         );
         if style() == 1 {
-            let c = sys::conditions();
-            let _ = popup.panel.set_tier(if !c.transparency || c.battery_saver {
-                Tier::Solid
-            } else {
-                Tier::Full
-            });
+            let _ = popup.panel.set_tier(prefs::shared_tier());
             let _ = popup.panel.set_rect(m, m, w, h);
             let _ = popup.panel.set_radius(RADIUS * d);
         } else {

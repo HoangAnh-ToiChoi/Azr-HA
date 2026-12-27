@@ -2,7 +2,7 @@ use crate::paths;
 use azr_core::glass_theme::{self, Part};
 use azr_core::settings::{self, Look, Settings};
 use azr_platform::{log, sys};
-use azr_ui::glass::GlassParams;
+use azr_ui::glass::{GlassParams, Tier};
 use std::sync::Mutex;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -88,7 +88,7 @@ pub enum Role {
     Dark,
     /// Dock popups of the shared glass theme; `Dark` while the user has none.
     Panel,
-    /// Launchpad, widgets and Overview: the Dock look the user set, never the theme.
+    /// Launchpad and Overview: the Dock look the user set, never the shared one.
     OwnDock,
 }
 
@@ -117,6 +117,16 @@ pub fn sense_behind(x: i32, y: i32, w: i32, h: i32) {
     }
     let v = sys::screen_luma(&points).map_or(UNKNOWN, |l| (l * 100.0).round() as u8);
     BEHIND.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Glass or flat colour, the same answer for the Dock, widgets and Win+A pages.
+pub fn shared_tier() -> Tier {
+    let c = sys::conditions();
+    if glass_theme::keeps_glass(c.transparency, c.remote_session, c.battery_saver) {
+        Tier::Full
+    } else {
+        Tier::Solid
+    }
 }
 
 /// The panel glass of the shared theme, `None` while the user has none.

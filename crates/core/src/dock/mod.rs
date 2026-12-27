@@ -3,6 +3,7 @@ pub mod bounce;
 pub mod expr;
 pub mod family;
 pub mod hide;
+pub mod icon_file;
 pub mod items;
 pub mod keep;
 pub mod layout;

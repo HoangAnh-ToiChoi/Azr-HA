@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::{
     SHFILEINFOW, SHGFI_ICON, SHGFI_PIDL, SHGFI_SHELLICONSIZE, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
     SIIGBF_RESIZETOFIT,
 };
-use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
 #[derive(Clone)]
 pub struct Bitmap {
@@ -124,7 +124,9 @@ pub fn load(path: &str, px: i32) -> Option<Bitmap> {
             .or_else(|| load_shell_icon(&absolute, px))
             .or_else(|| load_shell_icon(target, px))
     } else {
-        load_shell(target, px).or_else(|| load_shell_icon(target, px))
+        crate::icon_file::load(target, px)
+            .or_else(|| load_shell(target, px))
+            .or_else(|| load_shell_icon(target, px))
     }
 }
 
@@ -259,36 +261,41 @@ fn load_shell_icon(path: &str, px: i32) -> Option<Bitmap> {
         if result == 0 || info.hIcon.is_invalid() {
             return None;
         }
-        let bitmap = (|| {
-            let factory: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-            let source = factory.CreateBitmapFromHICON(info.hIcon).ok()?;
-            let converter = factory.CreateFormatConverter().ok()?;
-            converter
-                .Initialize(
-                    &source,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )
-                .ok()?;
-            let (mut w, mut h) = (0, 0);
-            source.GetSize(&mut w, &mut h).ok()?;
-            if w == 0 || h == 0 || w > 1024 || h > 1024 {
-                return None;
-            }
-            let mut bgra = vec![0; (w * h * 4) as usize];
-            converter
-                .CopyPixels(std::ptr::null(), w * 4, &mut bgra)
-                .ok()?;
-            bgra.chunks_exact(4)
-                .any(|pixel| pixel[3] != 0)
-                .then(|| fit(Bitmap { w, h, bgra }, px.max(1) as u32))
-        })();
+        let bitmap = from_hicon(info.hIcon, px);
         let _ = DestroyIcon(info.hIcon);
         bitmap
+    }
+}
+
+/// The caller keeps the icon and destroys it.
+pub(crate) fn from_hicon(icon: HICON, px: i32) -> Option<Bitmap> {
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let source = factory.CreateBitmapFromHICON(icon).ok()?;
+        let converter = factory.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &source,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+        let (mut w, mut h) = (0, 0);
+        source.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 || w > 1024 || h > 1024 {
+            return None;
+        }
+        let mut bgra = vec![0; (w * h * 4) as usize];
+        converter
+            .CopyPixels(std::ptr::null(), w * 4, &mut bgra)
+            .ok()?;
+        bgra.chunks_exact(4)
+            .any(|pixel| pixel[3] != 0)
+            .then(|| fit(Bitmap { w, h, bgra }, px.max(1) as u32))
     }
 }
 

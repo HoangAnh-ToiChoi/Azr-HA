@@ -1999,26 +1999,45 @@ impl Win {
                         RowDef::Toggle(prefs::tr("macOS-style Dock"), s.dock_mac, Action::DockMac),
                     ],
                 ),
+                (Some(prefs::tr("Background")), {
+                    let mut rows = vec![RowDef::Segments(
+                        prefs::tr("For Dock, Win+A, Win+V and widgets"),
+                        GlassTheme::ALL
+                            .into_iter()
+                            .zip(["Own settings", "Deep dark", "Raised glass", "Clear crystal"])
+                            .map(|(t, name)| (prefs::tr(name), Action::GlassTheme(t)))
+                            .collect(),
+                        GlassTheme::ALL
+                            .iter()
+                            .position(|t| *t == s.glass_theme)
+                            .unwrap_or(0),
+                    )];
+                    if s.own_background() {
+                        rows.extend([
+                            RowDef::Segments(
+                                prefs::tr("Surface style"),
+                                vec![
+                                    ("Liquid Glass", Action::DockSurface(0)),
+                                    (prefs::tr("Frosted"), Action::DockSurface(1)),
+                                    (prefs::tr("Transparent"), Action::DockSurface(2)),
+                                    (prefs::tr("Solid"), Action::DockSurface(3)),
+                                ],
+                                s.dock_surface as usize,
+                            ),
+                            RowDef::Slider(prefs::tr("Background opacity"), s.dock_opacity, 12),
+                            RowDef::Slider(prefs::tr("Glass blur"), s.dock_blur, 13),
+                            RowDef::Toggle(
+                                prefs::tr("Glass edge refraction (Dock)"),
+                                s.refraction,
+                                Action::Refraction,
+                            ),
+                        ]);
+                    }
+                    rows
+                }),
                 (
-                    Some(prefs::tr("Dock surface")),
+                    Some(prefs::tr("Dock icons")),
                     vec![
-                        RowDef::Segments(
-                            prefs::tr("Surface style"),
-                            vec![
-                                ("Liquid Glass", Action::DockSurface(0)),
-                                (prefs::tr("Frosted"), Action::DockSurface(1)),
-                                (prefs::tr("Transparent"), Action::DockSurface(2)),
-                                (prefs::tr("Solid"), Action::DockSurface(3)),
-                            ],
-                            s.dock_surface as usize,
-                        ),
-                        RowDef::Slider(prefs::tr("Background opacity"), s.dock_opacity, 12),
-                        RowDef::Slider(prefs::tr("Glass blur"), s.dock_blur, 13),
-                        RowDef::Toggle(
-                            prefs::tr("Glass edge refraction (Dock)"),
-                            s.refraction,
-                            Action::Refraction,
-                        ),
                         RowDef::Toggle(
                             prefs::tr("Uniform icons (squircle)"),
                             s.dock_plates,
@@ -2257,9 +2276,8 @@ impl Win {
                             ),
                         ],
                     ),
-                    (
-                        None,
-                        vec![
+                    (None, {
+                        let mut rows = vec![
                             RowDef::Toggle(
                                 prefs::tr("Azr volume & brightness popup"),
                                 s.hud_custom,
@@ -2280,7 +2298,9 @@ impl Win {
                                 s.cc_pages,
                                 Action::CcPages,
                             ),
-                            RowDef::Segments(
+                        ];
+                        if s.own_background() {
+                            rows.push(RowDef::Segments(
                                 prefs::tr("Control Center background"),
                                 vec![
                                     (prefs::tr("Classic"), Action::CcStyle(0)),
@@ -2289,7 +2309,9 @@ impl Win {
                                     (prefs::tr("Light"), Action::CcStyle(3)),
                                 ],
                                 s.cc_style as usize,
-                            ),
+                            ));
+                        }
+                        rows.extend([
                             RowDef::Toggle(
                                 prefs::tr("Win+V and Ctrl+Win+V open Azr panels"),
                                 s.win_v_azr,
@@ -2310,8 +2332,9 @@ impl Win {
                                 s.hide_snap_bar,
                                 Action::HideSnapBar,
                             ),
-                        ],
-                    ),
+                        ]);
+                        rows
+                    }),
                     (Some(prefs::tr("Menu logo")), {
                         let custom = crate::menulogo::path().is_some();
                         let mut rows = vec![
@@ -2370,8 +2393,8 @@ impl Win {
                 // "Follow the theme" is one more choice; the three old ones stay.
                 let mut island_opts = mat_opts(false);
                 let mut island_idx = mat_idx(s.notch_material);
-                if s.glass_theme != GlassTheme::Custom {
-                    island_opts.push((prefs::tr("Follow theme"), Action::IslandTheme));
+                if !s.own_background() {
+                    island_opts.push((prefs::tr("Same as Dock"), Action::IslandTheme));
                     if s.island_theme {
                         island_idx = island_opts.len() - 1;
                     }
@@ -2491,21 +2514,6 @@ impl Win {
                             theme_idx,
                         )],
                     ),
-                    (
-                        Some(prefs::tr("Azr theme")),
-                        vec![RowDef::Segments(
-                            prefs::tr("One look for Dock, Win+A and Win+V"),
-                            GlassTheme::ALL
-                                .into_iter()
-                                .zip(["Own settings", "Deep dark", "Raised glass", "Clear crystal"])
-                                .map(|(t, name)| (prefs::tr(name), Action::GlassTheme(t)))
-                                .collect(),
-                            GlassTheme::ALL
-                                .iter()
-                                .position(|t| *t == s.glass_theme)
-                                .unwrap_or(0),
-                        )],
-                    ),
                     (Some(prefs::tr("Theme")), theme),
                     (
                         Some(prefs::tr("Glass")),
@@ -2522,8 +2530,13 @@ impl Win {
                             ),
                             RowDef::Slider(prefs::tr("Blur level"), s.blur, 0),
                             RowDef::Slider(prefs::tr("Transparency"), s.transparency, 1),
+                            // Also bends Alt+Tab and menus, so it stays with every background.
                             RowDef::Toggle(
-                                prefs::tr("Glass edge refraction (Dock)"),
+                                prefs::tr(if s.own_background() {
+                                    "Glass edge refraction (Dock)"
+                                } else {
+                                    "Glass edge refraction (menus, Alt+Tab)"
+                                }),
                                 s.refraction,
                                 Action::Refraction,
                             ),
@@ -2666,7 +2679,7 @@ impl Win {
                         prefs::tr("Widget material"),
                         vec![
                             (prefs::tr("Original"), Action::WidgetStyle(0)),
-                            (prefs::tr("Crystal"), Action::WidgetStyle(1)),
+                            (prefs::tr("Same as Dock"), Action::WidgetStyle(1)),
                         ],
                         s.widget_style.min(1) as usize,
                     ),

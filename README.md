@@ -14,9 +14,11 @@
 </div>
 
 > **Azr-HA** is a personal fork of [Ericismee/Azr](https://github.com/Ericismee/Azr) with extra, opt-in window options (Stage queue with up to 3 apps, minimize-to-queue, "hide top bar when maximized", compact track info on the Island) and fixes (mouse cursor in fullscreen games, Dock launches, Windows-key focus, Vietnamese typing in Launchpad).
-> **[Download Azr-HA vip pro 5 installer (.exe)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-5/Azr-HA-vip-pro-5-Setup-Windows11-x64.exe)** · double-click to install · or the [vip pro 5 portable ZIP](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-5/Azr-HA-vip-pro-5-Windows-x64-Portable.zip). All credit for Azr goes to its original author; licensed under PolyForm Noncommercial (see [LICENSE.md](LICENSE.md)).
+> **[Download Azr-HA vip pro 6 installer (.exe)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-6/Azr-HA-vip-pro-6-Setup-Windows11-x64.exe)** · double-click to install · or the [vip pro 6 portable ZIP](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-6/Azr-HA-vip-pro-6-Windows-x64-Portable.zip). All credit for Azr goes to its original author; licensed under PolyForm Noncommercial (see [LICENSE.md](LICENSE.md)).
 
-> **New in vip pro 5:** Alt+Tab back into CS2 now puts its window in place before the game gets the focus, so the mouse should line up with the picture (stretched resolutions such as 1600x1200).
+> **New in vip pro 6:** one background choice on the Dock page of Settings now changes the Dock, Control Center, Win+V and desktop widgets together · widgets and Control Center pages keep the same glass as the Dock on battery saver · the Dynamic Island battery turns yellow on battery saver, like the menu bar · full-size Dock icon for games such as Delta Force
+>
+> **Also in vip pro 5:** Alt+Tab back into CS2 now puts its window in place before the game gets the focus, so the mouse should line up with the picture (stretched resolutions such as 1600x1200).
 >
 > **Also in vip pro 4:** Control Center pages for Wi-Fi (password typed right in Azr), Bluetooth, sound, focus, sharing and display, plus its own Win+P panel · a calendar panel with your notifications (off by default) · three matching glass themes · Dock badges for unread messages · apps that reopen off screen are pulled back · one Dock icon per app (Zalo, Docker, League of Legends), and a missing icon is loaded again · lighter when idle.
 >
@@ -26,7 +28,7 @@
 
 Azr is a desktop customization app for **Windows 11**, inspired by macOS. It adds a Dock, Dynamic Island, menu bar, quick controls, and desktop widgets, with appearance settings you can adjust to suit your workflow. Available in English and Vietnamese.
 
-**[Download Azr-HA vip pro 5](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-5/Azr-HA-vip-pro-5-Setup-Windows11-x64.exe)** · [Share your desktop](https://github.com/Ericismee/Azr/discussions/3) · [Screenshots](#screenshots) · [Tiếng Việt](README.vi.md)
+**[Download Azr-HA vip pro 6](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-6/Azr-HA-vip-pro-6-Setup-Windows11-x64.exe)** · [Share your desktop](https://github.com/Ericismee/Azr/discussions/3) · [Screenshots](#screenshots) · [Tiếng Việt](README.vi.md)
 
 ## Main features
 
@@ -78,9 +80,9 @@ In this Task Manager snapshot, Azr shows **6.6 MB** of memory and **0.1% CPU**, 
 
 ## Download and run
 
-**[Download the Azr-HA vip pro 5 installer for Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-5/Azr-HA-vip-pro-5-Setup-Windows11-x64.exe)**. Double-click it: Azr-HA installs to `%LOCALAPPDATA%\Programs\Azr-HA` without admin rights, adds a Start menu shortcut and can be removed from Settings → Apps.
+**[Download the Azr-HA vip pro 6 installer for Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-6/Azr-HA-vip-pro-6-Setup-Windows11-x64.exe)**. Double-click it: Azr-HA installs to `%LOCALAPPDATA%\Programs\Azr-HA` without admin rights, adds a Start menu shortcut and can be removed from Settings → Apps.
 
-Prefer no installer? Use the **[vip pro 5 portable ZIP](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-5/Azr-HA-vip-pro-5-Windows-x64-Portable.zip)**: extract the whole archive, then open `azr.exe`. To start it with Windows, turn on *Start at login* in Settings.
+Prefer no installer? Use the **[vip pro 6 portable ZIP](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-6/Azr-HA-vip-pro-6-Windows-x64-Portable.zip)**: extract the whole archive, then open `azr.exe`. To start it with Windows, turn on *Start at login* in Settings.
 
 The files are unsigned: if SmartScreen warns, choose *More info → Run anyway*. Each [release](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest) lists their SHA-256. With default settings Azr-HA uses about 25–30 MB of RAM; with live previews in the queue turned on, up to about 75 MB.
 

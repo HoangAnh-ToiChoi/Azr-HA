@@ -131,6 +131,13 @@ pub fn dock_room(theme: GlassTheme) -> f32 {
     shadow(theme, Part::Dock).map_or(0.0, |s| (s.blur * 0.7 + s.drop).ceil())
 }
 
+/// Whether the surfaces that share one background show real glass or a flat
+/// colour. One answer for all: the Dock kept its glass on battery saver while
+/// the widgets next to it turned solid grey, so battery saver changes nothing.
+pub fn keeps_glass(transparency: bool, remote_session: bool, _battery_saver: bool) -> bool {
+    transparency && !remote_session
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +178,25 @@ mod tests {
                 assert!(c >= 4.5, "{t:?} over {luma}: {c}");
             }
         }
+    }
+
+    #[test]
+    fn a_widget_with_the_docks_glass_still_reads_on_a_mid_grey_wallpaper() {
+        for t in THEMES {
+            let dock = look(t, Part::Dock, None).unwrap().tint;
+            assert!(white_text_contrast(&[dock], 0.5) >= 4.5, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn unplugging_the_laptop_keeps_the_same_glass_everywhere() {
+        assert!(keeps_glass(true, false, false));
+        assert!(keeps_glass(true, false, true), "battery saver");
+        assert!(
+            !keeps_glass(false, false, false),
+            "transparency switched off"
+        );
+        assert!(!keeps_glass(true, true, false), "remote session");
     }
 
     #[test]

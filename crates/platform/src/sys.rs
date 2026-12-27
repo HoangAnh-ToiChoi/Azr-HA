@@ -109,6 +109,12 @@ pub struct BatteryStatus {
     pub saver: bool,
 }
 
+impl BatteryStatus {
+    pub fn plugged(self) -> bool {
+        self.power != BatteryPower::Unplugged
+    }
+}
+
 fn battery_reading(ps: &SYSTEM_POWER_STATUS, energy_saver: Option<bool>) -> Option<BatteryStatus> {
     let percent = ps.BatteryLifePercent;
     if ps.BatteryFlag & 128 != 0 || percent > 100 {

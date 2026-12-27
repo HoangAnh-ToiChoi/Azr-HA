@@ -21,7 +21,7 @@ use azr_core::dock::reorder;
 use azr_core::visibility::policy::{should_hide, Inputs, Mode};
 use azr_platform::icons;
 use azr_platform::wins::{enumerate, focus, overlap, tracker, warm};
-use azr_platform::{launch, log, sys};
+use azr_platform::{launch, log};
 use azr_ui::gfx::Gfx;
 use azr_ui::glass::{GlassPanel, GlassParams, Tier};
 use azr_ui::host::{Host, Surface};
@@ -443,7 +443,7 @@ impl Dock {
                     crate::prefs::Role::Dock,
                 ),
             )?;
-            let tier = opts.glass.unwrap_or_else(|| auto_tier(&sys::conditions()));
+            let tier = opts.glass.unwrap_or_else(crate::prefs::shared_tier);
             panel.set_tier(tier)?;
             let content = host.compositor.CreateContainerVisual()?;
             stage.Children()?.InsertAtTop(&content)?;
@@ -1498,10 +1498,7 @@ impl Dock {
     }
 
     fn refresh_tier(&mut self) {
-        let t = self
-            .opts
-            .glass
-            .unwrap_or_else(|| auto_tier(&sys::conditions()));
+        let t = self.opts.glass.unwrap_or_else(crate::prefs::shared_tier);
         if t != self.tier {
             self.tier = t;
             let _ = self.panel.set_tier(t);
@@ -2899,14 +2896,6 @@ impl Dock {
         }
         self.hide_popups();
         self.start_grace();
-    }
-}
-
-fn auto_tier(c: &sys::Conditions) -> Tier {
-    if !c.transparency || c.remote_session {
-        Tier::Solid
-    } else {
-        Tier::Full
     }
 }
 

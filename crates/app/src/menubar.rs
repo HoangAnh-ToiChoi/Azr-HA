@@ -279,6 +279,7 @@ pub fn refresh_battery() {
     with_bar(|bar| {
         if current != bar.battery {
             bar.battery = current;
+            crate::notch::power_changed();
             bar.relayout();
             bar.render();
         }

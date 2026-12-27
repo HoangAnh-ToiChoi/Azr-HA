@@ -1,9 +1,10 @@
-use super::draw::{white, Anchor, Painter, WHITE};
+use super::draw::{white, Anchor, Painter, SAVER, WHITE};
 use crate::prefs::tr;
 use azr_core::island::timer::{format_mmss, Phase, Timer};
-use azr_core::notch::glance::Item;
+use azr_core::notch::glance::{battery_tint, BatteryTint, Item};
 use azr_core::notch::state::{Activity, Look, Tab, View};
 use azr_core::symbols::Sym;
+use azr_platform::sys::{BatteryPower, BatteryStatus};
 use windows::UI::Color;
 use windows::UI::Composition::{CompositionDrawingSurface, ContainerVisual, SpriteVisual};
 use windows_numerics::Vector3;
@@ -76,7 +77,7 @@ pub struct Frame {
 }
 
 pub struct Data<'a> {
-    pub battery: Option<(u8, bool)>,
+    pub battery: Option<BatteryStatus>,
     pub timer: &'a Timer,
     pub now_ms: i64,
     pub glance: Option<(Item, String)>,
@@ -1096,8 +1097,9 @@ fn compact_glance(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
     let row =
         azr_core::notch::glance::centered_row(f.x0, f.w, p.px(16.0), icon_w, p.px(8.0), text_w);
     if *item == Item::Battery {
-        let (pct, ch) = d.battery.unwrap_or((0, false));
-        p.battery(c, row.icon_x, cy, pct, ch);
+        if let Some(b) = d.battery {
+            p.battery(c, row.icon_x, cy, b.percent, tint(b));
+        }
     } else {
         let sym = if *item == Item::Clock {
             Sym::Clock
@@ -1290,7 +1292,9 @@ fn compact_charging(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
         Anchor::Left,
         f.w / 2.0,
     );
-    let pct = d.battery.map_or(String::new(), |(b, _)| format!("{b}%"));
+    let pct = d
+        .battery
+        .map_or(String::new(), |b| format!("{}%", b.percent));
     let right = f.x0 + f.w - p.px(16.0);
     let tw = p.text(
         c,
@@ -1307,6 +1311,11 @@ fn compact_charging(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
     if !pct.is_empty() {
         charge_bolt(p, c, right - tw - p.px(7.0), cy, 1.0);
     }
+}
+
+fn tint(b: BatteryStatus) -> BatteryTint {
+    let charging = b.power == BatteryPower::Charging;
+    battery_tint(b.percent, b.plugged(), charging, b.saver)
 }
 
 /// The charging bolt as an icon glyph: inside the text it forced a font
@@ -1381,8 +1390,9 @@ fn header(
         action: Action::Settings,
         vis: group_since(c, n0),
     });
-    if let Some((pct, charging)) = d.battery {
-        let label = format!("{pct}%");
+    if let Some(b) = d.battery {
+        let charging = b.plugged();
+        let label = format!("{}%", b.percent);
         let right = gx - p.px(18.0);
         let tw = p.text(
             c,
@@ -1391,7 +1401,11 @@ fn header(
             cy - th / 2.0,
             12.5,
             600,
-            if charging { GREEN } else { WHITE },
+            match tint(b) {
+                BatteryTint::Saver => SAVER,
+                _ if charging => GREEN,
+                _ => WHITE,
+            },
             0.82,
             Anchor::Right,
             p.px(80.0),

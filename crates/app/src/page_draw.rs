@@ -101,12 +101,7 @@ pub fn place(popup: &mut Popup, work: RECT, top: i32, dpi: f32, size: (f32, f32)
         .max(1.0) as i32;
     let height = (size.0 * scale).round().max(1.0) as i32;
     let x = azr_core::controls::popup_x(work.left, work.right, width, 0, dpi);
-    let cond = azr_platform::sys::conditions();
-    let tier = if !cond.transparency || cond.battery_saver || cond.remote_session {
-        Tier::Solid
-    } else {
-        Tier::Full
-    };
+    let tier = prefs::shared_tier();
     let style = prefs::get().control_center_style();
     if !popup.is_visible() {
         prefs::sense_behind(x, y, width, height);

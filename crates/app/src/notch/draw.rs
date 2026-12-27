@@ -1,3 +1,4 @@
+use azr_core::notch::glance::BatteryTint;
 use azr_core::symbols::{self, Sym};
 use azr_platform::text::{self, Style};
 use azr_ui::gfx::Gfx;
@@ -10,6 +11,8 @@ use windows::UI::Composition::{
 use windows_numerics::{Vector2, Vector3};
 
 pub const WHITE: [u8; 3] = [255, 255, 255];
+/// Battery saver yellow, as on the dark menu bar.
+pub const SAVER: [u8; 3] = [255, 196, 54];
 
 #[derive(Clone, Copy)]
 pub enum Anchor {
@@ -490,25 +493,24 @@ impl Painter {
         x: f32,
         cy: f32,
         pct: u8,
-        charging: bool,
+        tint: BatteryTint,
     ) -> f32 {
         let (bw, bh) = (
             (24.0 * self.dpi).round() as u32,
             (11.0 * self.dpi).round() as u32,
         );
-        let fill = if charging {
-            [52, 199, 89]
-        } else if pct <= 10 {
-            [255, 69, 58]
-        } else {
-            WHITE
+        let (rim, fill) = match tint {
+            BatteryTint::Charging => (WHITE, [52, 199, 89]),
+            BatteryTint::Low => (WHITE, [255, 69, 58]),
+            BatteryTint::Saver => (SAVER, SAVER),
+            BatteryTint::Plain => (WHITE, WHITE),
         };
-        let key = format!("b|{bw}|{bh}|{pct}|{fill:?}");
+        let key = format!("b|{bw}|{bh}|{pct}|{rim:?}|{fill:?}");
         let hit = self.cache.get(&key).cloned();
         let (surf, w, h) = match hit {
             Some(v) => v,
             None => {
-                let data = azr_core::logo::render_battery(bw, bh, pct, WHITE, fill);
+                let data = azr_core::logo::render_battery(bw, bh, pct, rim, fill);
                 let Ok(s) = self.gfx.surface_from_bgra(bw, bh, &data) else {
                     return 0.0;
                 };

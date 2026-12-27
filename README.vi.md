@@ -13,7 +13,9 @@
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-64748b)](LICENSE.md)
 </div>
 
-> **Mới trong vip pro 5:** Alt+Tab vào lại CS2 thì cửa sổ được đặt đúng chỗ trước rồi mới đưa game ra, để chuột khớp với hình (khi chơi độ phân giải như 1600x1200).
+> **Mới trong vip pro 6:** một chỗ chọn nền ở trang Dock trong Cài đặt, đổi cùng lúc Dock, Win+A, Win+V và tiện ích · bật Tiết kiệm pin thì tiện ích và trang con Win+A vẫn giữ kính như Dock · pin trên Dynamic Island chuyển vàng khi bật Tiết kiệm pin, giống thanh menu · icon Delta Force trên Dock hiện đủ cỡ
+>
+> **Từ vip pro 5:** Alt+Tab vào lại CS2 thì cửa sổ được đặt đúng chỗ trước rồi mới đưa game ra, để chuột khớp với hình (khi chơi độ phân giải như 1600x1200).
 >
 > **Từ vip pro 4:** Win+A có trang riêng cho Wi-Fi (gõ mật khẩu ngay trong Azr), Bluetooth, âm thanh, Tập trung, Chia sẻ, Màn hình và bảng Win+P · bảng lịch kèm thông báo (mặc định tắt) · ba theme kính đồng bộ · số đỏ báo tin chưa đọc trên Dock · app mở lại nằm ngoài màn hình được kéo về · mỗi app một icon trên Dock (Zalo, Docker, Liên Minh), icon mất hình tự tải lại · nhẹ hơn khi máy rảnh.
 >
@@ -23,9 +25,9 @@
 
 Azr là ứng dụng tùy biến giao diện dành cho **Windows 11**, lấy cảm hứng từ macOS. Ứng dụng bổ sung Dock, Dynamic Island, thanh menu, bảng điều khiển nhanh và widget, đồng thời cho phép điều chỉnh giao diện theo nhu cầu sử dụng. Azr hỗ trợ tiếng Việt và tiếng Anh.
 
-> **[Tải bộ cài Azr-HA vip pro 5 (.exe)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-5/Azr-HA-vip-pro-5-Setup-Windows11-x64.exe)** · bấm đúp là cài · hoặc [bản ZIP portable vip pro 5](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-5/Azr-HA-vip-pro-5-Windows-x64-Portable.zip). Toàn bộ công sức Azr thuộc về tác giả gốc; giấy phép PolyForm Noncommercial (xem [LICENSE.md](LICENSE.md)).
+> **[Tải bộ cài Azr-HA vip pro 6 (.exe)](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-6/Azr-HA-vip-pro-6-Setup-Windows11-x64.exe)** · bấm đúp là cài · hoặc [bản ZIP portable vip pro 6](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-6/Azr-HA-vip-pro-6-Windows-x64-Portable.zip). Toàn bộ công sức Azr thuộc về tác giả gốc; giấy phép PolyForm Noncommercial (xem [LICENSE.md](LICENSE.md)).
 
-**[Tải Azr-HA vip pro 5](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-5/Azr-HA-vip-pro-5-Setup-Windows11-x64.exe)** · [Ảnh giao diện](#ảnh-giao-diện) · [English](README.md) · [Khoe desktop của bạn](https://github.com/Ericismee/Azr/discussions/3)
+**[Tải Azr-HA vip pro 6](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-6/Azr-HA-vip-pro-6-Setup-Windows11-x64.exe)** · [Ảnh giao diện](#ảnh-giao-diện) · [English](README.md) · [Khoe desktop của bạn](https://github.com/Ericismee/Azr/discussions/3)
 
 ## Tính năng chính
 
@@ -77,9 +79,9 @@ Trong ảnh Task Manager này, Azr hiển thị **6,6 MB** bộ nhớ và **0,1%
 
 ## Tải và sử dụng
 
-**[Tải bộ cài Azr-HA vip pro 5 cho Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-5/Azr-HA-vip-pro-5-Setup-Windows11-x64.exe)**. Bấm đúp là cài vào `%LOCALAPPDATA%\Programs\Azr-HA`, không cần quyền admin, có lối tắt trong Start và gỡ được trong Cài đặt → Ứng dụng.
+**[Tải bộ cài Azr-HA vip pro 6 cho Windows 11 x64](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-6/Azr-HA-vip-pro-6-Setup-Windows11-x64.exe)**. Bấm đúp là cài vào `%LOCALAPPDATA%\Programs\Azr-HA`, không cần quyền admin, có lối tắt trong Start và gỡ được trong Cài đặt → Ứng dụng.
 
-Không muốn cài? Dùng **[bản ZIP portable vip pro 5](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-5/Azr-HA-vip-pro-5-Windows-x64-Portable.zip)**: giải nén toàn bộ rồi mở `azr.exe`. Muốn Azr tự chạy khi mở máy, bật *Tự chạy khi đăng nhập* trong Cài đặt.
+Không muốn cài? Dùng **[bản ZIP portable vip pro 6](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/download/vip-pro-6/Azr-HA-vip-pro-6-Windows-x64-Portable.zip)**: giải nén toàn bộ rồi mở `azr.exe`. Muốn Azr tự chạy khi mở máy, bật *Tự chạy khi đăng nhập* trong Cài đặt.
 
 Các tệp chưa ký số: nếu SmartScreen cảnh báo, chọn *More info → Run anyway*. Mỗi [bản phát hành](https://github.com/HoangAnh-ToiChoi/Azr-HA/releases/latest) có ghi mã SHA-256 của các tệp. Với cài đặt mặc định, Azr-HA dùng khoảng 25–30 MB RAM; bật ảnh động trong hàng phải thì tới khoảng 75 MB.
 

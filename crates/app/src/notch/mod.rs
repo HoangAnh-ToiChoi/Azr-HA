@@ -163,6 +163,15 @@ fn with<R>(hwnd: HWND, f: impl FnOnce(&mut Notch) -> R) -> Option<R> {
     Some(r)
 }
 
+/// The menu bar saw the battery or battery saver change: show it here too,
+/// without waiting for the next minute.
+pub fn power_changed() {
+    let hwnd = NOTCH_HWND.load(Ordering::Relaxed);
+    if hwnd != 0 {
+        post(hwnd, WM_POWERBROADCAST);
+    }
+}
+
 fn timer(hwnd: HWND, id: usize, ms: u32) {
     unsafe {
         SetTimer(Some(hwnd), id, ms, None);
@@ -250,7 +259,7 @@ pub struct Notch {
     timer: Timer,
     t0: Instant,
     last_sec: i64,
-    battery: Option<(u8, bool)>,
+    battery: Option<sys::BatteryStatus>,
     charging_fresh: bool,
     glance_idx: usize,
 
@@ -397,7 +406,7 @@ impl Notch {
                 ),
                 t0: Instant::now(),
                 last_sec: -1,
-                battery: sys::battery(),
+                battery: sys::battery_status(),
                 charging_fresh: false,
                 glance_idx: 0,
                 media: {
@@ -818,7 +827,9 @@ impl Notch {
             }
             glance::Item::Clock => glance::clock(now.hour, now.minute, s.clock_24h, lang),
             glance::Item::Date => glance::date_label(now.year, now.month, now.day, lang),
-            glance::Item::Battery => self.battery.map_or(String::new(), |(p, _)| format!("{p}%")),
+            glance::Item::Battery => self
+                .battery
+                .map_or(String::new(), |b| format!("{}%", b.percent)),
         }
     }
 
@@ -836,8 +847,8 @@ impl Notch {
 
     fn rotate_glance(&mut self) {
         // Re-read the battery each turn so the island matches the menu bar.
-        let b = sys::battery();
-        if b.map(|x| x.1) != self.battery.map(|x| x.1) {
+        let b = sys::battery_status();
+        if b.map(|x| x.plugged()) != self.battery.map(|x| x.plugged()) {
             return self.on_power();
         }
         self.battery = b;
@@ -1918,9 +1929,9 @@ impl Notch {
     }
 
     fn on_power(&mut self) {
-        let b = sys::battery();
-        let was = self.battery.is_some_and(|x| x.1);
-        let now = b.is_some_and(|x| x.1);
+        let b = sys::battery_status();
+        let was = self.battery.is_some_and(|x| x.plugged());
+        let now = b.is_some_and(|x| x.plugged());
         self.battery = b;
         if now && !was {
             self.charging_fresh = true;
@@ -2276,7 +2287,7 @@ impl Notch {
                 }
             }
             T_MINUTE => {
-                if sys::battery() != self.battery {
+                if sys::battery_status() != self.battery {
                     self.on_power();
                 } else if self.look.view == View::Compact(state::Activity::Glance) {
                     self.render();

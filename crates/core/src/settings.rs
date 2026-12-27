@@ -572,6 +572,12 @@ impl Settings {
         }
     }
 
+    /// The user mixes the Dock background by hand; with a ready-made one these
+    /// controls would do nothing, so Settings leaves them out.
+    pub fn own_background(&self) -> bool {
+        self.glass_theme == GlassTheme::Custom
+    }
+
     /// Whether Dynamic Island is drawn with the shared theme.
     pub fn island_follows_theme(&self) -> bool {
         self.island_theme && self.glass_theme != GlassTheme::Custom
@@ -1961,6 +1967,15 @@ mod operation_option_tests {
         assert!(!s.island_follows_theme());
         assert_eq!((s.control_center_style(), s.dock_surface), (3, 2));
         assert_eq!(s.notch_material, Material::Blur);
+    }
+
+    #[test]
+    fn background_controls_show_only_while_they_change_something() {
+        assert!(Settings::parse("").own_background());
+        for t in GlassTheme::ALL {
+            let s = Settings::parse(&format!("glass_theme={}\ncc_style=3", t.key()));
+            assert_eq!(s.own_background(), s.control_center_style() == s.cc_style);
+        }
     }
 
     #[test]
