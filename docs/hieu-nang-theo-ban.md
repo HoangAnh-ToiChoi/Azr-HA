@@ -44,3 +44,4 @@ Bản mới tệ hơn bản trước: tìm gốc (dòng `stall`/`span` trong log
 | 2026-12-28 01:31 | sua van cua so, bang lich, icon Dock, giam CPU | 85.2 MB (đỉnh 85.2) | 0.18 % | 13 lần, lâu nhất 196 ms | menubar.render 453, menubar.shadow 284, menubar.items 167 | 4 phút |
 | 2026-12-28 02:18 | CS2 bung cua so truoc khi dua ra truoc | 31.8 MB (đỉnh 31.8) | 0.14 % | 2 lần, lâu nhất 57 ms | menubar.render 295, menubar.shadow 206, observe_now 96 | 1 phút |
 | 2026-12-28 02:25 | vip pro 5 (cai tu git) | 32.0 MB (đỉnh 62.8) | 0.27 % | 4 lần, lâu nhất 44 ms | menubar.render 319, menubar.shadow 215, menubar.items 103 | 1 phút |
+| 2026-12-28 03:20 | vip pro 6: nền chung, icon Delta Force (chạy pin) | 29.0 MB (đỉnh 29.0) | 0.22 % | 4 lần, lâu nhất 1378 ms | poll.fullscreen 1377, poll.shell_state 1377, menubar.render 398 | 2 phút |
