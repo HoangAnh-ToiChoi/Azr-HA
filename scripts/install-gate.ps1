@@ -44,6 +44,7 @@ public static class Fg {
   [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32")] static extern int GetWindowLongW(IntPtr h, int i);
+  [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
   // Any visible window covering the whole screen (not only the one in front):
   // a fullscreen video behind comes forward when the test minimizes its app.
   public static bool Fullscreen() { SetProcessDPIAware(); bool hit = false;
@@ -54,6 +55,8 @@ public static class Fg {
       // the screen invisibly; they are not something the user is watching.
       int ex = GetWindowLongW(h, -20);
       if ((ex & 0x20) != 0 || (ex & 0x80) != 0 || k == "Windows.UI.Core.CoreWindow") return true;
+      // Store apps leave empty full-size frames that Windows keeps hidden (cloaked).
+      int cloaked; if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
       RC r; if (!GetWindowRect(h, out r)) return true;
       if (r.L <= 0 && r.T <= 0 && r.R >= GetSystemMetrics(0) && r.B >= GetSystemMetrics(1)) { hit = true; return false; }
       return true; }, IntPtr.Zero);
