@@ -1,7 +1,7 @@
 use windows::Foundation::TimeSpan;
 use windows::UI::Composition::{
-    AnimationDelayBehavior, CompositionEasingFunction, CompositionObject, Compositor,
-    ContainerVisual,
+    AnimationDelayBehavior, AnimationIterationBehavior, CompositionEasingFunction,
+    CompositionObject, Compositor, ContainerVisual,
 };
 use windows_core::{Interface, Result, HSTRING};
 use windows_numerics::{Vector2, Vector3};
@@ -255,4 +255,60 @@ pub fn hover_pop(comp: &Compositor, v: &impl Interface, center: Vector3, to: f32
     a.SetDuration(dur(HOVER_POP_MS))?;
     vis.cast::<CompositionObject>()?
         .StartAnimation(&HSTRING::from("Scale"), &a)
+}
+
+/// One turn of a waiting ring.
+pub const SPIN_MS: i64 = 1100;
+
+/// Turns a square visual of side `n` for as long as it is on screen.
+pub fn spin(comp: &Compositor, v: &impl Interface, n: f32, phase: f32) -> Result<()> {
+    let v: windows::UI::Composition::Visual = v.cast()?;
+    v.SetCenterPoint(Vector3 {
+        X: n / 2.0,
+        Y: n / 2.0,
+        Z: 0.0,
+    })?;
+    let linear: CompositionEasingFunction = comp.CreateLinearEasingFunction()?.cast()?;
+    let a = comp.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(0.0, phase)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, phase + 360.0, &linear)?;
+    a.SetDuration(dur(SPIN_MS as u32))?;
+    a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+    v.StartAnimation(&HSTRING::from("RotationAngleInDegrees"), &a)
+}
+
+/// Shakes a visual resting at 0, 0 sideways: "no, not like that".
+pub fn shake(comp: &Compositor, v: &impl Interface, reach: f32) -> Result<()> {
+    let a = comp.CreateVector3KeyFrameAnimation()?;
+    for (at, x) in [
+        (0.0, 0.0),
+        (0.15, -1.0),
+        (0.35, 0.9),
+        (0.55, -0.6),
+        (0.75, 0.35),
+        (1.0, 0.0),
+    ] {
+        a.InsertKeyFrame(
+            at,
+            Vector3 {
+                X: x * reach,
+                Y: 0.0,
+                Z: 0.0,
+            },
+        )?;
+    }
+    a.SetDuration(dur(380))?;
+    v.cast::<CompositionObject>()?
+        .StartAnimation(&HSTRING::from("Offset"), &a)
+}
+
+/// A button springing back from a press around `center`.
+pub fn press(comp: &Compositor, v: &impl Interface, center: Vector3) -> Result<()> {
+    let v: windows::UI::Composition::Visual = v.cast()?;
+    v.SetScale(Vector3 {
+        X: 0.95,
+        Y: 0.95,
+        Z: 1.0,
+    })?;
+    hover_pop(comp, &v, center, 1.0)
 }

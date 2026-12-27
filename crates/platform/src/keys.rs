@@ -140,6 +140,15 @@ pub fn chord(vks: &[u16]) {
     }
 }
 
+/// Whether the user holds Shift, Ctrl, Alt or Win: Ctrl+V would mean something else.
+pub fn modifier_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    const RIGHT_WIN: u16 = 0x5C;
+    [SHIFT, CTRL, ALT, WIN, RIGHT_WIN]
+        .iter()
+        .any(|&vk| unsafe { GetAsyncKeyState(vk as i32) } < 0)
+}
+
 /// Sends Ctrl+V to the current foreground window.
 pub fn paste() -> bool {
     let seq = [

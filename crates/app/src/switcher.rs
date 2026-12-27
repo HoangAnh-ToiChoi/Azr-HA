@@ -62,11 +62,7 @@ fn sync() {
     let settings = prefs::get();
     OVERVIEW_KEY.store(settings.overview_alt_tab, Ordering::Relaxed);
     CYCLE_KEY.store(settings.mac_shortcuts, Ordering::Relaxed);
-    if settings.overview_alt_tab {
-        crate::admin_helper::ensure_running();
-    } else {
-        crate::admin_helper::stop();
-    }
+    crate::admin_helper::sync();
     sync_fullscreen();
 }
 

@@ -100,6 +100,15 @@ pub fn task_exists() -> bool {
     schtasks(&["/Query", "/TN", TASK])
 }
 
+/// The signed-in user, as a scheduled task names it.
+pub fn user() -> String {
+    format!(
+        "{}\\{}",
+        std::env::var("USERDOMAIN").unwrap_or_default(),
+        std::env::var("USERNAME").unwrap_or_default()
+    )
+}
+
 /// Autostart through the logon task; falls back to the "Run" entry when the
 /// task cannot be made (no right to create tasks). Off removes both.
 /// Returns which way is in use.
@@ -109,15 +118,11 @@ pub fn set_fast(enabled: bool, exe: &Path) -> Result<&'static str, String> {
         set(false, exe)?;
         return Ok("off");
     }
-    let user = format!(
-        "{}\\{}",
-        std::env::var("USERDOMAIN").unwrap_or_default(),
-        std::env::var("USERNAME").unwrap_or_default()
-    );
+    let user = user();
     // A logon trigger for THIS user only: a standard account may create it
     // (`/SC ONLOGON` means every user and needs admin). Priority 5 = normal;
     // tasks default to below normal, which would slow Azr down.
-    let made = create_task(TASK, &user, &exe.display().to_string(), "", true, false);
+    let made = create_task(TASK, &user, &exe.display().to_string(), "", true);
     if made {
         // One way only, so Windows does not start it twice.
         set(false, exe)?;
@@ -128,7 +133,13 @@ pub fn set_fast(enabled: bool, exe: &Path) -> Result<&'static str, String> {
     }
 }
 
-fn task_xml(user: &str, command: &str, args: &str, at_logon: bool, admin: bool) -> String {
+pub(crate) fn task_xml(
+    user: &str,
+    command: &str,
+    args: &str,
+    at_logon: bool,
+    admin: bool,
+) -> String {
     let esc = |v: &str| {
         v.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -167,67 +178,28 @@ fn task_xml(user: &str, command: &str, args: &str, at_logon: bool, admin: bool) 
     )
 }
 
-/// Register a task from XML. `elevated`: through the "Run as administrator"
-/// prompt (needed for a task that itself runs as administrator).
-fn create_task(
-    name: &str,
-    user: &str,
-    command: &str,
-    args: &str,
-    at_logon: bool,
-    admin: bool,
-) -> bool {
-    let xml = task_xml(user, command, args, at_logon, admin);
-    let file = std::env::temp_dir().join(format!(
-        "azr-task-{}-{}.xml",
-        std::process::id(),
-        admin as u8
-    ));
-    // schtasks reads the XML as UTF-16 with a byte-order mark.
+/// schtasks reads the XML as UTF-16 with a byte-order mark.
+pub(crate) fn utf16_file(xml: &str) -> Vec<u8> {
     let mut bytes = vec![0xFF, 0xFE];
     bytes.extend(xml.encode_utf16().flat_map(|c| c.to_le_bytes()));
-    if std::fs::write(&file, bytes).is_err() {
+    bytes
+}
+
+/// Register a normal-rights task from XML.
+fn create_task(name: &str, user: &str, command: &str, args: &str, at_logon: bool) -> bool {
+    let xml = task_xml(user, command, args, at_logon, false);
+    let file = std::env::temp_dir().join(format!("azr-task-{}.xml", std::process::id()));
+    if std::fs::write(&file, utf16_file(&xml)).is_err() {
         return false;
     }
-    let path = file.display().to_string();
-    let made = if admin {
-        crate::launch::run_elevated_and_wait(
-            "schtasks.exe",
-            &format!("/Create /TN \"{name}\" /XML \"{path}\" /F"),
-        )
-    } else {
-        schtasks(&["/Create", "/TN", name, "/XML", &path, "/F"])
-    };
+    let made = schtasks(&[
+        "/Create",
+        "/TN",
+        name,
+        "/XML",
+        &file.display().to_string(),
+        "/F",
+    ]);
     let _ = std::fs::remove_file(&file);
     made
-}
-
-/// On-demand task that starts Azr's admin helper without a prompt each time.
-const ADMIN_TASK: &str = "Azr-HA\\AzrAdmin";
-
-/// Is the admin helper's task registered?
-pub fn admin_task_exists() -> bool {
-    schtasks(&["/Query", "/TN", ADMIN_TASK])
-}
-
-/// Register the admin helper's task. Windows asks the user for admin rights once.
-pub fn create_admin_task(exe: &Path, arg: &str) -> bool {
-    let user = format!(
-        "{}\\{}",
-        std::env::var("USERDOMAIN").unwrap_or_default(),
-        std::env::var("USERNAME").unwrap_or_default()
-    );
-    create_task(
-        ADMIN_TASK,
-        &user,
-        &exe.display().to_string(),
-        arg,
-        false,
-        true,
-    )
-}
-
-/// Start the admin helper through its task (no prompt).
-pub fn run_admin_task() -> bool {
-    schtasks(&["/Run", "/TN", ADMIN_TASK])
 }

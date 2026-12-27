@@ -5,7 +5,9 @@
 # start the portable build, so both packages carry the app-local redistributable DLLs.
 param(
     [Parameter(Mandatory)][string]$Zip,
-    [string]$Iscc = 'D:\data\InnoSetup6\ISCC.exe'
+    [string]$Iscc = 'D:\data\InnoSetup6\ISCC.exe',
+    # Shown in Windows' app list, e.g. 'vip pro 4'.
+    [string]$Version = '0.1.13'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -24,7 +26,7 @@ if (-not $crt) { throw 'VC++ redistributable folder not found (Visual Studio Bui
 foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll') { Copy-Item (Join-Path $crt.FullName $dll) $app }
 Copy-Item (Join-Path $root 'assets\azr.ico') $app
 
-& $Iscc /Q "/DPayloadDir=$app" "/DOutputPath=$out" (Join-Path $PSScriptRoot 'installer-ha.iss')
+& $Iscc /Q "/DPayloadDir=$app" "/DOutputPath=$out" "/DAppVer=$Version" (Join-Path $PSScriptRoot 'installer-ha.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
 
 Compress-Archive -Path $app -DestinationPath (Join-Path $out 'Azr-HA-Windows-x64-Portable.zip')

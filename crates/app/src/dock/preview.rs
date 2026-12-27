@@ -106,7 +106,7 @@ impl Peek {
             w!("AzrDockPeek"),
             Some(peek_proc),
             WS_EX_TRANSPARENT,
-            crate::prefs::glass((10.0, 10.0), 0.0, crate::prefs::Role::Dark),
+            crate::prefs::glass((10.0, 10.0), 0.0, crate::prefs::Role::Panel),
         )?;
         Ok(Self {
             popup,
@@ -198,7 +198,7 @@ impl Preview {
             w!("AzrPreview"),
             Some(proc),
             WINDOW_EX_STYLE(0),
-            crate::prefs::glass((10.0, 10.0), 18.0 * dpi, crate::prefs::Role::Dark),
+            crate::prefs::glass((10.0, 10.0), 18.0 * dpi, crate::prefs::Role::Panel),
         )?;
         Ok(Preview {
             popup,

@@ -127,7 +127,10 @@ pub mod display_guard;
 pub mod gamemode;
 
 pub fn poll() {
-    display_guard::tick();
+    {
+        let _s = crate::stall::Span::new("poll.guard");
+        display_guard::tick();
+    }
     let candidate = focus::foreground();
     // Read the foreground class once and reuse one overlap/monitor pass for
     // fullscreen geometry, game sizing, browser classification and monitor.
@@ -136,11 +139,17 @@ pub fn poll() {
     } else {
         String::new()
     };
-    let foreground = overlap::foreground_status(candidate, &class);
+    let foreground = {
+        let _s = crate::stall::Span::new("poll.front");
+        overlap::foreground_status(candidate, &class)
+    };
     let geometry = foreground.is_some_and(|window| window.fullscreen);
-    let (d3d, busy) = match unsafe { SHQueryUserNotificationState() } {
-        Ok(s) => (s == QUNS_RUNNING_D3D_FULL_SCREEN, s == QUNS_BUSY),
-        Err(_) => (false, false),
+    let (d3d, busy) = {
+        let _s = crate::stall::Span::new("poll.shell_state");
+        match unsafe { SHQueryUserNotificationState() } {
+            Ok(s) => (s == QUNS_RUNNING_D3D_FULL_SCREEN, s == QUNS_BUSY),
+            Err(_) => (false, false),
+        }
     };
     let mut pid = 0u32;
     if candidate != 0 {
@@ -246,6 +255,8 @@ pub fn poll() {
         crate::mission::close_for_fullscreen();
         crate::controlcenter::close_for_fullscreen();
         crate::soundmenu::close(false);
+        crate::cc_page::close(false);
+        crate::clock_page::close();
     }
     // pid + both detection signals, so a flickering game can be diagnosed from the log.
     azr_platform::log::line(

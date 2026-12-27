@@ -74,16 +74,43 @@ pub fn keep_title_bar_reachable(r: Rect, work: Rect) -> Rect {
     shift(r, (dx, dy))
 }
 
+/// The title bar is above the screen and almost nothing else is left on it:
+/// no user drags a window there. An app does it when it opens a new window a
+/// little below-right of one Azr has parked.
+pub fn thrown_above(r: Rect, area: Rect) -> bool {
+    r.1 < area.1 - TITLE_BAR && !mostly_inside(r, area)
+}
+
+/// A window that shows up with only a strip of it on the screen, on any side.
+/// An app that closed while Azr had it parked remembers the parking spot as its
+/// own place and opens there again (Chrome, 28/12/2026). One wholly outside is
+/// the app's own hiding.
+pub fn opened_out_of_reach(r: Rect, screen: Rect) -> bool {
+    let touches = r.2 > screen.0 && r.0 < screen.2 && r.3 > screen.1 && r.1 < screen.3;
+    touches && !mostly_inside(r, screen)
+}
+
+/// Where a window comes back to: its saved place with the title bar in reach,
+/// or the middle of the screen when that place was never a real one.
+pub fn way_back(saved: Rect, work: Rect) -> Rect {
+    let real_screen = work.2 > work.0 && work.3 > work.1;
+    if real_screen && thrown_above(saved, work) {
+        rescue_rect(saved, work)
+    } else {
+        keep_title_bar_reachable(saved, work)
+    }
+}
+
 /// Start and end rectangles (screen coordinates) of the slide from a queue
 /// card into the main screen. The slide starts exactly at the card and ends
 /// exactly where the window will be put back: the work area when it was
-/// maximized, otherwise its saved rect with the title bar kept reachable (the
-/// same rule `unpark` applies, so the window does not jump after the slide).
+/// maximized, otherwise [`way_back`] (the same rule `unpark` applies, so the
+/// window does not jump after the slide).
 pub fn slide_in_rects(card: Rect, saved: Rect, maximized: bool, work: Rect) -> (Rect, Rect) {
     let end = if maximized {
         work
     } else {
-        keep_title_bar_reachable(saved, work)
+        way_back(saved, work)
     };
     (card, end)
 }
@@ -127,6 +154,27 @@ pub fn swap_schedule(legs: &[Leg], sequential: bool, base_ms: u32) -> Vec<Flight
         .map(|l| Flight {
             delay_ms: if *l == Leg::In { lead } else { 0 },
             duration_ms: base_ms,
+        })
+        .collect()
+}
+
+/// How long the flying picture stays still over a leaving window before it
+/// flies. Windows takes ~2 frames to take a minimized window off the screen
+/// (67 ms in the 30 fps recording of 21/12): flying at once let the user see
+/// the real window behind the shrinking picture for a moment.
+pub const COVER_HOLD_MS: u32 = 70;
+
+/// Delays every slide by `hold_ms` when one of them is an app leaving, so its
+/// picture covers the window until Windows has hidden it.
+pub fn hold_over_leaving(legs: &[Leg], flights: Vec<Flight>, hold_ms: u32) -> Vec<Flight> {
+    if !legs.contains(&Leg::Out) {
+        return flights;
+    }
+    flights
+        .into_iter()
+        .map(|f| Flight {
+            delay_ms: f.delay_ms + hold_ms,
+            ..f
         })
         .collect()
 }
@@ -276,6 +324,26 @@ mod tests {
     }
 
     #[test]
+    fn chrome_reopening_where_azr_had_parked_it_is_out_of_reach() {
+        let screen = (0, 0, 2560, 1440);
+        // Seen on 28/12/2026: 180 px left on the left edge.
+        let chrome = (-2245, 52, 180, 1404);
+        assert!(opened_out_of_reach(chrome, screen));
+        // The parking spot itself, for apps that do not correct it.
+        assert!(opened_out_of_reach((-2378, -1241, 5, 48), screen));
+        assert!(opened_out_of_reach((2500, 100, 4000, 900), screen));
+        assert!(!opened_out_of_reach((0, 52, 2425, 1404), screen));
+        assert!(!opened_out_of_reach((-900, 52, 1525, 1404), screen));
+        assert!(!opened_out_of_reach((10, 10, 210, 100), screen), "small");
+        assert!(
+            !opened_out_of_reach((-9000, 0, -8000, 700), screen),
+            "hidden"
+        );
+        // Straddling a second screen on the left is a normal place.
+        assert!(!opened_out_of_reach(chrome, (-1920, 0, 2560, 1440)));
+    }
+
+    #[test]
     fn claude_brought_back_by_stage_after_a_match_stays_on_screen() {
         // Saved while Stage had Claude parked off to the side; after the match
         // Stage put it back full size. It must not be pulled to the parked spot.
@@ -292,6 +360,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn minimizing_holds_the_picture_over_the_window_until_windows_hides_it() {
+        let legs = [Leg::Out];
+        let f = hold_over_leaving(&legs, swap_schedule(&legs, false, 460), COVER_HOLD_MS);
+        assert_eq!(f[0].delay_ms, COVER_HOLD_MS);
+        assert_eq!(swap_total_ms(&f), 460 + COVER_HOLD_MS);
+    }
+
+    #[test]
+    fn an_app_leaving_and_one_arriving_keep_their_order_after_the_hold() {
+        let legs = [Leg::Out, Leg::In];
+        let before = swap_schedule(&legs, true, 460);
+        let f = hold_over_leaving(&legs, before.clone(), 70);
+        assert_eq!(
+            f[1].delay_ms - f[0].delay_ms,
+            before[1].delay_ms - before[0].delay_ms
+        );
+    }
+
+    #[test]
+    fn an_app_coming_back_alone_flies_at_once() {
+        let legs = [Leg::In];
+        let f = hold_over_leaving(&legs, swap_schedule(&legs, false, 460), 70);
+        assert_eq!(f[0].delay_ms, 0);
+    }
 
     #[test]
     fn discord_on_the_phone_screen_shrunk_by_the_trip_gets_its_size_back() {
@@ -394,6 +488,49 @@ mod tests {
             (110, 100, 410, 400),
             screen
         ));
+    }
+
+    /// Recorded: a new Word window opened 40 px off the parked first one.
+    const NEW_WORD: Rect = (-2498, -1310, 60, 76);
+    const LAPTOP: Rect = (0, 52, 2560, 1440);
+
+    #[test]
+    fn a_new_word_window_opened_beside_a_parked_one_comes_back_whole() {
+        assert!(thrown_above(NEW_WORD, LAPTOP));
+        let r = way_back(NEW_WORD, LAPTOP);
+        assert_eq!((r.2 - r.0, r.3 - r.1), (2558, 1386), "same size");
+        assert!(r.0 >= 0 && r.1 >= 52 && r.2 <= 2560 && r.3 <= 1440, "{r:?}");
+        let (_, end) = slide_in_rects((0, 0, 9, 9), NEW_WORD, false, LAPTOP);
+        assert_eq!(end, r, "the slide lands where the window comes back");
+    }
+
+    #[test]
+    fn every_parking_step_gives_a_new_window_a_real_place() {
+        for k in 0..crate::park_spot::steps(52) {
+            for d in [10, 26, 40, 52, 80] {
+                let r = shift(crate::park_spot::spot(k, (1200, 800), 52), (d, d));
+                let back = way_back(r, LAPTOP);
+                assert!(back.0 >= 0 && back.1 >= 52, "step {k} + {d}: {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_the_user_dragged_to_the_edge_keeps_its_place() {
+        for r in [
+            (-1000, 100, 200, 900),
+            (2400, 300, 3600, 1100),
+            (0, 0, 2558, 1386),
+        ] {
+            assert!(!thrown_above(r, LAPTOP), "{r:?}");
+            assert_eq!(way_back(r, LAPTOP), keep_title_bar_reachable(r, LAPTOP));
+        }
+    }
+
+    #[test]
+    fn a_window_on_a_screen_above_the_laptop_is_not_thrown_away() {
+        assert!(!thrown_above((100, -1000, 900, -400), (0, -1080, 1920, 0)));
+        assert!(!thrown_above((0, 0, 0, 0), (0, 0, 0, 0)));
     }
 
     #[test]

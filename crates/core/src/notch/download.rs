@@ -137,6 +137,14 @@ pub fn primary(list: &[Download]) -> Option<&Download> {
     })
 }
 
+/// Ask the Store about its downloads this second? It keeps dozens of old ones
+/// and answers from another process: a quarter of all the CPU Azr used at rest.
+/// While one is downloading every second counts; otherwise a new one shows
+/// within 3 s.
+pub fn store_read_due(downloading: bool, skipped: u32) -> bool {
+    downloading || skipped >= 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +235,16 @@ mod tests {
         let list = vec![dl(None, 9_000_000), dl(Some(40.0), 100), dl(Some(10.0), 50)];
         assert_eq!(primary(&list).unwrap().percent, Some(40.0));
         assert!(primary(&[]).is_none());
+    }
+
+    #[test]
+    fn a_running_store_download_moves_every_second() {
+        assert!((0..9).all(|skipped| store_read_due(true, skipped)));
+    }
+
+    #[test]
+    fn a_new_store_download_shows_within_three_seconds() {
+        assert!(!store_read_due(false, 0) && !store_read_due(false, 1));
+        assert!(store_read_due(false, 2));
     }
 }

@@ -302,6 +302,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             if let Some((target, id, keep)) = picked {
                 if !keep {
                     azr_platform::input::end_dismiss_for(target.0 as isize, MENU_CLOSE);
+                    crate::panel_shadow::hide(h);
                     let _ = ShowWindow(h, SW_HIDE);
                 }
                 let _ = PostMessageW(Some(target), MENU_PICK, WPARAM(id), LPARAM(0));
@@ -333,6 +334,7 @@ pub struct Menu {
     origin: (i32, i32),
     card: Option<Card>,
     panel_look: Option<azr_core::settings::Look>,
+    themed: bool,
     closing: bool,
     pop_at: Vector3,
 }
@@ -384,6 +386,7 @@ impl Menu {
             origin: (0, 0),
             card: None,
             panel_look: None,
+            themed: false,
             closing: false,
             pop_at: Vector3 {
                 X: 0.0,
@@ -395,6 +398,12 @@ impl Menu {
 
     pub fn set_card(&mut self, card: Option<Card>) {
         self.card = card;
+    }
+
+    /// The Dock's own menus wear the shared glass theme; the menu bar's never do.
+    pub fn follow_theme(mut self) -> Self {
+        self.themed = true;
+        self
     }
 
     pub fn set_panel_look(&mut self, look: azr_core::settings::Look) {
@@ -423,6 +432,7 @@ impl Menu {
             return;
         }
         self.end_input();
+        crate::panel_shadow::fade(self.popup.hwnd);
         if crate::motion::pop_out(
             comp,
             self.popup.root(),
@@ -557,7 +567,8 @@ impl Menu {
         let compact = card_override.is_some();
         let radius = card.map_or(13.0, |c| c.radius) * d;
         // Readable over any app behind (`core::settings::readable_panel`).
-        let look = self.panel_look.unwrap_or_else(|| {
+        let theme = self.themed.then(crate::prefs::theme_popup).flatten();
+        let look = theme.or(self.panel_look).unwrap_or_else(|| {
             azr_core::settings::readable_panel(crate::prefs::look(crate::prefs::Role::Themed))
         });
         let base = GlassParams::dark((10.0, 10.0), radius);
@@ -934,6 +945,9 @@ impl Menu {
             self.popup.fade_in(comp, !above);
         }
         self.raise();
+        if self.themed || self.panel_look.is_some() {
+            crate::panel_shadow::show(comp, self.popup.hwnd, 0, radius, d);
+        }
         azr_platform::input::begin_dismiss(
             (px, py, px + wi, py + hi),
             self.target.0 as isize,

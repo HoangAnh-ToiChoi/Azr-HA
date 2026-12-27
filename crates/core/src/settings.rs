@@ -1,3 +1,4 @@
+use crate::glass_theme::GlassTheme;
 use crate::i18n::Lang;
 use crate::visibility::policy::Mode;
 
@@ -419,7 +420,8 @@ pub struct Settings {
     pub notch_glance_media: bool,
     /// Stage swap: the leaving app slides to the queue first, then the chosen one slides in.
     pub stage_sequential: bool,
-    /// Right-hand window strip stays visible even when a window covers it.
+    /// Right-hand window strip stays visible over ordinary windows and hides
+    /// only while an app is maximized (off: hides under any window).
     pub stage_strip_pinned: bool,
     /// Azr's own volume/brightness popup (top center) replaces Windows' one.
     pub hud_custom: bool,
@@ -427,6 +429,8 @@ pub struct Settings {
     pub azr_update_notice: bool,
     /// Win+A opens Azr's Control Center instead of Windows Quick Settings.
     pub win_a_cc: bool,
+    /// Focus, Nearby sharing and Display open a page inside Control Center instead of Windows Settings.
+    pub cc_pages: bool,
     /// Control Center background: 0 today's look, 1 dark glass, 2 solid dark, 3 light.
     pub cc_style: u8,
     /// Stage queue cards tilted in perspective (left edge higher and nearer).
@@ -435,6 +439,17 @@ pub struct Settings {
     pub stage_preview_mode: StagePreviewMode,
     /// Win+V opens Azr's clipboard history, Ctrl+Win+V Azr's Sound panel.
     pub win_v_azr: bool,
+    /// Win+P opens Azr's own projection panel instead of the Windows one.
+    pub win_p_azr: bool,
+    /// The clock opens Azr's calendar and notifications instead of Win+N.
+    pub clock_panel_azr: bool,
+    /// One look for the Dock, Control Center, its pages and the clipboard panel.
+    pub glass_theme: GlassTheme,
+    /// Dynamic Island follows `glass_theme` instead of `notch_material`.
+    pub island_theme: bool,
+    /// macOS touches of the Dock: same-size icons, hopping until the app opens,
+    /// red number of waiting notifications.
+    pub dock_mac: bool,
     /// Hide Windows' snap-layouts bar that drops down when dragging a window to the top.
     pub hide_snap_bar: bool,
 }
@@ -532,16 +547,36 @@ impl Default for Settings {
             hud_custom: false,
             azr_update_notice: true,
             win_a_cc: false,
+            cc_pages: false,
             cc_style: 0,
             stage_tilt: false,
             stage_preview_mode: StagePreviewMode::HoverLive,
             win_v_azr: false,
+            win_p_azr: false,
+            clock_panel_azr: false,
+            glass_theme: GlassTheme::Custom,
+            island_theme: false,
+            dock_mac: false,
             hide_snap_bar: false,
         }
     }
 }
 
 impl Settings {
+    /// Control Center style in use: a theme always draws its glass panel.
+    pub fn control_center_style(&self) -> u8 {
+        if self.glass_theme == GlassTheme::Custom {
+            self.cc_style
+        } else {
+            1
+        }
+    }
+
+    /// Whether Dynamic Island is drawn with the shared theme.
+    pub fn island_follows_theme(&self) -> bool {
+        self.island_theme && self.glass_theme != GlassTheme::Custom
+    }
+
     pub fn first_launch() -> Self {
         // The fork owner's setup, except machine/person-specific values.
         Self {
@@ -635,15 +670,25 @@ impl Settings {
                         s.stage_overflow_to_dock = b;
                     }
                 }
-                "hud_custom" | "azr_update_notice" | "win_a_cc" | "stage_tilt" | "win_v_azr"
-                | "hide_snap_bar" => {
+                "glass_theme" => s.glass_theme = GlassTheme::parse(v).unwrap_or(s.glass_theme),
+                "dock_mac" => s.dock_mac = parse_bool(v).unwrap_or(s.dock_mac),
+                // Three separate switches for one evening (27/12/2026).
+                "dock_even_icons" | "dock_hop" | "dock_badges" => {
+                    s.dock_mac |= parse_bool(v).unwrap_or(false)
+                }
+                "island_theme" => s.island_theme = parse_bool(v).unwrap_or(s.island_theme),
+                "hud_custom" | "azr_update_notice" | "win_a_cc" | "cc_pages" | "stage_tilt"
+                | "win_v_azr" | "win_p_azr" | "clock_panel_azr" | "hide_snap_bar" => {
                     if let Some(b) = parse_bool(v) {
                         match k {
                             "hide_snap_bar" => s.hide_snap_bar = b,
                             "hud_custom" => s.hud_custom = b,
                             "azr_update_notice" => s.azr_update_notice = b,
                             "win_a_cc" => s.win_a_cc = b,
+                            "cc_pages" => s.cc_pages = b,
                             "win_v_azr" => s.win_v_azr = b,
+                            "win_p_azr" => s.win_p_azr = b,
+                            "clock_panel_azr" => s.clock_panel_azr = b,
                             _ => s.stage_tilt = b,
                         }
                     }
@@ -1171,19 +1216,31 @@ stage_strip_pinned={}
             "hud_custom={}
 azr_update_notice={}
 win_a_cc={}
+cc_pages={}
 cc_style={}
 stage_tilt={}
 stage_preview_mode={}
 win_v_azr={}
+win_p_azr={}
+clock_panel_azr={}
+glass_theme={}
+island_theme={}
+dock_mac={}
 hide_snap_bar={}
 ",
             self.hud_custom,
             self.azr_update_notice,
             self.win_a_cc,
+            self.cc_pages,
             self.cc_style,
             self.stage_tilt,
             self.stage_preview_mode.key(),
             self.win_v_azr,
+            self.win_p_azr,
+            self.clock_panel_azr,
+            self.glass_theme.key(),
+            self.island_theme,
+            self.dock_mac,
             self.hide_snap_bar,
         ));
         text.push_str(&format!(
@@ -1272,6 +1329,20 @@ pub fn control_center_panel(look: Look, material: Material) -> Look {
     } else {
         look
     }
+}
+
+/// Background of the pages opened from Control Center (Win+P, Focus, Sound...).
+pub fn page_look(style: u8, themed: Look, control_center: Look) -> Look {
+    let cl = crate::controls::cc_look(style);
+    if !cl.panel {
+        return readable_panel(themed);
+    }
+    let mut look = panel_cover(control_center, CC_CRYSTAL_ALPHA);
+    look.dark = !cl.light_text;
+    if cl.bg[0] != 0 {
+        (look.tint, look.solid) = (cl.bg, cl.bg);
+    }
+    look
 }
 
 /// At least `alpha` of cover behind the content; never thinner than before.
@@ -1842,6 +1913,79 @@ mod operation_option_tests {
     }
 
     #[test]
+    fn updating_azr_does_not_change_the_users_look_until_a_theme_is_picked() {
+        for s in [
+            Settings::parse(""),
+            Settings::first_launch(),
+            Settings::parse("glass_theme=neon"),
+        ] {
+            assert_eq!(s.glass_theme, GlassTheme::Custom);
+            assert!(!s.island_theme);
+            assert_eq!(s.control_center_style(), s.cc_style);
+        }
+        let on = Settings::parse("glass_theme=crystal\nisland_theme=true");
+        let again = Settings::parse(&on.serialize());
+        assert_eq!(again.glass_theme, GlassTheme::Crystal);
+        assert!(again.island_theme);
+    }
+
+    #[test]
+    fn the_dock_behaves_as_before_until_each_extra_is_switched_on() {
+        for s in [Settings::parse(""), Settings::first_launch()] {
+            assert!(!s.dock_mac);
+        }
+        let on = Settings::parse("dock_mac=true");
+        let again = Settings::parse(&on.serialize());
+        assert!(again.dock_mac);
+    }
+
+    #[test]
+    fn the_three_old_dock_switches_carry_over_to_the_single_one() {
+        let old = "dock_even_icons=true\ndock_hop=true\ndock_badges=true";
+        assert!(Settings::parse(old).dock_mac);
+        assert!(!Settings::parse("dock_even_icons=false\ndock_hop=false").dock_mac);
+    }
+
+    #[test]
+    fn picking_a_theme_and_going_back_keeps_the_old_choices() {
+        let mut s = Settings::parse("cc_style=3\ndock_surface=2\nnotch_material=blur");
+        s.glass_theme = GlassTheme::Raised;
+        assert_eq!(s.control_center_style(), 1);
+        assert!(
+            !s.island_follows_theme(),
+            "the island changes only when asked"
+        );
+        s.island_theme = true;
+        assert!(s.island_follows_theme());
+        s.glass_theme = GlassTheme::Custom;
+        assert!(!s.island_follows_theme());
+        assert_eq!((s.control_center_style(), s.dock_surface), (3, 2));
+        assert_eq!(s.notch_material, Material::Blur);
+    }
+
+    #[test]
+    fn win_p_stays_with_windows_until_the_user_asks() {
+        assert!(!Settings::parse("").win_p_azr && !Settings::first_launch().win_p_azr);
+        let on = Settings::parse("win_p_azr=true");
+        assert!(on.win_p_azr && Settings::parse(&on.serialize()).win_p_azr);
+    }
+
+    #[test]
+    fn clicking_the_clock_opens_windows_panel_unless_the_option_is_on() {
+        assert!(!Settings::parse("").clock_panel_azr);
+        assert!(!Settings::first_launch().clock_panel_azr);
+        let on = Settings::parse("clock_panel_azr=true");
+        assert!(on.clock_panel_azr && Settings::parse(&on.serialize()).clock_panel_azr);
+    }
+
+    #[test]
+    fn control_center_pages_stay_off_until_the_user_asks() {
+        assert!(!Settings::parse("").cc_pages && !Settings::first_launch().cc_pages);
+        let on = Settings::parse("cc_pages=true");
+        assert!(on.cc_pages && Settings::parse(&on.serialize()).cc_pages);
+    }
+
+    #[test]
     fn new_install_gets_azr_volume_popup_win_a_and_glass_control_center() {
         let s = Settings::first_launch();
         assert!(s.hud_custom && s.win_a_cc && s.win_v_azr && s.clipboard_history);
@@ -1895,6 +2039,37 @@ stage_tilt=true
             blur,
             "other materials unchanged"
         );
+    }
+
+    #[test]
+    fn pages_have_the_background_of_the_control_center_they_belong_to() {
+        let light = Settings {
+            theme: Theme::Light,
+            ..Settings::default()
+        };
+        let themed = look(&light, false, Material::Blur);
+        let panel = look(&Settings::default(), true, Material::Blur);
+        let dark_glass = page_look(1, themed, panel);
+        assert!(dark_glass.dark, "white text even in the light theme");
+        assert_eq!(&dark_glass.tint[1..], &panel.tint[1..]);
+        assert_eq!(dark_glass.blur_sigma, panel.blur_sigma);
+        assert!(
+            dark_glass.tint[0] >= CC_CRYSTAL_ALPHA,
+            "text stays readable"
+        );
+        for style in [2, 3] {
+            let cl = crate::controls::cc_look(style);
+            let page = page_look(style, themed, panel);
+            assert_eq!((page.tint, page.solid), (cl.bg, cl.bg));
+            assert_eq!(page.dark, !cl.light_text);
+        }
+    }
+
+    #[test]
+    fn with_the_classic_control_center_pages_keep_the_theme_colours() {
+        let themed = look(&Settings::default(), false, Material::Blur);
+        let panel = look(&Settings::default(), true, Material::Blur);
+        assert_eq!(page_look(0, themed, panel), readable_panel(themed));
     }
 
     #[test]

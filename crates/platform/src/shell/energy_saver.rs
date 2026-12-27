@@ -28,13 +28,15 @@ extern "system" {
     ) -> i32;
 }
 
-fn override_state() -> Option<(u32, u32)> {
+/// The value and change stamp of a 4-byte Windows state, or `None` when this
+/// Windows build does not have it.
+pub(crate) fn read_state(name: u64) -> Option<(u32, u32)> {
     let mut value = 0;
     let mut stamp = 0;
     let mut size = 4;
     let result = unsafe {
         NtQueryWnfStateData(
-            &ENERGY_SAVER_OVERRIDE,
+            &name,
             std::ptr::null(),
             std::ptr::null(),
             &mut stamp,
@@ -42,7 +44,11 @@ fn override_state() -> Option<(u32, u32)> {
             &mut size,
         )
     };
-    (result == 0 && size == 4 && value <= FORCE_OFF).then_some((value, stamp))
+    (result == 0 && size == 4).then_some((value, stamp))
+}
+
+fn override_state() -> Option<(u32, u32)> {
+    read_state(ENERGY_SAVER_OVERRIDE).filter(|(value, _)| *value <= FORCE_OFF)
 }
 
 fn write_override(value: u32, stamp: u32) -> bool {

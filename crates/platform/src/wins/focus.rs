@@ -59,6 +59,15 @@ pub fn foreground() -> isize {
     unsafe { GetForegroundWindow().0 as isize }
 }
 
+/// Whether the window at a screen point belongs to Azr itself.
+pub fn is_own_at(x: i32, y: i32) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, WindowFromPoint};
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(WindowFromPoint(POINT { x, y }), Some(&mut pid)) };
+    pid == std::process::id()
+}
+
 pub fn is_desktop(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;
@@ -170,6 +179,37 @@ pub fn force_foreground_user_switch(target: isize) -> bool {
     ok
 }
 
+/// Asks for the window to come to the front and returns at once: Windows does
+/// it a moment later. Enough when Azr itself owns the foreground.
+pub fn ask_foreground(target: isize) {
+    unsafe {
+        if IsIconic(h(target)).as_bool() {
+            let _ = ShowWindow(h(target), SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h(target));
+    }
+}
+
+/// Logs how long each step of a switch took when the whole took 8 ms or more.
+struct Steps(std::time::Instant, Vec<(&'static str, u128)>);
+
+impl Steps {
+    fn new() -> Self {
+        Steps(std::time::Instant::now(), Vec::new())
+    }
+    fn done(&mut self, name: &'static str) {
+        self.1.push((name, self.0.elapsed().as_millis()));
+    }
+}
+
+impl Drop for Steps {
+    fn drop(&mut self) {
+        if self.0.elapsed().as_millis() >= 8 {
+            crate::log::line("front", &format!("done at (ms) {:?}", self.1));
+        }
+    }
+}
+
 pub fn force_foreground(target: isize) -> bool {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -195,17 +235,23 @@ pub fn force_foreground(target: isize) -> bool {
         }
         let fg = GetForegroundWindow();
         let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(fg, None));
+        let mut steps = Steps::new();
         let attached = other != 0 && other != me && AttachThreadInput(me, other, true).as_bool();
+        steps.done("attach");
         raise_async(hwnd);
+        steps.done("raise");
         let mut ok = SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd;
+        steps.done("set");
         if attached {
             let _ = AttachThreadInput(me, other, false);
         }
+        steps.done("detach");
         if !ok {
             keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
             keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
             raise_async(hwnd);
             ok = SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd;
+            steps.done("alt_retry");
         }
         if !ok {
             let _ = FlashWindow(hwnd, true);

@@ -1,4 +1,5 @@
 use crate::paths;
+use azr_core::glass_theme::{self, Part};
 use azr_core::settings::{self, Look, Settings};
 use azr_platform::{log, sys};
 use azr_ui::glass::GlassParams;
@@ -85,6 +86,49 @@ pub enum Role {
     Notch,
     Themed,
     Dark,
+    /// Dock popups of the shared glass theme; `Dark` while the user has none.
+    Panel,
+    /// Launchpad, widgets and Overview: the Dock look the user set, never the theme.
+    OwnDock,
+}
+
+/// Brightness behind the panel being opened, in percent; `UNKNOWN` counts as bright.
+static BEHIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(UNKNOWN);
+const UNKNOWN: u8 = 255;
+
+/// Reads how bright the screen is where a panel is about to open, so its glass
+/// gets denser over a white window. Azr's own panels are skipped: a page that
+/// replaces Control Center keeps what was read behind it.
+pub fn sense_behind(x: i32, y: i32, w: i32, h: i32) {
+    if !get().glass_theme.adapts() {
+        return;
+    }
+    let _span = crate::stall::Span::new("theme.sense");
+    let points = [
+        (x + w / 4, y + h / 4),
+        (x + 3 * w / 4, y + h / 2),
+        (x + w / 3, y + 3 * h / 4),
+    ];
+    if points
+        .iter()
+        .any(|p| azr_platform::wins::focus::is_own_at(p.0, p.1))
+    {
+        return;
+    }
+    let v = sys::screen_luma(&points).map_or(UNKNOWN, |l| (l * 100.0).round() as u8);
+    BEHIND.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The panel glass of the shared theme, `None` while the user has none.
+pub fn theme_panel() -> Option<Look> {
+    let v = BEHIND.load(std::sync::atomic::Ordering::Relaxed);
+    let luma = (v != UNKNOWN).then_some(v as f32 / 100.0);
+    glass_theme::look(get().glass_theme, Part::Panel, luma)
+}
+
+/// Theme glass where nobody looked at what is behind: readable over anything.
+pub fn theme_popup() -> Option<Look> {
+    glass_theme::look(get().glass_theme, Part::Panel, None)
 }
 
 pub fn bar_look() -> Look {
@@ -95,8 +139,11 @@ pub fn look(role: Role) -> Look {
     let mut s = get();
     let dark_sys = sys::apps_dark();
     match role {
-        Role::Dock => {
-            let mut look = settings::dock_look(&s, dark_sys);
+        Role::Dock | Role::OwnDock => {
+            let theme = glass_theme::look(s.glass_theme, Part::Dock, None);
+            let mut look = theme
+                .filter(|_| role == Role::Dock)
+                .unwrap_or_else(|| settings::dock_look(&s, dark_sys));
             let conditions = sys::conditions();
             if !conditions.transparency {
                 look.solid[0] = 255;
@@ -105,6 +152,10 @@ pub fn look(role: Role) -> Look {
             }
             look
         }
+        Role::Notch if s.island_follows_theme() => {
+            theme_popup().unwrap_or_else(|| settings::look(&s, dark_sys, s.notch_material))
+        }
+        Role::Panel => theme_popup().unwrap_or_else(|| look(Role::Dark)),
         Role::Notch => {
             s.theme = settings::Theme::Dark;
             settings::look(&s, dark_sys, s.notch_material)

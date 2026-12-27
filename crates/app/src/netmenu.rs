@@ -2,6 +2,7 @@ use crate::dock::menu::{Card, Item, Menu, MENU_CLOSE, MENU_PICK};
 use crate::prefs;
 use azr_core::netlist::{bars, DevKind, Device};
 use azr_core::symbols::Sym;
+use azr_core::wifi_join::{self, Pick};
 use azr_platform::{bt, launch, radio, sys, wifi};
 use azr_ui::gfx::Gfx;
 use azr_ui::glass::Tier;
@@ -60,6 +61,8 @@ struct Net {
     radio: radio::Snapshot,
     toggled: bool,
     pending: Option<(u64, bool, std::time::Instant)>,
+    /// Where the list was when it asked for a password.
+    asked: Option<(Anchor, f32)>,
 }
 
 thread_local! {
@@ -127,6 +130,7 @@ fn ensure(comp: &Compositor) -> bool {
             radio: radio::Snapshot::default(),
             toggled: false,
             pending: None,
+            asked: None,
         })
     });
     true
@@ -184,6 +188,14 @@ pub fn show(comp: &Compositor, which: Which, anchor: Anchor, dpi: f32) {
         }
         n.render();
     });
+}
+
+/// Back from the password page to the Wi-Fi list it came from.
+pub fn reopen_wifi() {
+    let asked = with(|n| n.asked.take().map(|(a, dpi)| (n.comp.clone(), a, dpi))).flatten();
+    if let Some((comp, anchor, dpi)) = asked {
+        show(&comp, Which::Wifi, anchor, dpi);
+    }
 }
 
 pub fn test_toggle_others() {
@@ -437,15 +449,7 @@ impl Net {
             } else {
                 Tier::Full
             };
-            self.menu = Menu::new(&self.comp, self.hwnd, self.dpi, sys::screen_size(), tier)
-                .ok()
-                .map(|mut m| {
-                    m.set_card(Some(CARD));
-                    m.set_panel_look(azr_core::settings::readable_panel(crate::prefs::look(
-                        crate::prefs::Role::Themed,
-                    )));
-                    m
-                });
+            self.menu = Menu::new(&self.comp, self.hwnd, self.dpi, sys::screen_size(), tier).ok();
         }
         let (Some(menu), Some(gfx)) = (self.menu.as_mut(), self.gfx.as_ref()) else {
             return;
@@ -454,6 +458,13 @@ impl Net {
             Anchor::Below(x, top) => (x, top, false),
             Anchor::Corner(r, top) => (r, top, true),
         };
+        if !menu.is_open() {
+            let w = (azr_core::controls::QUICK_PANEL_WIDTH * self.dpi) as i32;
+            crate::prefs::sense_behind(if right { x - w } else { x }, top, w, w);
+        }
+        let (look, radius) = crate::page_draw::background();
+        menu.set_card(Some(Card { radius, ..CARD }));
+        menu.set_panel_look(look);
         menu.set_work_area(crate::popup::work_area_at(
             windows::Win32::Foundation::POINT {
                 x: if right { x.saturating_sub(1) } else { x },
@@ -468,7 +479,9 @@ impl Net {
     }
 
     fn pick(&mut self, id: usize) {
-        let Some((which, _)) = self.open else { return };
+        let Some((which, anchor)) = self.open else {
+            return;
+        };
         match id {
             ID_TOGGLE => {
                 let (kind, cur) = match which {
@@ -524,14 +537,28 @@ impl Net {
                     .as_ref()
                     .and_then(|s| s.networks.get(i - ID_NET0))
                     .cloned();
-                if let Some(n) = net.filter(|n| !n.connected) {
-                    if n.known() || !n.secured {
+                let Some(n) = net else { return };
+                match wifi_join::pick(&n, prefs::get().cc_pages) {
+                    Pick::Nothing => {}
+                    Pick::Join => {
                         if let Some(s) = &self.scanner {
                             let _ = s.commands.send(wifi::Cmd::Connect(n));
                         }
-                    } else {
-                        launch::open("ms-availablenetworks:");
                     }
+                    Pick::AskPassword(auth) => {
+                        let (x, y) = match anchor {
+                            Anchor::Below(x, y) => (x, y),
+                            Anchor::Corner(x, y) => (x.saturating_sub(1), y),
+                        };
+                        let work =
+                            crate::popup::work_area_at(windows::Win32::Foundation::POINT { x, y });
+                        let top = (y - work.top).max(0);
+                        self.asked = Some((anchor, self.dpi));
+                        crate::cc_page::ask_wifi_password(
+                            &self.comp, work, top, self.dpi, n.ssid, auth,
+                        );
+                    }
+                    Pick::Windows => launch::open("ms-availablenetworks:"),
                 }
             }
             i if i >= ID_DEV0 => launch::open("ms-settings:bluetooth"),

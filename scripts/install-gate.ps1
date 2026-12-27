@@ -18,6 +18,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $verdict = Join-Path $env:TEMP 'azr-gate.txt'
+$installTo = $Target
+. (Join-Path $here 'app-version.ps1')   # Update-AppVersion
+$Target = $installTo   # the line above has its own -Target
 
 $games = Get-Process -ErrorAction SilentlyContinue |
     Where-Object {
@@ -79,9 +82,15 @@ function Copy-Build([string]$From, [string]$To) {
         New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
         if ((Test-Path $dst) -and ((Get-FileHash $dst).Hash -eq (Get-FileHash $f.FullName).Hash)) { continue }
         try { Copy-Item $f.FullName $dst -Force -ErrorAction Stop }
-        catch { Move-Item $dst "$dst.old" -Force; Copy-Item $f.FullName $dst -Force }
+        catch {
+            # An earlier .old may still be in use too: never the same name twice.
+            Move-Item $dst "$dst.$([guid]::NewGuid().ToString('N').Substring(0,8)).old" -Force
+            Copy-Item $f.FullName $dst -Force
+        }
     }
 }
+# Leftovers no program holds any more.
+Get-ChildItem $Target -Filter *.old -File -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 $backup = "$Target.prev"
 if (Test-Path $backup) { Remove-Item $backup -Recurse -Force }
 Stop-Azr
@@ -94,6 +103,7 @@ Expand-Archive -Force $Zip $tmp
 $exe = Get-ChildItem $tmp -Recurse -Filter azr.exe | Select-Object -First 1
 Copy-Build $exe.DirectoryName $Target
 Remove-Item $tmp -Recurse -Force
+Update-AppVersion $Target
 Start-Process explorer.exe "$Target\azr.exe"
 if ($SkipChecks) { Write-Host 'GATE: SKIPPED (installed without measuring, user said skip)'; exit 0 }
 Start-Sleep -Seconds 30
@@ -120,6 +130,7 @@ if (-not $pass -and -not $KeepOnFail -and (Test-Path $backup)) {
     Stop-Azr
     Start-Sleep -Seconds 1
     Copy-Build $backup $Target
+    Update-AppVersion $Target
     Start-Process explorer.exe "$Target\azr.exe"
     Write-Host 'rolled back to the previous build'
 }

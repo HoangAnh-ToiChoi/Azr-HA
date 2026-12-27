@@ -129,18 +129,7 @@ impl Shadow {
         if let Some(b) = self.brushes.get(&key) {
             return Some(b.clone());
         }
-        let s = shade::rounded(radius, blur, dy);
-        let make = || -> windows_core::Result<CompositionBrush> {
-            let surf = gfx.surface_from_bgra(s.w, s.h, &s.bgra)?;
-            let src = self.comp.CreateSurfaceBrushWithSurface(&surf)?;
-            src.SetStretch(CompositionStretch::Fill)?;
-            let ng = self.comp.CreateNineGridBrush()?;
-            ng.SetSource(&src)?;
-            let (l, t, r, b) = s.insets;
-            ng.SetInsetsWithValues(l, t, r, b)?;
-            ng.cast()
-        };
-        let b = (make().ok()?, s.margin as f32, s.dy as f32);
+        let b = Self::picture(&self.comp, gfx, radius, blur, dy)?;
         if self.brushes.len() > 16 {
             self.brushes.clear();
         }
@@ -190,6 +179,34 @@ impl Shadow {
                 let _ = fade(&self.comp, &o, opacity, 160);
             }
         }
+    }
+
+    pub fn fade_to(&self, opacity: f32, ms: u32) {
+        if let Ok(o) = self.sprite.cast::<CompositionObject>() {
+            let _ = fade(&self.comp, &o, opacity, ms);
+        }
+    }
+
+    /// The nine-grid picture alone, for glass that draws its shadow in its own window.
+    pub fn picture(
+        comp: &Compositor,
+        gfx: &Gfx,
+        radius: f32,
+        blur: f32,
+        dy: f32,
+    ) -> Option<(CompositionBrush, f32, f32)> {
+        let s = shade::rounded(radius, blur, dy);
+        let make = || -> windows_core::Result<CompositionBrush> {
+            let surf = gfx.surface_from_bgra(s.w, s.h, &s.bgra)?;
+            let src = comp.CreateSurfaceBrushWithSurface(&surf)?;
+            src.SetStretch(CompositionStretch::Fill)?;
+            let ng = comp.CreateNineGridBrush()?;
+            ng.SetSource(&src)?;
+            let (l, t, r, b) = s.insets;
+            ng.SetInsetsWithValues(l, t, r, b)?;
+            ng.cast()
+        };
+        Some((make().ok()?, s.margin as f32, s.dy as f32))
     }
 
     pub fn stage_y(&self, y: f32, ratio: f32, period: u32) {

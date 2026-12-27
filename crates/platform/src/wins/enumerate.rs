@@ -8,8 +8,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, GWL_EXSTYLE, GW_OWNER,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 const HIDDEN_EXES: &[&str] = &[
@@ -133,14 +133,20 @@ struct Ctx {
     include_shell_cloaked: bool,
     keep_unknown: bool,
     keep_input_utilities: bool,
+    /// Look up what the Dock shows (app name, the app behind a helper). The
+    /// first look at an app reads the disk and walks the process list.
+    names: bool,
     out: Vec<Win>,
 }
 
 unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let ctx = &mut *(lparam.0 as *mut Ctx);
+    // Most windows are hidden: asking DWM about each of those was wasted.
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
     let cloak = cloak_flags(hwnd);
-    let hidden = cloak != 0 && !(ctx.include_shell_cloaked && cloak == 2);
-    if !IsWindowVisible(hwnd).as_bool() || hidden {
+    if cloak != 0 && !(ctx.include_shell_cloaked && cloak == 2) {
         return BOOL(1);
     }
     let title = text_of(hwnd);
@@ -173,6 +179,7 @@ unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         ctx.out.push(Win {
             hwnd: hwnd.0 as isize,
             path: format!("?{title}"),
+            exe: String::new(),
             name: title.clone(),
             title,
         });
@@ -190,9 +197,22 @@ unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if file == "explorer.exe" && class != "CabinetWClass" && class != "ExploreWClass" {
         return BOOL(1);
     }
+    if !ctx.names {
+        if file != "applicationframehost.exe" || class == "ApplicationFrameWindow" {
+            ctx.out.push(Win {
+                hwnd: hwnd.0 as isize,
+                path,
+                exe: String::new(),
+                title,
+                name: String::new(),
+            });
+        }
+        return BOOL(1);
+    }
     // A helper process drawing an app's window shows as that app (Steam, not
     // Steam Client WebHelper), so the Dock groups, names and starts it right.
-    let mut path = crate::process::brain_image(pid, &path).unwrap_or(path);
+    let exe = path;
+    let mut path = crate::process::brain_image(pid, &exe).unwrap_or_else(|| exe.clone());
     if file == "applicationframehost.exe" {
         if class != "ApplicationFrameWindow" {
             return BOOL(1);
@@ -206,6 +226,7 @@ unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
     ctx.out.push(Win {
         hwnd: hwnd.0 as isize,
         path,
+        exe,
         title,
         name,
     });
@@ -220,14 +241,33 @@ pub fn for_desktop_previews(own_pid: u32) -> Vec<Win> {
     list_with_cloak(own_pid, true)
 }
 
+/// The same windows as [`list`], for callers that only ask which windows are
+/// open and where: `name` is empty and `path` is the plain exe. Cheap even
+/// right after a new app opened, so timers on the UI thread use this one.
+pub fn list_unnamed(own_pid: u32) -> Vec<Win> {
+    collect(own_pid, false, false, false, false)
+}
+
+/// The maximized windows of [`list_unnamed`]. Every other window is skipped
+/// before its process is looked up, so this is cheap on each window event.
+pub fn list_maximized(own_pid: u32) -> Vec<Win> {
+    unsafe extern "system" fn zoomed(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        each(hwnd, lparam)
+    }
+    collect_with(zoomed, own_pid, false, false, false, false)
+}
+
 fn list_with_cloak(own_pid: u32, include_shell_cloaked: bool) -> Vec<Win> {
-    collect(own_pid, include_shell_cloaked, false, false)
+    collect(own_pid, include_shell_cloaked, false, false, true)
 }
 
 /// Windows for Alt+Tab: also those whose exe is hidden from us (a game
 /// behind an anti-cheat), so the match can be picked to go back into it.
 pub fn list_for_switcher(own_pid: u32) -> Vec<Win> {
-    collect(own_pid, false, true, true)
+    collect(own_pid, false, true, true, true)
 }
 
 fn collect(
@@ -235,8 +275,28 @@ fn collect(
     include_shell_cloaked: bool,
     keep_unknown: bool,
     keep_input_utilities: bool,
+    names: bool,
+) -> Vec<Win> {
+    collect_with(
+        each,
+        own_pid,
+        include_shell_cloaked,
+        keep_unknown,
+        keep_input_utilities,
+        names,
+    )
+}
+
+fn collect_with(
+    visit: unsafe extern "system" fn(HWND, LPARAM) -> BOOL,
+    own_pid: u32,
+    include_shell_cloaked: bool,
+    keep_unknown: bool,
+    keep_input_utilities: bool,
+    names: bool,
 ) -> Vec<Win> {
     let mut ctx = Ctx {
+        names,
         keep_unknown,
         keep_input_utilities,
         include_shell_cloaked,
@@ -244,7 +304,7 @@ fn collect(
         out: Vec::new(),
     };
     unsafe {
-        let _ = EnumWindows(Some(each), LPARAM(&mut ctx as *mut Ctx as isize));
+        let _ = EnumWindows(Some(visit), LPARAM(&mut ctx as *mut Ctx as isize));
     }
     ctx.out
 }
@@ -336,4 +396,47 @@ pub fn windows_of(pid: u32) -> Vec<isize> {
         let _ = EnumWindows(Some(each), LPARAM(&mut ctx as *mut Ctx as isize));
     }
     ctx.out
+}
+
+#[cfg(test)]
+mod unnamed_tests {
+    use super::*;
+
+    #[test]
+    fn the_light_list_has_the_same_windows_as_the_full_one() {
+        let ids = |v: Vec<Win>| v.into_iter().map(|w| w.hwnd).collect::<Vec<_>>();
+        // Windows may open or close between the two calls: a few tries.
+        let same = (0..10).any(|_| ids(list_unnamed(0)) == ids(list(0)));
+        assert!(same);
+    }
+
+    /// Opens a real app: `cargo test -p azr-platform new_app -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn listing_right_after_a_new_app_opened() {
+        let ms = |f: &dyn Fn() -> Vec<Win>| {
+            let t = std::time::Instant::now();
+            let n = f().len();
+            (n, t.elapsed().as_secs_f32() * 1000.0)
+        };
+        list(0);
+        println!(
+            "known apps: light {:?}, full {:?}",
+            ms(&|| list_unnamed(0)),
+            ms(&|| list(0))
+        );
+        for app in ["charmap.exe", "msinfo32.exe"] {
+            let mut child = std::process::Command::new(app).spawn().unwrap();
+            let n = list_unnamed(0).len();
+            for _ in 0..200 {
+                if list_unnamed(0).len() > n {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let light = ms(&|| list_unnamed(0));
+            println!("{app}: light {light:?}, full {:?}", ms(&|| list(0)));
+            let _ = child.kill();
+        }
+    }
 }

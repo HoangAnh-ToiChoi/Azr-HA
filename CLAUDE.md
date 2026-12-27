@@ -33,80 +33,84 @@ Cần sửa file trong danh sách → dừng lại, hỏi sếp.
 
 **Không chép code từ Seelen UI** (PolyForm Strict). Chỉ học hành vi, tự viết.
 
-## Quy trình bắt buộc cho mọi thay đổi code
+## Quy trình: hiểu vấn đề → test → build → cài luôn
 
-1. **Hiểu và chốt trước.** Mô tả hành vi người dùng muốn (trước/sau), chỉ ra file sẽ sửa. Việc lớn: viết spec vào `docs/superpowers/specs/`, chờ sếp duyệt.
-2. **Viết test trước (TDD).** Test phải chạy đỏ trước khi viết code.
-   - Tầng 1 — hành vi người dùng: tên test kể tình huống, vd `minimizing_chrome_sends_it_to_the_strip`, `alt_tab_to_discord_keeps_chrome_on_screen`. Viết ở `crates/core` (đưa luật ra hàm thuần nếu đang nằm trong `app`).
-   - Tầng 2 — kỹ thuật bên dưới: biên, lỗi, dữ liệu lạ (cửa sổ đã đóng, danh sách rỗng, vượt giới hạn cột, toạ độ âm, nhiều màn hình).
-   - Test đặt trong `#[cfg(test)] mod tests` cùng file, hoặc `crates/core/tests/<chủ_đề>.rs` cho kịch bản dài.
-3. **Viết code tối thiểu cho test xanh.** **Tái sử dụng là ưu tiên số 1** (sếp yêu cầu): trước khi viết hàm mới, tìm hàm/luồng sẵn có làm được việc đó (vd `stage::bring_app`, `park::is_parked`, `minimize_route`) và gọi lại; chỉ viết mới khi thật sự không có. Không copy-paste; một hàm làm một việc; luật mới đặt cạnh luật cùng loại trong `core`, không tạo file mới nếu file sẵn có đúng chủ đề.
-4. **Tự kiểm:** `cargo fmt --all -- --check` và `cargo test --locked --workspace` phải xanh (hook Stop tự chạy).
-5. **Review.** Chạy review độc lập (skill `code-review` hoặc subagent) trên diff. Sửa lỗi review chỉ ra rồi review lại.
-   - **3 vòng review vẫn chưa qua → dừng, đổi hướng tiếp cận**, báo sếp lý do và hướng mới. Không cố vá tiếp.
-6. **Báo cáo:** người dùng thấy gì đổi → file nào đổi → test nào chứng minh → điều gì chưa kiểm được (vd chưa chạy thử trên máy thật).
+Áp dụng cho mọi thay đổi code. Sếp nói "sửa luôn", "cài luôn" thì chạy một mạch tới bước 7, không dừng hỏi giữa chừng. Sếp chỉ hỏi "tại sao", "xem log" thì dừng ở bước 1 và báo nguyên nhân.
 
-## Cài lên máy sếp: chỉ qua cổng kiểm (hook chặn mọi cách khác)
+### 1. Hiểu vấn đề (chưa sửa gì)
 
-Sếp yêu cầu: **không được tự nhìn code rồi bảo "mượt"**. Độ mượt và RAM phải đo trên máy thật.
+- Nói lại lỗi theo mắt sếp: bấm gì, thấy gì, đáng lẽ phải thấy gì.
+- Tìm **trạng thái sai thật** trên máy trước khi đổ cho ai: log Azr (`%APPDATA%\Azr\Azr.log`, `Azr.log.1`), danh sách tiến trình, kích thước cửa sổ và màn hình, ảnh sếp gửi. Lỗi lúc có lúc không thì viết script ghi trạng thái trong lúc sếp làm lại.
+- Phân biệt "đã đo thấy" với "đang đoán". **Không sửa theo đoán.** Muốn nói "code không làm việc X" thì phải tìm đủ các API làm được việc đó (vd cửa sổ bị dời: cả `SetWindowPos`, `MoveWindow`, `SetWindowPlacement`).
+- Nghi Azr gây lỗi thì có lần đối chứng: cùng thao tác khi tắt Azr, hoặc so với bản sếp thấy đúng. Đoán sai thì nói thẳng là sai rồi tìm tiếp.
+- Đổi code dùng chung (Stage, focus, fullscreen, island) → đọc `docs/kiem-tra-hoi-quy.md` trước để biết đang chạm lỗi cũ nào.
+- Chốt hành vi trước/sau và file sẽ sửa. Việc lớn: viết spec vào `docs/superpowers/specs/`, chờ sếp duyệt.
 
-1. `cargo test --locked --workspace` xanh.
-2. Build: `.\build.ps1 -SkipTests` (đẩy output vào file log, chỉ đọc dòng `Portable package:`).
-3. Cài **chỉ** bằng `powershell -File scripts\install-gate.ps1 -Zip <zip>`. Cổng tự: từ chối khi đang có game, sao lưu bản cũ, cài, rồi chạy `scripts\measure-smooth.ps1 -Populate` (thu nhỏ bay vào hàng phải, rê chuột hàng phải, mở/đóng island) và `scripts\measure-ram.ps1`. Có lần nào giao diện đứng > 24 ms, hoặc RAM > 50 MB (80 MB khi sếp bật "Ảnh động trong hàng phải", sếp duyệt 10/12/2026) / CPU > 0,3 % → **FAIL, tự trả bản cũ**. Hook `.claude/hooks/install-gate.mjs` chặn mọi lệnh chép vào `D:\DATA\Azr…` không đi qua cổng. Bản cài của sếp ở `D:\DATA\Azr-HA` (bộ cài Azr-HA), cổng cài vào đó.
-4. FAIL thì đọc dòng `stall`/`span` trong log Azr (`crate::stall::Span` đo từng bước) để tìm đúng bước chậm, sửa gốc, chạy lại. Không nâng ngưỡng, không bỏ qua.
-5. Cổng rê chuột thật ~2 phút: báo sếp "đừng chạm chuột" trước khi chạy.
-6. **Sếp nói "không cần test" → cài bằng `install-gate.ps1 -Zip <zip> -SkipChecks`** (cài ngay, không đo, không từ chối khi đang có game; vẫn sao lưu bản cũ). Lời sếp lớn hơn luật này (sếp chốt 11/12/2026).
+### 2. Viết test trước (phải đỏ)
 
-## Kiểm bằng máy thật, không bằng đọc code (sếp chốt 15/12/2026)
+- Tầng 1, hành vi người dùng: tên test kể tình huống, vd `minimizing_chrome_sends_it_to_the_strip`. Viết ở `crates/core`; luật đang nằm trong `app` thì đưa ra hàm thuần.
+- Tầng 2, kỹ thuật: biên, lỗi, dữ liệu lạ (cửa sổ đã đóng, danh sách rỗng, toạ độ âm, nhiều màn hình).
+- Đặt trong `#[cfg(test)] mod tests` cùng file, kịch bản dài thì `crates/core/tests/<chủ_đề>.rs`.
+- Mỗi lỗi sếp báo → một test **và** một dòng trong `docs/kiem-tra-hoi-quy.md`.
 
-- Sau khi cài (được phép `-SkipChecks`, bỏ bước đo chuyển động của cổng), ghost **phải tự dùng máy** (computer-use: chụp màn hình, bấm, gõ phím) để làm lại đúng thao tác sếp báo lỗi và nhìn kết quả trên màn hình.
-- Báo "đã sửa" chỉ khi đã thấy tận mắt trên máy. Phần không thao tác được (vd phải vào trận game) thì ghi rõ "chưa kiểm được trên máy", không suy từ code.
+### 3. Viết code tối thiểu cho test xanh
 
-## Hiệu năng đi cùng tính năng, không tối ưu dồn cuối (sếp chốt 15/12/2026)
+- **Tái sử dụng là ưu tiên số 1:** tìm hàm/luồng sẵn có (vd `stage::bring_app`, `park::is_parked`, `minimize_route`) rồi gọi lại, không có mới viết. Không copy-paste, một hàm một việc, luật mới đặt cạnh luật cùng loại trong `core`.
+- Mỗi lần đổi một chỗ, để biết chỗ nào có tác dụng.
 
-1. **Ngân sách trong spec:** mỗi spec ghi rõ giới hạn của tính năng: giao diện đứng ≤ 24 ms, RAM tăng tối đa bao nhiêu MB, lúc rảnh không tốn thêm CPU. Agent làm theo giới hạn đó ngay từ đầu.
-2. **Mỗi bản cài đều đo (không đụng chuột):** sau khi cài, kể cả `-SkipChecks`, chạy `powershell -File scripts\perf-snapshot.ps1 -Label "<tên bản>"`. Script đo RAM/CPU 15 s và tổng hợp `stall`/`span` của phiên Azr hiện tại, rồi thêm một dòng vào `docs/hieu-nang-theo-ban.md`. Bản mới tệ hơn bản trước thì tìm gốc trước khi làm tiếp.
-3. **Luật hiệu năng là test:** luật giữ máy nhẹ (tần suất hỏi, hoãn khi đang bay, dừng khi ẩn, giới hạn số phiên) phải là hàm thuần trong `core`, có test tên theo tình huống. Tối ưu làm hỏng tính năng thì test tính năng đỏ, thêm tính năng làm nặng máy thì test hiệu năng đỏ.
-4. **Thiết kế rẻ từ gốc:** chờ sự kiện thay vì hỏi liên tục; việc nặng (chụp ảnh, liệt kê cửa sổ, DestroyWindow) không làm trên luồng giao diện; ẩn đi thì dừng hẳn; đã tạo thì dùng lại.
-5. **Không sửa theo đoán:** có số đo hoặc phép thử trên máy trước, mỗi lần đổi một chỗ, đo trước và sau. Đổi hành vi thì so với bản sếp thấy đúng (vd bản 1.3 của Dock) trước khi sửa.
+### 4. Tự kiểm và review
 
-## Chống lỗi cũ quay lại
+- `cargo fmt --all -- --check` và `cargo test --locked --workspace` phải xanh (hook Stop tự chạy).
+- Review độc lập trên diff (skill `code-review` hoặc agent Sonnet), sửa rồi review lại. **3 vòng chưa qua → dừng, đổi hướng**, báo sếp lý do. Phần nào chưa được review thì ghi rõ, và phải review trước khi merge vào `main`.
 
-- Mỗi lỗi sếp báo → test tên theo tình huống (TDD) **và** một dòng trong `docs/kiem-tra-hoi-quy.md`.
-- Trước khi báo xong: chạy lại toàn bộ danh sách tự động (test + cổng kiểm); mục kiểm tay nào chưa làm được thì ghi rõ "chưa kiểm".
-- Đổi code dùng chung (Stage, focus, fullscreen, island) → đọc danh sách hồi quy trước khi sửa để biết đang chạm vào lỗi cũ nào.
+### 5. Build
 
-Không báo "xong" khi chưa có bằng chứng test xanh. Nếu không chạy được test (thiếu công cụ), nói thẳng.
+`.\build.ps1 -SkipTests`, đẩy output vào file log, chỉ đọc dòng `Portable package:` để lấy file zip.
 
-## Việc lớn: chạy nhiều agent, phiên chính làm đầu não
+### 6. Cài (chỉ qua cổng, hook chặn mọi cách khác)
 
-Việc lớn (nhiều phần độc lập, hoặc > ~5 file) thì phiên chính **không tự code hết**. Phiên chính điều phối:
+- Lệnh: `powershell -File scripts\install-gate.ps1 -Zip <zip>`. Cổng từ chối khi đang có game, sao lưu bản cũ, cài vào `D:\DATA\Azr-HA`, rồi đo.
+- FAIL và **tự trả bản cũ** khi: giao diện đứng > 24 ms, RAM > 50 MB (80 MB khi bật "Ảnh động trong hàng phải"), hoặc CPU > 0,3 %. Đọc `stall`/`span` trong log để tìm bước chậm, sửa gốc, chạy lại. Không nâng ngưỡng.
+- Cổng rê chuột thật ~2 phút: báo sếp "đừng chạm chuột" trước khi chạy.
+- Thêm `-SkipChecks` **chỉ khi sếp nói** "không cần test" hoặc "cài -SkipChecks" (cài ngay, không đo, vẫn sao lưu). Lời sếp lớn hơn luật đo.
+- Trong lúc cài, nhắc sếp **đừng bấm Dock**: bấm đúng lúc đó từng để lại tiến trình Steam bị treo.
 
-0. **Quy trình ba tầng (sếp chốt 15/12/2026, hook `agent-model.mjs` chặn agent không ghi model):**
-   - **Opus (phiên chính)** tự đọc source, khoanh vùng nguyên nhân từ codebase.
-   - Chỗ nào khả nghi mà cần đào sâu (log, nhiều file, luồng dài) → spawn **agent Haiku** (`model: "haiku"`, chỉ đọc, không sửa) để điều tra và trả bằng chứng.
-   - Opus tổng hợp, **viết spec** vào `docs/superpowers/specs/`, chốt phạm vi từng bài toán (file được sửa, test phải có, định nghĩa xong).
-   - Giao từng bài cho **agent Sonnet** (`model: "sonnet"`) làm. Opus kiểm diff, chạy lại test, cho agent khác review rồi mới gộp.
-1. **Chia việc theo file, không chồng nhau.** Mỗi agent chỉ được sửa danh sách file ghi trong đề bài của nó. File dùng chung (`crates/core/src/lib.rs`, `crates/app/src/main.rs`, `Cargo.toml`) chỉ phiên chính sửa, trước hoặc sau khi giao việc.
-2. **Agent dùng Haiku để điều tra, Sonnet để code**, không dùng Opus vì tốn token. Chỉ phiên chính chạy model lớn.
-3. **Mỗi agent chạy trong worktree riêng** (`isolation: "worktree"`), nên không giẫm lên nhau và không giẫm lên thư mục của sếp.
-4. **Đề bài cho agent phải đủ để làm một mình:** mục tiêu theo hành vi người dùng, file được/không được sửa, test phải viết trước (tên test), lệnh kiểm tra, định nghĩa xong, những gì phải trả về (nhánh, diff tóm tắt, output test nguyên văn).
-5. **Chống treo (bắt buộc):**
-   - Agent không được hỏi người dùng, không chạy lệnh tương tác hay lệnh chờ vô hạn (dev server, `--watch`, lệnh đợi nhập).
-   - Lệnh có thể > 2 phút (`cargo build`, `cargo test --workspace`) chạy nền hoặc có `timeout`; build lần đầu có thể lâu, nhưng phải có giới hạn.
-   - Đề bài ghi rõ giới hạn: kẹt cùng một lỗi sau 3 lần thử thì **dừng và báo cáo**, không thử mãi.
-   - Phiên chính theo dõi: agent không có tiến triển hoặc quá thời gian dự kiến thì dừng nó (TaskStop), chia nhỏ việc lại hoặc tự làm.
-6. **Kiểm tra kết quả, không tin báo cáo:** phiên chính tự xem diff, tự chạy lại `cargo fmt --check` và `cargo test --locked --workspace` trên nhánh của agent, rồi giao cho **một agent review khác** (không phải agent đã viết code). Qua review mới gộp nhánh.
-7. Gộp từng nhánh vào nhánh việc chính, chạy lại toàn bộ test sau mỗi lần gộp.
+### 7. Kiểm sau khi cài
+
+1. Xem `azr.exe` có đang chạy không. Không thì mở bằng `Start-Process explorer.exe 'D:\DATA\Azr-HA\azr.exe'`.
+2. Đo, kể cả khi `-SkipChecks`: `powershell -File scripts\perf-snapshot.ps1 -Label "<tên bản>"` (không đụng chuột, thêm một dòng vào `docs/hieu-nang-theo-ban.md`). Tệ hơn bản trước thì tìm gốc trước khi làm tiếp.
+3. Ghost **tự dùng máy** (computer-use) làm lại đúng thao tác sếp báo lỗi và nhìn kết quả. Sếp nói "tui tự test", hoặc ghost không thao tác được (trong game, không có quyền) thì đưa sếp 2-3 bước thử cụ thể.
+4. Sếp thử xong thì đọc log và tiến trình để xác nhận, không chỉ dựa vào lời "ổn".
+
+### 8. Báo cáo
+
+Người dùng thấy gì đổi → file nào đổi → test nào chứng minh → điều gì chưa kiểm. Chỉ nói "đã sửa" khi ghost hoặc sếp đã thấy đúng trên máy; chưa thì ghi "chưa kiểm được trên máy". Không chạy được test thì nói thẳng. Xong thì hỏi sếp có commit không, không tự commit.
+
+## Luật hiệu năng
+
+Làm cùng lúc với tính năng, không tối ưu dồn cuối.
+
+- **Ngân sách trong spec:** giao diện đứng ≤ 24 ms, RAM tăng tối đa bao nhiêu MB, lúc rảnh không tốn thêm CPU.
+- **Luật nhẹ máy là test:** tần suất hỏi, hoãn khi đang bay, dừng khi ẩn, giới hạn số phiên đều là hàm thuần trong `core`, có test tên theo tình huống.
+- **Rẻ từ gốc:** chờ sự kiện thay vì hỏi liên tục; việc nặng (chụp ảnh, liệt kê cửa sổ, DestroyWindow) không làm trên luồng giao diện; ẩn thì dừng hẳn; đã tạo thì dùng lại.
+
+## Việc lớn: nhiều agent, phiên chính làm đầu não
+
+Dùng khi có nhiều phần độc lập hoặc > ~5 file. Việc nhỏ, hoặc token còn ít, thì phiên chính tự làm và đọc khoanh vùng.
+
+1. **Ba tầng** (hook `agent-model.mjs` chặn agent không ghi model): phiên chính (Opus) đọc source, khoanh vùng, viết spec, chốt phạm vi → **Haiku** chỉ đọc, đào log và luồng dài, trả bằng chứng → **Sonnet** viết code. Agent không dùng Opus.
+2. **Chia theo file, không chồng nhau.** Mỗi agent một worktree riêng (`isolation: "worktree"`), chỉ sửa file ghi trong đề bài. File dùng chung (`crates/core/src/lib.rs`, `crates/app/src/main.rs`, `Cargo.toml`) chỉ phiên chính sửa.
+3. **Đề bài đủ để làm một mình:** mục tiêu theo hành vi người dùng, file được/không được sửa, tên test viết trước, ngân sách hiệu năng, lệnh kiểm tra, định nghĩa xong, thứ phải trả về (nhánh, tóm tắt diff, output test nguyên văn).
+4. **Chống treo:** agent không hỏi người dùng, không chạy lệnh tương tác hay chờ vô hạn (dev server, `--watch`). Lệnh > 2 phút chạy nền hoặc có `timeout`. Kẹt cùng một lỗi sau 3 lần thì dừng và báo. Agent không tiến triển thì phiên chính dừng nó (TaskStop), chia nhỏ lại hoặc tự làm.
+5. **Không tin báo cáo:** phiên chính tự xem diff, tự chạy lại fmt và test trên nhánh đó, rồi giao một agent **khác** review. Qua mới gộp từng nhánh, chạy lại toàn bộ test sau mỗi lần gộp.
 
 ## Môi trường
 
 - Rust cài ở `D:\data\rust` (`RUSTUP_HOME=D:\data\rust\rustup`, `CARGO_HOME=D:\data\rust\cargo`, bin: `D:\data\rust\cargo\bin`). Shell cũ chưa có PATH thì gọi thẳng `D:\data\rust\cargo\bin\cargo.exe`.
 - Build cần **Visual Studio C++ Build Tools + Windows SDK** (linker `link.exe`). Chưa có thì chỉ chạy được `cargo fmt`; `cargo test`/`build` sẽ lỗi linker.
-- Lệnh: `cargo test --locked --workspace` · `cargo fmt --all` · build release: `.\build.ps1`.
-- Log app: thư mục config của Azr (`paths::log()`), dùng `azr_platform::log::line(tag, msg)` khi cần dấu vết.
+- Cần thêm dấu vết trong log thì dùng `azr_platform::log::line(tag, msg)`.
 
 ## Git
 
-- Mỗi việc một nhánh (`fix/...`, `feat/...`). Không commit, push, merge khi sếp chưa bảo.
+- Mỗi việc một nhánh (`fix/...`, `feat/...`). Không commit, push, merge khi sếp chưa bảo; sếp bảo việc nào thì chỉ làm việc đó ("push" không có nghĩa là merge vào `main`).
 - `.claude/skills/`, `floorplan/`, `CLAUDE.local.md` nằm trong `.git/info/exclude`, không commit.

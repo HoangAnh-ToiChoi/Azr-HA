@@ -42,6 +42,7 @@ static WANTED: AtomicU32 = AtomicU32::new(0);
 static HUD_CUSTOM: AtomicBool = AtomicBool::new(false);
 static WIN_A_CC: AtomicBool = AtomicBool::new(false);
 static WIN_V_AZR: AtomicBool = AtomicBool::new(false);
+static WIN_P_AZR: AtomicBool = AtomicBool::new(false);
 /// Bit per volume key (up, down, mute) whose key-down was swallowed: its key-up must be too.
 static VOL_SWALLOWED: AtomicU32 = AtomicU32::new(0);
 /// Set by the hook when it takes a volume key; read (and logged) by the HUD.
@@ -98,11 +99,15 @@ pub fn thread_needed(wanted: u32) -> bool {
 }
 
 /// Turn the volume-key and Win+A hooks on or off to match the settings.
-pub fn sync_prefs(hud_custom: bool, win_a_cc: bool, win_v_azr: bool) {
+pub fn sync_prefs(hud_custom: bool, win_a_cc: bool, win_v_azr: bool, win_p_azr: bool) {
     HUD_CUSTOM.store(hud_custom, Ordering::Relaxed);
     WIN_A_CC.store(win_a_cc, Ordering::Relaxed);
     WIN_V_AZR.store(win_v_azr, Ordering::Relaxed);
-    for (kind, on) in [(VOLUME_KEYS, hud_custom), (WIN_A, win_a_cc || win_v_azr)] {
+    WIN_P_AZR.store(win_p_azr, Ordering::Relaxed);
+    for (kind, on) in [
+        (VOLUME_KEYS, hud_custom),
+        (WIN_A, win_a_cc || win_v_azr || win_p_azr),
+    ] {
         if on {
             enable(kind);
         } else if WANTED.load(Ordering::Relaxed) & kind != 0 {
@@ -283,6 +288,7 @@ unsafe fn on_win_combo(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
     let bit = match key.vkCode {
         keys::VK_A => 1,
         keys::VK_V => 2,
+        keys::VK_P => 4,
         _ => return false,
     };
     if is_up(wp) {
@@ -299,8 +305,13 @@ unsafe fn on_win_combo(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
         ComboCfg {
             win_a_cc: WIN_A_CC.load(Ordering::Relaxed),
             win_v_azr: WIN_V_AZR.load(Ordering::Relaxed),
+            win_p_azr: WIN_P_AZR.load(Ordering::Relaxed),
         },
-        crate::fullscreen::exclusive(),
+        keys::left_to_windows(
+            key.vkCode,
+            crate::fullscreen::exclusive(),
+            crate::fullscreen::active(),
+        ),
     );
     if combo == Combo::None {
         COMBO_SWALLOWED.fetch_and(!bit, Ordering::Relaxed); // stale bit from a lost key-up
@@ -314,10 +325,26 @@ unsafe fn on_win_combo(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
     true
 }
 
+/// Ctrl+Shift released or Alt+Z: UniKey/EVKey may have switched V/E.
+fn input_switch_key(vk: u32, up: bool) -> bool {
+    // Cheap for every other key: no key state is read.
+    azr_core::input_poll::may_switch_input(vk, up, true, true, true)
+        && azr_core::input_poll::may_switch_input(
+            vk,
+            up,
+            key_down(0x11),
+            key_down(0x12),
+            key_down(0x10),
+        )
+}
+
 unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 {
         let key = &*(lp.0 as *const KBDLLHOOKSTRUCT);
         let wanted = WANTED.load(Ordering::Relaxed);
+        if input_switch_key(key.vkCode, is_up(wp)) {
+            crate::menubar::hint_input();
+        }
         if wanted & WIN_TAP != 0 && launchpad::on_key(key, wp) {
             return LRESULT(1);
         }

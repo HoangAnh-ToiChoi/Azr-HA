@@ -59,7 +59,7 @@ fn tail_bitmap(t: i32, c: Color) -> Vec<u8> {
 
 impl Tooltip {
     pub fn new(comp: &Compositor, dpi: f32, origin_x: i32, screen_w: i32) -> Result<Tooltip> {
-        let glass = crate::prefs::glass((10.0, 10.0), 10.0, crate::prefs::Role::Dark);
+        let glass = crate::prefs::glass((10.0, 10.0), 10.0, crate::prefs::Role::Panel);
         let popup = Popup::new(comp, w!("AzrTooltip"), Some(proc), WS_EX_TRANSPARENT, glass)?;
         let text = comp.CreateSpriteVisual()?;
         popup.content.Children()?.InsertAtTop(&text)?;

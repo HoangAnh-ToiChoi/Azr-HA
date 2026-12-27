@@ -7,11 +7,12 @@ use azr_core::hud::slider;
 use azr_core::hud::timeline::Timeline;
 use azr_platform::icons::Bitmap;
 use azr_platform::text::{self, Style};
+use azr_platform::wins::tracker;
 use azr_platform::{audio, brightness, log, osd, sys};
 use azr_ui::gfx::Gfx;
 use azr_ui::glass::Tier;
 use azr_ui::host::Host;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Instant;
 use windows::core::w;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -40,12 +41,15 @@ const K_ENTER: usize = 3;
 const K_LEAVE: usize = 4;
 
 const HUD_WIN_A: u32 = WM_APP + 35;
+/// Windows' own level bar just came up.
+const HUD_WINDOWS_BAR: u32 = WM_APP + 36;
 const T_HIDE0: usize = 1;
 const T_DWELL0: usize = 3;
 const T_RECONF: usize = 5;
 const T_FIN0: usize = 6;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
+static WINDOWS_BAR: AtomicIsize = AtomicIsize::new(0);
 
 /// Hook thread -> UI thread: show the volume popup (the key was handled by Azr itself).
 pub fn poke_volume() {
@@ -59,8 +63,17 @@ pub fn post_combo(combo: Combo) {
         Combo::ControlCenter => 1,
         Combo::Clipboard => 2,
         Combo::Sound => 3,
+        Combo::Projection => 4,
     };
     post_ctl_with(HUD_WIN_A, code);
+}
+
+/// Window events on the UI thread: remember Windows' level bar when it shows.
+fn window_event(ev: u32, hwnd: isize) {
+    if ev == tracker::EV_SHOW && osd::is_level_bar(hwnd) {
+        WINDOWS_BAR.store(hwnd, Ordering::Relaxed);
+        post_ctl(HUD_WINDOWS_BAR);
+    }
 }
 
 fn post_ctl(msg: u32) {
@@ -109,6 +122,8 @@ pub struct Hud {
     bars: Vec<Bar>,
     dragging: Option<usize>,
     last_glyph: [String; 2],
+    /// When the volume or brightness last changed.
+    level_changed: Option<Instant>,
 }
 
 fn xy_x(lp: LPARAM) -> f32 {
@@ -193,6 +208,7 @@ impl Hud {
                     | STRIP_R_LEAVE
                     | WM_DISPLAYCHANGE
                     | HUD_WIN_A
+                    | HUD_WINDOWS_BAR
                     | crate::fullscreen::WM_FULLSCREEN
                     | crate::prefs::WM_PREFS => {
                         let p = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut Hud;
@@ -403,15 +419,18 @@ impl Hud {
                 bars,
                 dragging: None,
                 last_glyph: [String::new(), String::new()],
+                level_changed: None,
             });
             hud.update_values(false);
             hud.update_title(0);
             hud.update_title(1);
             SetWindowLongPtrW(ctl, GWLP_USERDATA, Box::into_raw(hud) as isize);
             services::register_hud(ctl);
+            tracker::install(|| {});
+            tracker::install_fx(window_event);
             crate::prefs::listen(ctl);
             let st = crate::prefs::get();
-            crate::keyhook::sync_prefs(st.hud_custom, st.win_a_cc, st.win_v_azr);
+            crate::keyhook::sync_prefs(st.hud_custom, st.win_a_cc, st.win_v_azr, st.win_p_azr);
             log::line("hud", &format!("dibuat tier={tier:?} dpi={dpi}"));
             Ok(ctl)
         }
@@ -723,6 +742,24 @@ impl Hud {
         }
     }
 
+    /// Only one bar for one change: Windows' goes away while Azr shows its own.
+    /// Called when either comes first; games keep Windows' bar untouched.
+    fn hide_windows_bar(&self) {
+        let bar = WINDOWS_BAR.load(Ordering::Relaxed);
+        if !osd::is_level_bar(bar) {
+            return;
+        }
+        let since = self.level_changed.map(|t| t.elapsed().as_millis() as u64);
+        if azr_core::hud::flyout::hide_windows_bar(
+            ENABLED.load(Ordering::Relaxed),
+            crate::fullscreen::game_blocks_hud(),
+            since,
+        ) {
+            osd::hide(bar);
+            log::line("hud", "Windows level bar hidden");
+        }
+    }
+
     fn on_message(&mut self, m: u32, w: WPARAM, l: LPARAM) {
         match m {
             crate::fullscreen::WM_FULLSCREEN => {
@@ -739,20 +776,16 @@ impl Hud {
                 if crate::keyhook::VOL_KEY_SEEN.swap(false, Ordering::Relaxed) {
                     azr_platform::log::line("keyhook", "volume key handled by Azr");
                 }
-                // Custom popup on: never touch Explorer's windows (anti-cheat safety).
-                if ENABLED.load(Ordering::Relaxed) && !crate::prefs::get().hud_custom {
-                    osd::hide_native();
-                }
+                self.level_changed = Some(Instant::now());
+                self.hide_windows_bar();
                 // Continuous key presses: the fill follows the % immediately
                 // (a spring restarted per update always trails the number).
                 self.update_values(!self.bars[0].shown);
                 self.show(0);
             }
             WM_BRIGHT => {
-                // Custom popup on: never touch Explorer's windows (anti-cheat safety).
-                if ENABLED.load(Ordering::Relaxed) && !crate::prefs::get().hud_custom {
-                    osd::hide_native();
-                }
+                self.level_changed = Some(Instant::now());
+                self.hide_windows_bar();
                 self.update_values(!self.bars[1].shown);
                 self.show(1);
             }
@@ -837,6 +870,7 @@ impl Hud {
                 }
             }
             WM_DISPLAYCHANGE => {}
+            HUD_WINDOWS_BAR => self.hide_windows_bar(),
             HUD_WIN_A => {
                 if !crate::fullscreen::on_pointer() {
                     let top = self.top_bar_bottom();
@@ -844,13 +878,14 @@ impl Hud {
                         1 => crate::controlcenter::toggle(top),
                         2 => crate::spotlight::open_clipboard(),
                         3 => crate::controlcenter::open_sound(top),
+                        4 => crate::controlcenter::open_projection(top),
                         _ => {}
                     }
                 }
             }
             crate::prefs::WM_PREFS => {
                 let st = crate::prefs::get();
-                crate::keyhook::sync_prefs(st.hud_custom, st.win_a_cc, st.win_v_azr);
+                crate::keyhook::sync_prefs(st.hud_custom, st.win_a_cc, st.win_v_azr, st.win_p_azr);
                 let p =
                     crate::prefs::glass((10.0, 10.0), 22.0 * self.dpi, crate::prefs::Role::Dark);
                 for b in self.bars.iter_mut() {

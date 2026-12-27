@@ -2,7 +2,7 @@ mod body;
 pub(crate) mod draw;
 mod drop;
 mod ears;
-mod shadow;
+pub mod shadow;
 mod views;
 
 use crate::dock::menu::{Item as MItem, Menu, MENU_CLOSE, MENU_PICK};
@@ -412,7 +412,9 @@ impl Notch {
                     } else if std::env::var_os("AZR_FAKE_MEDIA").is_some() {
                         azr_platform::media_fake::spawn(move || post(hw, WM_MEDIA))
                     } else {
-                        media::spawn(move || post(hw, WM_MEDIA))
+                        let media = media::spawn(move || post(hw, WM_MEDIA));
+                        crate::now_playing::set_player(media.commands.clone());
+                        media
                     }
                 },
                 has_media: false,
@@ -1273,6 +1275,7 @@ impl Notch {
         let mut changed = false;
         while let Ok(s) = self.media.snapshots.try_recv() {
             changed = true;
+            crate::now_playing::publish(&s);
             self.has_media = s.has_media;
             self.title = s.title;
             self.artist = s.artist;

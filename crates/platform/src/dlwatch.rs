@@ -1,4 +1,6 @@
-use azr_core::notch::download::{steam_libraries, steam_progress, vdf_value, Download, Source};
+use azr_core::notch::download::{
+    steam_libraries, steam_progress, store_read_due, vdf_value, Download, Source,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -86,13 +88,6 @@ mod store {
                     }
                     let Some(item) = own(ip) else { continue };
                     let it = item.as_raw();
-                    let mut hs: *mut c_void = std::ptr::null_mut();
-                    let key = if slot::<GetStr>(it, 6)(it, &mut hs).is_ok() && !hs.is_null() {
-                        let h: HSTRING = std::mem::transmute(hs);
-                        h.to_string()
-                    } else {
-                        format!("item{i}")
-                    };
                     let mut sp: *mut c_void = std::ptr::null_mut();
                     if slot::<GetPtr>(it, 10)(it, &mut sp).is_err() {
                         continue;
@@ -101,6 +96,18 @@ mod store {
                     let s = status.as_raw();
                     let (mut state, mut bytes, mut pct) = (0i32, 0u64, 0f64);
                     let _ = slot::<GetI32>(s, 6)(s, &mut state);
+                    // The Store keeps dozens of old entries, and every answer
+                    // comes from another process: read on only for those in use.
+                    if !is_active(state) && state != COMPLETED {
+                        continue;
+                    }
+                    let mut hs: *mut c_void = std::ptr::null_mut();
+                    let key = if slot::<GetStr>(it, 6)(it, &mut hs).is_ok() && !hs.is_null() {
+                        let h: HSTRING = std::mem::transmute(hs);
+                        h.to_string()
+                    } else {
+                        format!("item{i}")
+                    };
                     let _ = slot::<GetU64>(s, 8)(s, &mut bytes);
                     let _ = slot::<GetF64>(s, 9)(s, &mut pct);
                     out.push(Item {
@@ -358,13 +365,23 @@ pub fn spawn(notify: impl Fn() + Send + 'static) -> Watch {
         let mut prev: HashMap<String, Download> = HashMap::new();
         let mut last = Snapshot::default();
         let mut tick = 0u64;
+        let mut store_skips = 0u32;
         loop {
             std::thread::sleep(Duration::from_millis(1000));
             tick += 1;
             let mut active: Vec<(String, Download)> = Vec::new();
             let mut finished: Option<Download> = None;
 
-            let store_items = store.as_ref().map(|m| m.items()).unwrap_or_default();
+            let mut store_items = Vec::new();
+            if let Some(m) = &store {
+                let downloading = prev.keys().any(|k| k.starts_with("store:"));
+                if store_read_due(downloading, store_skips) {
+                    store_items = m.items();
+                    store_skips = 0;
+                } else {
+                    store_skips += 1;
+                }
+            }
             for it in &store_items {
                 if store::is_active(it.state) {
                     let d = Download {

@@ -1,4 +1,4 @@
-use azr_core::winrect::{keep_title_bar_reachable, shift, unshift, workspace_offset};
+use azr_core::winrect::{shift, unshift, way_back, workspace_offset};
 use std::path::Path;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
@@ -227,6 +227,18 @@ fn staircase_bar(size: (i32, i32)) -> i32 {
 }
 
 fn move_to_parked_spot(w: HWND, size: (i32, i32)) {
+    let (l, t, r, b) = pick_parked_spot(w, size);
+    unsafe {
+        // Keep the app's current Z-order while moving it off-screen. This is
+        // how upstream keeps Chromium and other GPU apps painting for WGC.
+        // Outside PARK_LOCK: a hung app must not hold the lock (and through
+        // repark, the UI thread) while Windows waits for it.
+        let _ = SetWindowPos(w, None, l, t, r - l, b - t, SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+}
+
+/// The staircase step a window will be parked at (reserved for 1 s).
+fn pick_parked_spot(w: HWND, size: (i32, i32)) -> Ltrb {
     // Each parked window keeps its own pixel: stacked on one corner, the lower
     // ones stop painting. The window being parked is not parked yet, so it
     // never counts itself.
@@ -245,13 +257,7 @@ fn move_to_parked_spot(w: HWND, size: (i32, i32)) {
     recent.push((w.0 as isize, (l, t, r, b), std::time::Instant::now()));
     drop(recent);
     drop(_guard);
-    unsafe {
-        // Keep the app's current Z-order while moving it off-screen. This is
-        // how upstream keeps Chromium and other GPU apps painting for WGC.
-        // Outside PARK_LOCK: a hung app must not hold the lock (and through
-        // repark, the UI thread) while Windows waits for it.
-        let _ = SetWindowPos(w, None, l, t, r - l, b - t, SWP_NOACTIVATE | SWP_NOZORDER);
-    }
+    (l, t, r, b)
 }
 
 /// Puts a parked window back off-screen when something (a game's display mode,
@@ -522,7 +528,7 @@ pub fn unpark(p: &Parked) {
             return;
         }
         let rect = match areas_of_rect(p.rect) {
-            Some((work, _)) => keep_title_bar_reachable(p.rect, work),
+            Some((work, _)) => way_back(p.rect, work),
             None => p.rect,
         };
         crate::log::line(
@@ -575,7 +581,7 @@ pub fn unpark_minimized(p: &Parked) {
             return;
         }
         let rect = match areas_of_rect(p.rect) {
-            Some((work, _)) => keep_title_bar_reachable(p.rect, work),
+            Some((work, _)) => way_back(p.rect, work),
             None => p.rect,
         };
         crate::log::line(
@@ -701,7 +707,8 @@ mod tests {
 
     #[test]
     fn park_file_keeps_the_app_and_still_reads_old_lines() {
-        let path = std::env::temp_dir().join("azr_park_roundtrip_test.txt");
+        let path =
+            std::env::temp_dir().join(format!("azr_park_roundtrip_{}.txt", std::process::id()));
         let p = Parked {
             hwnd: 77,
             rect: (10, 20, 300, 400),

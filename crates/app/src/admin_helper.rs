@@ -1,12 +1,14 @@
 //! Admin helper: while a program running as administrator (Garena games) is
 //! in front, Windows lets Azr hear no keys and move none of its windows. A
 //! second copy of azr.exe, started as administrator through a scheduled task,
-//! brings such windows back when they are picked in Azr's switcher.
+//! brings such windows back when they are picked in Azr's switcher. That copy
+//! lives in Program Files, where only an administrator can replace it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use azr_platform::log;
+use azr_core::admin_helper::{next_step, Step};
 use azr_platform::wins::{elevation, focus};
+use azr_platform::{admin_task, launch, log, startup};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -15,6 +17,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Command-line switch that turns azr.exe into the helper.
 pub const ARG: &str = "--admin-helper";
+/// Elevated copy of Azr that installs the helper: `--admin-setup DOMAIN\user`.
+pub const SETUP_ARG: &str = "--admin-setup";
+/// Uninstaller: take the helper and its task away again.
+pub const REMOVE_ARG: &str = "--admin-remove";
 const CLASS: windows::core::PCWSTR = w!("AzrAdminHelper");
 /// Azr -> helper: bring this window (wParam) to the front.
 const WM_FRONT: u32 = WM_APP + 1;
@@ -32,11 +38,20 @@ fn helper_window() -> HWND {
 
 // ---------- the helper process ----------
 
-/// Runs the helper until Azr goes away.
+/// Runs the helper until Azr goes away. Changing what this process does?
+/// Raise `VERSION` in `azr_core::admin_helper`, or installed helpers stay old.
 pub fn run_helper() {
     if !elevation::current_is_elevated() {
+        log::init(crate::paths::log());
         log::line("admin", "helper not elevated, exiting");
         return;
+    }
+    // A task from an older Azr still starts azr.exe in Azr's own folder.
+    if !admin_task::is_installed_helper() {
+        return;
+    }
+    if let Some(path) = admin_task::log() {
+        log::init(path);
     }
     unsafe {
         let Ok(_one) = CreateMutexW(None, true, w!("Local\\AzrHA-AdminHelper")) else {
@@ -118,37 +133,117 @@ unsafe extern "system" fn helper_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     LRESULT(0)
 }
 
+// ---------- installing and removing it (elevated, after one prompt) ----------
+
+pub fn run_setup(user: Option<String>) -> bool {
+    elevation::current_is_elevated() && user.is_some_and(|user| admin_task::install(&user, ARG))
+}
+
+pub fn run_remove() -> bool {
+    if elevation::current_is_elevated() {
+        return admin_task::remove();
+    }
+    !admin_task::leftovers() || elevated_self(REMOVE_ARG)
+}
+
+fn elevated_self(params: &str) -> bool {
+    std::env::current_exe()
+        .is_ok_and(|exe| launch::run_elevated_and_wait(&exe.display().to_string(), params))
+}
+
 // ---------- Azr's side ----------
 
 static STARTING: AtomicBool = AtomicBool::new(false);
 /// The admin prompt is shown at most once per run: a "No" is not asked again.
 static ASKED: AtomicBool = AtomicBool::new(false);
+/// Looked at the installed helper once: a helper left running by an older Azr
+/// must not hide that its task still points at the writable folder.
+static CHECKED: AtomicBool = AtomicBool::new(false);
 
-/// Start the helper when Azr's Alt+Tab switcher is enabled and it is not running yet.
-/// The first time, registers its task (Windows asks for admin once).
-pub fn ensure_running() {
-    if !helper_window().0.is_null() {
+/// Follow the "Azr's Alt+Tab" setting: on, install (Windows asks for admin
+/// once) and start the helper; off, stop it.
+pub fn sync() {
+    let on = wanted();
+    if !on {
+        stop();
+    }
+    if CHECKED.load(Ordering::Acquire) && (!on || !helper_window().0.is_null()) {
         return;
     }
     if STARTING.swap(true, Ordering::AcqRel) {
         return;
     }
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("azr-admin-start".into())
         .spawn(|| {
-            use azr_platform::startup;
-            let ready = startup::admin_task_exists()
-                || (!ASKED.swap(true, Ordering::AcqRel)
-                    && std::env::current_exe()
-                        .is_ok_and(|exe| startup::create_admin_task(&exe, ARG)));
-            let ran = ready && startup::run_admin_task();
-            log::line("admin", &format!("start task ready={ready} ran={ran}"));
+            // The setting may change while Windows is asking: follow it.
+            loop {
+                let on = wanted();
+                apply(on);
+                if on == wanted() {
+                    break;
+                }
+            }
+            CHECKED.store(true, Ordering::Release);
             STARTING.store(false, Ordering::Release);
         });
+    if spawned.is_err() {
+        STARTING.store(false, Ordering::Release);
+    }
+}
+
+fn wanted() -> bool {
+    crate::prefs::get().overview_alt_tab
+}
+
+fn apply(on: bool) {
+    let (file, task) = admin_task::state();
+    let step = next_step(on, file, task, ASKED.load(Ordering::Acquire));
+    let ok = match step {
+        Step::Start => start(),
+        Step::Install => {
+            ASKED.store(true, Ordering::Release);
+            let installed = elevated_self(&format!("{SETUP_ARG} \"{}\"", startup::user()));
+            if installed {
+                // The one running now came from the old place.
+                stop();
+                wait_for_helper(false);
+            }
+            installed && wanted() && start()
+        }
+        Step::Remove => {
+            ASKED.store(true, Ordering::Release);
+            elevated_self(REMOVE_ARG)
+        }
+        Step::Nothing => {
+            if !on {
+                stop();
+            }
+            return;
+        }
+    };
+    log::line("admin", &format!("helper {step:?} task={task:?} ok={ok}"));
+}
+
+/// Windows ignores a start while the previous helper is still closing, so try
+/// again until its window is there.
+fn start() -> bool {
+    (0..3).any(|_| !helper_window().0.is_null() || (admin_task::run() && wait_for_helper(true)))
+}
+
+/// Waits up to 3 s for the helper to appear (`true`) or go away (`false`).
+fn wait_for_helper(running: bool) -> bool {
+    (0..30).any(|_| {
+        let there = !helper_window().0.is_null();
+        if there != running {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        there == running
+    })
 }
 
 /// Setting turned off: stop the helper.
-pub fn stop() {
+fn stop() {
     let helper = helper_window();
     if !helper.0.is_null() {
         unsafe {

@@ -1,10 +1,13 @@
 use crate::dock::menu::{Item as MItem, Menu, MENU_CLOSE, MENU_PICK};
+use crate::now_playing;
 use crate::popup::{pointer_work_area, Popup};
 use crate::{motion, paths, prefs, services};
 use azr_core::controls::{self, Category, CcLook, Kind, Placed, Size};
+use azr_core::glass_theme::{self, Part};
+use azr_core::now_playing::Track;
 use azr_core::symbols::{self, Sym};
 use azr_platform::icons::Bitmap;
-use azr_platform::media::{self, ArtUpdate, Command};
+use azr_platform::media::{self, Command};
 use azr_platform::radio::{self, Cmd as RadioCmd, Kind as RK};
 use azr_platform::text::{measure, render, render_icon, Style};
 use azr_platform::{audio, brightness, keys, launch};
@@ -46,6 +49,8 @@ fn pxy(lp: LPARAM) -> (f32, f32) {
 const WM_RADIO: u32 = WM_APP + 131;
 const BTN_DISC: u8 = 20;
 const WM_MEDIA: u32 = WM_APP + 132;
+/// Worker -> UI: connected screens and the mode in use, for Win+P.
+const WM_SCREENS: u32 = WM_APP + 138;
 const WM_PRIVACY: u32 = WM_APP + 134;
 const WM_ENERGY_SAVER: u32 = WM_APP + 136;
 
@@ -63,6 +68,21 @@ fn r_sep_visible(cy: f32, gh: f32, dpi: f32) -> bool {
 
 fn hit(r: Rect, x: f32, y: f32) -> bool {
     x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
+}
+
+/// Azr is set to its dark look (the Dark Mode tile and switch).
+pub(crate) fn dark_on() -> bool {
+    prefs::look(prefs::Role::Dark).dark && prefs::get().theme == azr_core::settings::Theme::Dark
+}
+
+pub(crate) fn toggle_dark() {
+    prefs::update(|s| {
+        s.theme = if s.theme == azr_core::settings::Theme::Dark {
+            azr_core::settings::Theme::Light
+        } else {
+            azr_core::settings::Theme::Dark
+        }
+    });
 }
 
 fn sound_tile_opens_mixer(kind: Kind) -> bool {
@@ -185,7 +205,7 @@ struct Cc {
     bt: Option<bool>,
     ssid: Option<String>,
     media: Option<media::Media>,
-    track: Option<(String, String, bool, bool)>,
+    track: Track,
     art: Option<Bitmap>,
     cache: HashMap<String, (CompositionDrawingSurface, i32, i32)>,
     top: i32,
@@ -199,6 +219,9 @@ struct Cc {
 
 const T_CLOSE: usize = 1;
 const T_REMOVE: usize = 3;
+const T_PREPARE: usize = 4;
+/// Past the opening animation.
+const PREPARE_MS: u32 = 600;
 
 thread_local! {
     static CC: RefCell<Option<Cc>> = const { RefCell::new(None) };
@@ -237,6 +260,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
             None,
         )?;
         services::listen(hwnd);
+        crate::focus_mode::init(hwnd);
         let (layout, sizes) =
             controls::from_text_sized(&std::fs::read_to_string(layout_file()).unwrap_or_default());
         CC.with(|c| {
@@ -260,7 +284,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 bt: None,
                 ssid: None,
                 media: None,
-                track: None,
+                track: Track::default(),
                 art: None,
                 cache: HashMap::new(),
                 top: 30,
@@ -284,6 +308,7 @@ pub fn toggle(top: i32) {
     if open {
         close();
     } else {
+        crate::cc_page::close(false);
         with(|c| {
             c.finish_close();
             c.open(top)
@@ -296,6 +321,7 @@ pub fn open_sound(top: i32) {
     if is_open() {
         close();
     }
+    crate::cc_page::close(false);
     with(|c| {
         c.finish_close();
         c.open(top);
@@ -307,6 +333,46 @@ pub fn open_sound(top: i32) {
             c.finish_close();
         }
     });
+}
+
+/// Win+P: asks Windows about the screens off the UI thread, then shows the
+/// panel. Pressed again while it is up, the highlight moves down.
+pub fn open_projection(top: i32) {
+    if crate::cc_page::next_projection(1) {
+        return;
+    }
+    let Some(ctl) = with(|c| c.ctl.0 as isize) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let s = azr_platform::projection::screens();
+        let mode = s
+            .mode
+            .and_then(|m| azr_core::projection::MODES.iter().position(|x| *x == m))
+            .map_or(0, |i| i + 1);
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(ctl as *mut _)),
+                WM_SCREENS,
+                WPARAM(s.connected << 8 | mode),
+                LPARAM(top as isize),
+            );
+        }
+    });
+}
+
+fn show_projection(screens: azr_core::projection::Screens, top: i32) {
+    if crate::cc_page::next_projection(1) {
+        return;
+    }
+    let comp = with(|c| {
+        c.finish_close();
+        c.comp.clone()
+    });
+    if let Some(comp) = comp {
+        let dpi = crate::display::for_pointer(0).dpi() * prefs::ui_scale();
+        crate::cc_page::show_projection(&comp, pointer_work_area(), top, dpi, screens);
+    }
 }
 
 pub fn is_open() -> bool {
@@ -401,11 +467,7 @@ impl Cc {
         } else if let Some(radios) = &self.radios {
             let _ = radios.commands.send(RadioCmd::Refresh);
         }
-        if self.media.is_none() && self.layout.contains(&Kind::NowPlaying) {
-            self.media = Some(media::spawn(move || unsafe {
-                let _ = PostMessageW(Some(HWND(ctl as *mut _)), WM_MEDIA, WPARAM(0), LPARAM(0));
-            }));
-        }
+        self.follow_music();
         self.intro = true;
         self.build();
         self.intro = false;
@@ -422,6 +484,8 @@ impl Cc {
             let _ = p.popup.root().SetOpacity(0.0);
             p.popup.show();
             p.popup.raise();
+            let inset = (8.0 * p.dpi).round() as i32;
+            crate::panel_shadow::show(&self.comp, p.popup.hwnd, inset, 22.0 * p.dpi, p.dpi);
         }
         self.start_intro();
         if self.panel.is_some() && std::env::var_os("AZR_UI_TIMINGS").is_some() {
@@ -434,6 +498,32 @@ impl Cc {
             );
         }
         self.refresh_privacy();
+        if prefs::get().cc_pages {
+            unsafe {
+                SetTimer(Some(self.ctl), T_PREPARE, PREPARE_MS, None);
+            }
+        }
+    }
+
+    /// Shows the island's song at once. Only without an island does the panel
+    /// listen to Windows by itself.
+    fn follow_music(&mut self) {
+        if !self.layout.contains(&Kind::NowPlaying) {
+            return;
+        }
+        now_playing::listen(self.ctl, WM_MEDIA);
+        self.take_song();
+        if self.media.is_none() && !now_playing::has_player() {
+            let ctl = self.ctl.0 as isize;
+            self.media = Some(media::spawn(move || unsafe {
+                let _ = PostMessageW(Some(HWND(ctl as *mut _)), WM_MEDIA, WPARAM(0), LPARAM(0));
+            }));
+        }
+    }
+
+    fn take_song(&mut self) {
+        let now = now_playing::current();
+        (self.track, self.art) = (now.track, now.cover);
     }
 
     fn refresh_privacy(&mut self) {
@@ -514,6 +604,7 @@ impl Cc {
             }
         }
         let Some(p) = self.panel.as_ref() else { return };
+        crate::panel_shadow::fade(p.popup.hwnd);
         if motion::pop_out(
             &self.comp,
             p.popup.root(),
@@ -559,6 +650,7 @@ impl Cc {
         self.edit = false;
         if let Some(p) = self.panel.take() {
             let h = p.popup.hwnd;
+            crate::panel_shadow::hide(h);
             azr_platform::input::end_dismiss_for(h.0 as isize, WM_CLOSE_CC);
             drop(p);
             unsafe {
@@ -567,8 +659,10 @@ impl Cc {
             self.cache.clear();
             // Hidden panel keeps no worker threads, album art or GPU helper; open() rebuilds them.
             self.radios = None;
-            self.media = None;
-            self.track = None;
+            if self.media.take().is_some() {
+                now_playing::forget();
+            }
+            self.track = Track::default();
             self.art = None;
             self.gfx = None;
             crate::widgets::set_control_center_area(None);
@@ -857,12 +951,25 @@ impl Cc {
     }
 
     fn glass(&self, parent: &ContainerVisual, r: Rect, radius: f32) -> Option<GlassPanel> {
-        let mut look = prefs::look(prefs::Role::Dark);
-        cc_look::tile_look(&mut look, prefs::get().cc_style);
-        // Crystal: dark enough to read over any app (`core::settings::control_center_panel`).
-        let look = azr_core::settings::control_center_panel(look, prefs::get().dock_material);
+        let s = prefs::get();
+        let look = glass_theme::look(s.glass_theme, Part::Tile, None).unwrap_or_else(|| {
+            let mut look = prefs::look(prefs::Role::Dark);
+            cc_look::tile_look(&mut look, s.cc_style);
+            // Crystal: dark enough to read over any app (`core::settings::control_center_panel`).
+            azr_core::settings::control_center_panel(look, s.dock_material)
+        });
+        self.glass_with(parent, r, radius, &look)
+    }
+
+    fn glass_with(
+        &self,
+        parent: &ContainerVisual,
+        r: Rect,
+        radius: f32,
+        look: &azr_core::settings::Look,
+    ) -> Option<GlassPanel> {
         let base = GlassParams::dark((r.2, r.3), radius);
-        let p = GlassPanel::new(&self.comp, parent, prefs::apply(base, &look)).ok()?;
+        let p = GlassPanel::new(&self.comp, parent, prefs::apply(base, look)).ok()?;
         let _ = p.set_rect(r.0, r.1, r.2, r.3);
         let _ = p.set_radius(radius);
         Some(p)
@@ -874,10 +981,8 @@ impl Cc {
             Kind::Wifi => self.wifi == Some(true),
             Kind::Bluetooth => self.bt == Some(true),
             Kind::Stage => prefs::get().stage,
-            Kind::DarkMode => {
-                prefs::look(prefs::Role::Dark).dark
-                    && prefs::get().theme == azr_core::settings::Theme::Dark
-            }
+            Kind::DarkMode => dark_on(),
+            Kind::Focus => prefs::get().cc_pages && crate::focus_mode::on(),
             _ => false,
         }
     }
@@ -897,6 +1002,7 @@ impl Cc {
                 Some(false) => off.to_string(),
                 _ => "-".to_string(),
             },
+            Kind::Share if prefs::get().cc_pages => prefs::tr("To your phone").to_string(),
             Kind::Hotspot | Kind::Share => prefs::tr("Open Settings").to_string(),
             Kind::Battery => match azr_platform::sys::battery() {
                 Some((p, ch)) => format!("{p}%{}", if ch { " \u{26A1}" } else { "" }),
@@ -910,6 +1016,18 @@ impl Cc {
                 off
             }
             .to_string(),
+            Kind::Focus if prefs::get().cc_pages => {
+                if crate::focus_mode::failed() {
+                    prefs::tr("Unavailable").to_string()
+                } else if !crate::focus_mode::on() {
+                    off.to_string()
+                } else {
+                    match crate::focus_mode::ends_at() {
+                        Some(t) => format!("{} {t}", prefs::tr("Until")),
+                        None => on.to_string(),
+                    }
+                }
+            }
             Kind::Focus => prefs::tr("Focus").to_string(),
             _ => String::new(),
         }
@@ -930,6 +1048,9 @@ impl Cc {
             G: a[2],
             B: a[3],
         };
+        if let Some(look) = prefs::theme_panel() {
+            return self.glass_with(parent, r, radius, &look);
+        }
         let _ = self.rrect(parent, r, radius, c(cl.border));
         let i = dpi.max(1.0);
         let inner = (r.0 + i, r.1 + i, r.2 - 2.0 * i, r.3 - 2.0 * i);
@@ -942,7 +1063,7 @@ impl Cc {
 
     fn build(&mut self) {
         let work = self.work;
-        let style = prefs::get().cc_style;
+        let style = prefs::get().control_center_style();
         let cl = cc_look::current();
         if cc_look::activate(style) {
             self.cache.clear();
@@ -1009,6 +1130,9 @@ impl Cc {
         let x = azr_core::controls::popup_x(work.left, work.right, width, m as i32, dpi);
         let y = (work.top + self.top + (6.0 * dpi - m).round() as i32)
             .clamp(work.top, (work.bottom - height).max(work.top));
+        if !popup.is_visible() {
+            prefs::sense_behind(x, y, width, height);
+        }
         let _ = popup.set_rect(x, y, width, height);
         let _ = popup.panel.set_rect(0.0, 0.0, 0.0, 0.0);
         let _ = popup.content.SetOffset(Vector3 {
@@ -1565,7 +1689,12 @@ impl Cc {
                 }
             }
             Kind::NowPlaying => {
-                let (title, artist, has, playing) = self.track.clone().unwrap_or_default();
+                let Track {
+                    title,
+                    artist,
+                    has_media: has,
+                    playing,
+                } = self.track.clone();
                 let pad = 14.0 * dpi;
                 let play = if playing { Sym::Pause } else { Sym::Play };
                 if !has {
@@ -2532,6 +2661,26 @@ impl Cc {
             }
         };
         let small = m.placed.w == 1 && m.placed.h == 1;
+        let area = if small || btn == Some(BTN_DISC) {
+            controls::Area::Icon
+        } else {
+            controls::Area::Name
+        };
+        match controls::tap(kind, area, prefs::get().cc_pages) {
+            controls::Tap::Toggle => return crate::focus_mode::toggle(),
+            controls::Tap::Open(page) => {
+                let (comp, work, top, dpi) = (self.comp.clone(), self.work, self.top, p.dpi);
+                if crate::cc_page::show(&comp, work, top, dpi, page) {
+                    // Destroying the covered panel waits for the next message.
+                    self.closing = true;
+                    unsafe {
+                        SetTimer(Some(self.ctl), T_CLOSE, 1, None);
+                    }
+                }
+                return;
+            }
+            controls::Tap::AsBefore => {}
+        }
         match kind {
             Kind::Wifi | Kind::Bluetooth if !small && btn != Some(BTN_DISC) => {
                 self.pick_up = Some(i)
@@ -2539,12 +2688,20 @@ impl Cc {
             Kind::Wifi => send(RadioCmd::Set(RK::Wifi, !(self.wifi == Some(true))), self),
             Kind::Bluetooth => send(RadioCmd::Set(RK::Bluetooth, !(self.bt == Some(true))), self),
             Kind::NowPlaying => {
-                if let (Some(b), Some(md)) = (btn, &self.media) {
-                    let _ = md.commands.send(match b {
+                if let Some(b) = btn {
+                    let command = match b {
                         0 => Command::Prev,
                         1 => Command::PlayPause,
                         _ => Command::Next,
-                    });
+                    };
+                    match &self.media {
+                        Some(own) => {
+                            let _ = own.commands.send(command);
+                        }
+                        None => {
+                            now_playing::send(command);
+                        }
+                    }
                 }
             }
             Kind::Stage => {
@@ -2552,13 +2709,7 @@ impl Cc {
                 self.build();
             }
             Kind::DarkMode => {
-                prefs::update(|s| {
-                    s.theme = if s.theme == azr_core::settings::Theme::Dark {
-                        azr_core::settings::Theme::Light
-                    } else {
-                        azr_core::settings::Theme::Dark
-                    }
-                });
+                toggle_dark();
                 self.build();
             }
             Kind::Display | Kind::Sound => {
@@ -2660,12 +2811,7 @@ impl Cc {
         if !self.layout.contains(&kind) {
             let from = self.origins();
             self.layout.push(kind);
-            if kind == Kind::NowPlaying && self.media.is_none() {
-                let ctl = self.ctl.0 as isize;
-                self.media = Some(media::spawn(move || unsafe {
-                    let _ = PostMessageW(Some(HWND(ctl as *mut _)), WM_MEDIA, WPARAM(0), LPARAM(0));
-                }));
-            }
+            self.follow_music();
             self.build_flip(from, Some(kind), None);
             self.refresh_gallery();
         }
@@ -2690,7 +2836,7 @@ impl Cc {
         let Some(p) = self.panel.as_ref() else { return };
         let (x, y, w, h, dpi) = gallery_rect(self.work, p.popup.rect, p.dpi);
         let base = GlassParams::dark((10.0, 10.0), 26.0 * dpi);
-        let look = prefs::look(prefs::Role::Dark);
+        let look = prefs::theme_panel().unwrap_or_else(|| prefs::look(prefs::Role::Dark));
         let Ok(mut popup) = Popup::new_with(
             &self.comp,
             w!("AzrCcGallery"),
@@ -3252,36 +3398,65 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_MEDIA => {
             with(|c| {
-                let mut changed = false;
-                if let Some(m) = &c.media {
-                    while let Ok(s) = m.snapshots.try_recv() {
-                        let track = (s.title, s.artist, s.has_media, s.playing);
-                        changed |= c.track.as_ref() != Some(&track);
-                        c.track = Some(track);
-                        match s.art {
-                            ArtUpdate::New(b) => {
-                                c.art = Some(b);
-                                changed = true;
-                            }
-                            ArtUpdate::None => {
-                                changed |= c.art.take().is_some();
-                            }
-                            ArtUpdate::Unchanged => {}
-                        }
+                // Without an island: hand the news over, it comes back as one more WM_MEDIA.
+                let mut handed = false;
+                if let Some(own) = &c.media {
+                    while let Ok(s) = own.snapshots.try_recv() {
+                        now_playing::publish(&s);
+                        handed = true;
                     }
                 }
-                if changed && c.panel.is_some() && !c.edit && !c.closing {
+                if handed || c.panel.is_none() {
+                    return;
+                }
+                c.take_song();
+                if !c.edit && !c.closing {
                     c.build();
                 }
             });
+            LRESULT(0)
+        }
+        WM_SCREENS => {
+            show_projection(
+                azr_core::projection::Screens {
+                    connected: wp.0 >> 8,
+                    mode: azr_core::projection::MODES
+                        .get((wp.0 & 0xFF).wrapping_sub(1))
+                        .copied(),
+                },
+                lp.0 as i32,
+            );
             LRESULT(0)
         }
         services::WM_VOLUME | services::WM_BRIGHT => {
             with(|c| c.update_values());
             LRESULT(0)
         }
+        crate::focus_mode::WM_FOCUS => {
+            crate::focus_mode::answered(wp.0 != 0);
+            with(|c| {
+                if c.panel.is_some() && !c.edit && !c.closing {
+                    c.build();
+                }
+            });
+            crate::cc_page::refresh();
+            crate::clock_page::refresh();
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == crate::focus_mode::TIMER => {
+            crate::focus_mode::check();
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == T_CLOSE => {
             with(|c| c.finish_close());
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == T_PREPARE => {
+            let _ = KillTimer(Some(hwnd), T_PREPARE);
+            let open = with(|c| c.panel.as_ref().map(|p| (c.comp.clone(), p.dpi))).flatten();
+            if let Some((comp, dpi)) = open {
+                crate::cc_page::prepare(&comp, dpi);
+            }
             LRESULT(0)
         }
         WM_TIMER if wp.0 == T_REMOVE => {

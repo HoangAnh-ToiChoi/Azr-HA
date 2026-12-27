@@ -105,6 +105,16 @@ fn choose_icon_face(
     candidates.into_iter().find(|face| supports(face))
 }
 
+/// A face with every glyph of `text`, without remembering the text.
+pub fn face_for_private(text: &str) -> &'static str {
+    let preferred = text_face();
+    if supports_glyphs(preferred, text) {
+        return preferred;
+    }
+    let (inter, segoe_variable) = text_font_availability();
+    choose_text_face(inter, segoe_variable, |face| supports_glyphs(face, text))
+}
+
 fn text_face_for(text: &str) -> &'static str {
     static CACHE: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<String, &'static str>>,
@@ -118,13 +128,7 @@ fn text_face_for(text: &str) -> &'static str {
     {
         return face;
     }
-    let preferred = text_face();
-    let face = if supports_glyphs(preferred, text) {
-        preferred
-    } else {
-        let (inter, segoe_variable) = text_font_availability();
-        choose_text_face(inter, segoe_variable, |face| supports_glyphs(face, text))
-    };
+    let face = face_for_private(text);
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= 1024 {
         cache.clear();

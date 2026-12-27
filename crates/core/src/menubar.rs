@@ -62,6 +62,15 @@ pub fn hit(placed: &[Placed], x: f32) -> Option<u32> {
         .map(|p| p.id)
 }
 
+/// How often the bar and the Dock look again (every 35 ms) for a new app's name.
+const NAME_TRIES: u32 = 6;
+
+/// Whether the bar (or the Dock) keeps what it shows a moment longer: reading a new app's
+/// name takes 15-30 ms, and a worker is already on it.
+pub fn waits_for_name(known: bool, tries: u32) -> bool {
+    !known && tries < NAME_TRIES
+}
+
 pub fn bar_height(dpi: f32, notch_height_dp: Option<f32>) -> f32 {
     (notch_height_dp.unwrap_or(26.0) * dpi).round()
 }
@@ -85,6 +94,21 @@ pub fn tray_menu_metrics() -> TrayMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_a_new_app_does_not_freeze_the_bar_to_read_its_name() {
+        assert!(waits_for_name(false, 0));
+        assert!(!waits_for_name(true, 0), "a known app shows at once");
+    }
+
+    #[test]
+    fn the_bar_reads_the_name_itself_when_the_worker_never_answers() {
+        let tries = (0..100).take_while(|t| waits_for_name(false, *t)).count();
+        assert!(
+            (1..=10).contains(&tries),
+            "at most about a third of a second"
+        );
+    }
 
     #[test]
     fn tray_menu_rows_have_room_to_breathe() {

@@ -26,3 +26,19 @@ Bản mới tệ hơn bản trước: tìm gốc (dòng `stall`/`span` trong log
 | 2026-12-18 16:10 | CS2 lech chuot (nha dai thanh menu) | 35.8 MB (đỉnh 66.3) | 0.67 % | 12 lần, lâu nhất 324 ms | menubar.render 232, observe_now 174, apply 172 | 1 phút |
 | 2026-12-18 16:24 | Dock het ket sau keo icon, nhan game som | 77.1 MB (đỉnh 79.5) | 3.87 % | 1 lần, lâu nhất 82 ms | menubar.render 247, observe_now 87, apply 85 | 1 phút |
 | 2026-12-18 16:33 | CS2 chinh cua so ve khit man hinh | 66.9 MB (đỉnh 76.8) | 0.61 % | 3 lần, lâu nhất 93 ms | menubar.render 252, observe_now 246, apply.loop 243 | 2 phút |
+| 2026-12-18 17:04 | Buoc thoat tat sach app chay ngam | 68.7 MB (đỉnh 69.5) | 0.41 % | 2 lần, lâu nhất 81 ms | menubar.render 233, observe_now 190, apply 188 | 1 phút |
+| 2026-12-23 08:56 | Mot thanh am luong, do UniKey nhe, Dock het khung khi mo app | 73.3 MB (đỉnh 73.3) | 0.38 % | 3 lần, lâu nhất 79 ms | menubar.render 272, observe_now 232, apply.loop 227 | 3 phút |
+| 2026-12-25 15:59 | Nut X xoa tat ca, het khung khi mo app moi | 70.0 MB (đỉnh 70.1) | 0.26 % | 3 lần, lâu nhất 91 ms | observe_now 268, apply.loop 266, apply 266 | 5 phút |
+| 2026-12-25 16:16 | Win+A trang con: Tap trung, Chia se, Man hinh | 64.6 MB (đỉnh 64.6) | 0.13 % | 2 lần, lâu nhất 67 ms | observe_now 253, apply 251, apply.loop 250 | 2 phút |
+| 2026-12-25 16:59 | Win+P bam duoc 4 dong, o nhac chung nguon voi island | 63.6 MB (đỉnh 75.3) | 0.21 % | 4 lần, lâu nhất 88 ms | menubar.render 210, observe_now 207, apply 205 | 3 phút |
+| 2026-12-25 17:06 | Trang con va Win+P cung nen voi Win+A | 68.5 MB (đỉnh 69.2) | 0.11 % | 10 lần, lâu nhất 85 ms | observe_now 255, apply 253, apply.loop 252 | 2 phút |
+| 2026-12-25 17:25 | Wi-Fi cung nen Win+A, nhap mat khau trong Azr | 66.6 MB (đỉnh 94.1) | 0.23 % | 5 lần, lâu nhất 78 ms | observe_now 298, apply 296, apply.loop 295 | 5 phút |
+| 2026-12-25 17:48 | Nut Ket noi Wi-Fi moi | 67.8 MB (đỉnh 67.8) | 0.12 % | 6 lần, lâu nhất 66 ms | observe_now 233, apply.loop 231, apply 231 | 3 phút |
+| 2026-12-26 01:59 | ban phu admin trong Program Files | 65.9 MB (đỉnh 66.0) | 0.23 % | 2 lần, lâu nhất 84 ms | menubar.render 352, observe_now 333, apply 330 | 2 phút |
+| 2026-12-26 11:14 | 4 loi: vang cua so, vien goc trai, CS2, Dock admin | 65.0 MB (đỉnh 65.1) | 0.10 % | 3 lần, lâu nhất 83 ms | menubar.render 250, observe_now 78, apply.loop 76 | 5 phút |
+| 2026-12-27 21:12 | ba theme + dock 27/12 | 76.7 MB (đỉnh 65.6) | 0.57 % | 4 lần, lâu nhất 119 ms | observe_now 340, apply 337, apply.loop 336 | 1 phút |
+| 2026-12-27 22:01 | gop Dock macOS + thanh menu macOS | 29.5 MB (đỉnh 29.6) | 0.22 % | 10 lần, lâu nhất 131 ms | menubar.render 452, menubar.items 452, menubar.relayout 263 | 1 phút |
+| 2026-12-27 22:27 | gop Dock + het khung khi tat anh dong | 73.4 MB (đỉnh 73.4) | 0.57 % | 4 lần, lâu nhất 76 ms | menubar.render 227, observe_now 149, apply.loop 146 | 2 phút |
+| 2026-12-27 23:19 | Dock giu icon cu + doi ten app | 70.3 MB (đỉnh 82.1) | 0.33 % | 1 lần, lâu nhất 24 ms | menubar.render 302, menubar.shadow 184, observe_now 171 | 1 phút |
+| 2026-12-27 23:47 | sua Zalo ghim bi doi icon | 73.7 MB (đỉnh 73.7) | 0.77 % | 17 lần, lâu nhất 63 ms | menubar.render 427, menubar.shadow 271, observe_now 228 | 1 phút |
+| 2026-12-28 01:31 | sua van cua so, bang lich, icon Dock, giam CPU | 85.2 MB (đỉnh 85.2) | 0.18 % | 13 lần, lâu nhất 196 ms | menubar.render 453, menubar.shadow 284, menubar.items 167 | 4 phút |

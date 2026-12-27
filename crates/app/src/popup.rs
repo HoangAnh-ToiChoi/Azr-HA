@@ -118,6 +118,7 @@ impl Popup {
             X: w as f32,
             Y: h as f32,
         })?;
+        crate::panel_shadow::moved(self.hwnd);
         self.panel.set_rect(0.0, 0.0, w as f32, h as f32)
     }
 
@@ -293,7 +294,14 @@ impl Popup {
         &self.surface.root
     }
 
+    /// Scale of the screen the popup is on (1.0 = 96 dpi).
+    pub fn dpi(&self) -> f32 {
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd) };
+        dpi.max(96) as f32 / 96.0
+    }
+
     pub fn hide(&self) {
+        crate::panel_shadow::hide(self.hwnd);
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }

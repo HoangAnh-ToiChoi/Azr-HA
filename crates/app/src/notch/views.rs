@@ -1270,28 +1270,9 @@ fn compact_download(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
 }
 
 fn spin(p: &Painter, v: &SpriteVisual, n: f32, now_ms: i64) {
-    use windows::Foundation::TimeSpan;
-    use windows::UI::Composition::{AnimationIterationBehavior, CompositionEasingFunction};
-    use windows_core::{Interface, HSTRING};
-    const PERIOD: i64 = 1100;
-    let go = || -> windows_core::Result<()> {
-        let phase = (now_ms.rem_euclid(PERIOD)) as f32 / PERIOD as f32 * 360.0;
-        v.SetCenterPoint(Vector3 {
-            X: n / 2.0,
-            Y: n / 2.0,
-            Z: 0.0,
-        })?;
-        let lin: CompositionEasingFunction = p.comp.CreateLinearEasingFunction()?.cast()?;
-        let a = p.comp.CreateScalarKeyFrameAnimation()?;
-        a.InsertKeyFrame(0.0, phase)?;
-        a.InsertKeyFrameWithEasingFunction(1.0, phase + 360.0, &lin)?;
-        a.SetDuration(TimeSpan {
-            Duration: PERIOD * 10_000,
-        })?;
-        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-        v.StartAnimation(&HSTRING::from("RotationAngleInDegrees"), &a)
-    };
-    let _ = go();
+    let phase =
+        now_ms.rem_euclid(crate::motion::SPIN_MS) as f32 / crate::motion::SPIN_MS as f32 * 360.0;
+    let _ = crate::motion::spin(&p.comp, v, n, phase);
 }
 
 fn compact_charging(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {

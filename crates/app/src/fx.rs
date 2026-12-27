@@ -1,4 +1,5 @@
 use crate::prefs;
+use azr_core::window_picture;
 use azr_platform::wins::park;
 use azr_platform::wins::{enumerate, focus, snapshot, tracker};
 use azr_platform::{log, sys};
@@ -29,16 +30,19 @@ const T_RESTORE: usize = 4;
 static FX_HWND: AtomicIsize = AtomicIsize::new(0);
 const WM_CAPTURE_READY: u32 = WM_APP + 61;
 
-type CaptureResult = Arc<Mutex<Option<(isize, snapshot::Shot)>>>;
+type CaptureResult = Arc<Mutex<Option<(isize, snapshot::Shot, u64)>>>;
 
 #[derive(Clone)]
 struct Snap {
     hwnd: isize,
     rect: (i32, i32, i32, i32),
+    print: u64,
     surface: CompositionDrawingSurface,
 }
 
 struct Fx {
+    /// Pictures in a row that were the same as the one kept.
+    same_shots: u32,
     hwnd: HWND,
     comp: Compositor,
     gfx: Gfx,
@@ -169,6 +173,7 @@ pub fn init(host: &Host) -> windows_core::Result<()> {
                 genie: None,
                 pending_restore: None,
                 capture: Arc::default(),
+                same_shots: 0,
                 capture_pending: false,
                 shadow: None,
                 shadow_target: 0,
@@ -762,7 +767,10 @@ impl Fx {
             .name("Azr-window-preview".into())
             .spawn(move || {
                 let shot = snapshot::capture(h, 1).filter(|shot| !crate::stage::blank(&shot.bmp));
-                *result.lock().unwrap_or_else(|e| e.into_inner()) = shot.map(|shot| (h, shot));
+                *result.lock().unwrap_or_else(|e| e.into_inner()) = shot.map(|shot| {
+                    let print = window_picture::fingerprint(&shot.bmp.bgra);
+                    (h, shot, print)
+                });
                 unsafe {
                     let _ = PostMessageW(
                         Some(HWND(ctl as *mut _)),
@@ -782,10 +790,18 @@ impl Fx {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        let Some((h, shot)) = result else { return };
+        let Some((h, shot, print)) = result else {
+            return;
+        };
         if h != self.current || !capture_wanted() || !focus::is_alive(h) {
             return;
         }
+        let kept = self.snap.as_ref().map(|s| (s.hwnd, s.rect, s.print));
+        if window_picture::can_keep(kept, (h, shot.rect, print), self.same_shots) {
+            self.same_shots += 1;
+            return;
+        }
+        self.same_shots = 0;
         if let Ok(surface) = self
             .gfx
             .surface_from_bgra(shot.bmp.w, shot.bmp.h, &shot.bmp.bgra)
@@ -793,6 +809,7 @@ impl Fx {
             self.snap = Some(Snap {
                 hwnd: h,
                 rect: shot.rect,
+                print,
                 surface,
             });
         }

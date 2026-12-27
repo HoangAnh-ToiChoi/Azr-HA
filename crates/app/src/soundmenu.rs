@@ -1,22 +1,20 @@
+use crate::page_draw::{self, Paint};
 use crate::popup::Popup;
 use crate::{controlcenter as cc, motion, prefs, services};
-use azr_core::symbols::{self, Sym};
-use azr_platform::text::{render, Style};
+use azr_core::symbols::Sym;
 use azr_platform::{audio, icons};
 use azr_ui::gfx::Gfx;
-use azr_ui::glass::{GlassParams, Tier};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::UI::Color;
 use windows::UI::Composition::{
-    CompositionDrawingSurface, CompositionRoundedRectangleGeometry, CompositionStretch, Compositor,
-    ContainerVisual, SpriteVisual,
+    CompositionDrawingSurface, CompositionRoundedRectangleGeometry, Compositor, ContainerVisual,
+    SpriteVisual,
 };
-use windows_numerics::{Vector2, Vector3};
+use windows_numerics::Vector2;
 
 const WM_SOUND_CLOSE: u32 = WM_APP + 160;
 const WM_SOUND_UPDATE: u32 = WM_APP + 161;
@@ -36,37 +34,6 @@ fn content_height(rows: usize, row_height: f32, status_height: f32) -> f32 {
         } else {
             rows as f32 * row_height - ROW_GAP
         }
-}
-
-fn panel_top(monitor_top: i32, bar_height: i32, work_top: i32, work_bottom: i32) -> i32 {
-    monitor_top
-        .saturating_add(bar_height)
-        .clamp(work_top, (work_bottom - 1).max(work_top))
-}
-
-fn monitor_top(work: RECT) -> i32 {
-    use windows::Win32::Foundation::POINT;
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    };
-    unsafe {
-        let monitor = MonitorFromPoint(
-            POINT {
-                x: work.left,
-                y: work.top,
-            },
-            MONITOR_DEFAULTTONEAREST,
-        );
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(monitor, &mut info).as_bool() {
-            info.rcMonitor.top
-        } else {
-            work.top
-        }
-    }
 }
 
 fn hit(r: Rect, x: f32, y: f32) -> bool {
@@ -160,12 +127,9 @@ pub fn close(back_to_panel: bool) {
         azr_platform::input::end_dismiss_for(hwnd.0 as isize, WM_SOUND_CLOSE);
         s.mixer = None;
         services::unlisten(hwnd);
-        let center = Vector3 {
-            X: s.popup.rect.2 as f32 / 2.0,
-            Y: 0.0,
-            Z: 0.0,
-        };
-        if motion::pop_out(&s.comp, s.popup.root(), center, 0.92, motion::CC_CLOSE_MS).is_ok()
+        crate::panel_shadow::fade(hwnd);
+        let (center, small, _) = page_draw::motion_of(s.popup.rect.2 as f32, prefs::ui_scale());
+        if motion::pop_out(&s.comp, s.popup.root(), center, small, motion::CC_CLOSE_MS).is_ok()
             && unsafe { SetTimer(Some(hwnd), CLOSE_TIMER, motion::CC_CLOSE_MS + 20, None) } != 0
         {
             return Some((None, dragging));
@@ -258,50 +222,10 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
         s.icons.clear();
         s.scroll = 0.0;
         s.master = audio::latest();
-        let margin = (12.0 * dpi).ceil() as i32;
-        let side_gap = (azr_core::controls::POPUP_EDGE_GAP * dpi).round() as i32;
-        let y = panel_top(monitor_top(work), top, work.top, work.bottom);
-        s.height_limit = (work.bottom - y - margin).max(1);
-        s.scale = dpi
-            .min(
-                (work.right - work.left - side_gap * 2).max(1) as f32
-                    / azr_core::controls::QUICK_PANEL_WIDTH,
-            )
-            .min(s.height_limit as f32 / 315.0);
-        let width = (azr_core::controls::QUICK_PANEL_WIDTH * s.scale)
-            .round()
-            .max(1.0) as i32;
-        let height = (270.0 * s.scale).round().max(1.0) as i32;
-        let x = azr_core::controls::popup_x(work.left, work.right, width, 0, dpi);
-        let cond = azr_platform::sys::conditions();
-        let tier = if !cond.transparency || cond.battery_saver || cond.remote_session {
-            Tier::Solid
-        } else {
-            Tier::Full
-        };
-        let look = azr_core::settings::readable_panel(prefs::look(prefs::Role::Themed));
-        s.ink = azr_core::settings::panel_ink(look.dark);
-        s.dim_ink = azr_core::settings::panel_muted_ink(look.dark);
-        let mut glass = prefs::apply(
-            GlassParams::dark(
-                (width as f32, height as f32),
-                azr_core::controls::QUICK_PANEL_RADIUS * s.scale,
-            ),
-            &look,
-        );
-        if tier == Tier::Full {
-            glass.tint.A = glass.tint.A.max(azr_core::settings::READABLE_PANEL_ALPHA);
-            glass.blur_sigma = glass.blur_sigma.min(12.0);
-        }
-        let _ = s.popup.panel.set_params(glass);
-        let _ = s.popup.panel.set_tier(tier);
-        let _ = s
-            .popup
-            .panel
-            .set_radius(azr_core::controls::QUICK_PANEL_RADIUS * s.scale);
-        if s.popup.set_rect(x, y, width, height).is_err() {
+        let Some(f) = page_draw::place(&mut s.popup, work, top, dpi, (270.0, 315.0)) else {
             return false;
-        }
+        };
+        (s.scale, s.height_limit, s.ink, s.dim_ink) = (f.scale, f.height_limit, f.ink, f.dim_ink);
         let handle = hwnd.0 as isize;
         services::listen(hwnd);
         s.mixer = Some(audio::spawn_mixer(move || unsafe {
@@ -313,217 +237,33 @@ pub fn show(comp: &Compositor, work: RECT, top: i32, dpi: f32) -> bool {
             );
         }));
         s.render();
-        let _ = motion::pop_in(
-            &s.comp,
-            s.popup.root(),
-            Vector3 {
-                X: width as f32 / 2.0,
-                Y: 0.0,
-                Z: 0.0,
-            },
-            0.92,
-            1.02,
-            0,
-            motion::CC_OPEN_MS,
-        );
-        s.popup.show_active();
-        s.popup.raise();
-        let (_, _, width, height) = s.popup.rect;
-        azr_platform::input::begin_dismiss((x, y, x + width, y + height), handle, WM_SOUND_CLOSE);
+        page_draw::reveal(&s.comp, &s.popup, WM_SOUND_CLOSE);
         azr_platform::log::line("sound-mixer", "opened");
         true
     })
     .unwrap_or(false)
 }
 
+impl Paint for SoundMenu {
+    fn comp(&self) -> &Compositor {
+        &self.comp
+    }
+    fn gfx(&self) -> &Gfx {
+        &self.gfx
+    }
+    fn scale(&self) -> f32 {
+        self.scale
+    }
+    fn ink(&self) -> [u8; 3] {
+        self.ink
+    }
+}
+
 impl SoundMenu {
-    fn shape(
-        &self,
-        parent: &ContainerVisual,
-        r: Rect,
-        radius: f32,
-        alpha: u8,
-        rgb: [u8; 3],
-    ) -> Option<SpriteVisual> {
-        let v = self.comp.CreateSpriteVisual().ok()?;
-        let color = Color {
-            A: alpha,
-            R: rgb[0],
-            G: rgb[1],
-            B: rgb[2],
-        };
-        let brush = self.comp.CreateColorBrushWithColor(color).ok()?;
-        v.SetBrush(&brush).ok()?;
-        v.SetSize(Vector2 { X: r.2, Y: r.3 }).ok()?;
-        v.SetOffset(Vector3 {
-            X: r.0,
-            Y: r.1,
-            Z: 0.0,
-        })
-        .ok()?;
-        let geometry = self.comp.CreateRoundedRectangleGeometry().ok()?;
-        geometry.SetSize(Vector2 { X: r.2, Y: r.3 }).ok()?;
-        geometry
-            .SetCornerRadius(Vector2 {
-                X: radius,
-                Y: radius,
-            })
-            .ok()?;
-        let clip = self.comp.CreateGeometricClip().ok()?;
-        clip.SetGeometry(&geometry).ok()?;
-        v.SetClip(&clip).ok()?;
-        parent.Children().ok()?.InsertAtTop(&v).ok()?;
-        Some(v)
-    }
-
-    fn slider_fill(
-        &self,
-        parent: &ContainerVisual,
-        r: Rect,
-        radius: f32,
-    ) -> Option<(SpriteVisual, CompositionRoundedRectangleGeometry)> {
-        let v = self.comp.CreateSpriteVisual().ok()?;
-        v.SetBrush(
-            &self
-                .comp
-                .CreateColorBrushWithColor(Color {
-                    A: 240,
-                    R: self.ink[0],
-                    G: self.ink[1],
-                    B: self.ink[2],
-                })
-                .ok()?,
-        )
-        .ok()?;
-        v.SetSize(Vector2 { X: r.2, Y: r.3 }).ok()?;
-        v.SetOffset(Vector3 {
-            X: r.0,
-            Y: r.1,
-            Z: 0.0,
-        })
-        .ok()?;
-        let geometry = self.comp.CreateRoundedRectangleGeometry().ok()?;
-        geometry.SetSize(Vector2 { X: r.2, Y: r.3 }).ok()?;
-        geometry
-            .SetCornerRadius(Vector2 {
-                X: radius,
-                Y: radius,
-            })
-            .ok()?;
-        let clip = self.comp.CreateGeometricClip().ok()?;
-        clip.SetGeometry(&geometry).ok()?;
-        v.SetClip(&clip).ok()?;
-        parent.Children().ok()?.InsertAtTop(&v).ok()?;
-        Some((v, geometry))
-    }
-
-    fn image(
-        &self,
-        parent: &ContainerVisual,
-        surface: &CompositionDrawingSurface,
-        r: Rect,
-    ) -> Option<SpriteVisual> {
-        let draw = || -> windows::core::Result<SpriteVisual> {
-            let brush = self.comp.CreateSurfaceBrushWithSurface(surface)?;
-            brush.SetStretch(CompositionStretch::Uniform)?;
-            let v = self.comp.CreateSpriteVisual()?;
-            v.SetBrush(&brush)?;
-            v.SetSize(Vector2 { X: r.2, Y: r.3 })?;
-            v.SetOffset(Vector3 {
-                X: r.0,
-                Y: r.1,
-                Z: 0.0,
-            })?;
-            parent.Children()?.InsertAtTop(&v)?;
-            Ok(v)
-        };
-        draw().ok()
-    }
-
-    fn text(
-        &self,
-        parent: &ContainerVisual,
-        value: &str,
-        size: f32,
-        weight: i32,
-        color: [u8; 3],
-        r: Rect,
-    ) -> Option<SpriteVisual> {
-        let px = (size * self.scale).round().max(1.0) as i32;
-        let mut bitmap = render(
-            value,
-            &Style { px, weight },
-            r.2.max(1.0) as i32,
-            r.3.max(1.0) as i32,
-        )?;
-        for pixel in bitmap.bgra.chunks_exact_mut(4) {
-            let alpha = pixel[3] as u32;
-            pixel[0] = (color[2] as u32 * alpha / 255) as u8;
-            pixel[1] = (color[1] as u32 * alpha / 255) as u8;
-            pixel[2] = (color[0] as u32 * alpha / 255) as u8;
-        }
-        let surface = self
-            .gfx
-            .surface_from_bgra(bitmap.w, bitmap.h, &bitmap.bgra)
-            .ok()?;
-        self.image(
-            parent,
-            &surface,
-            (r.0, r.1, bitmap.w as f32, bitmap.h as f32),
-        )
-    }
-
-    fn symbol(&self, parent: &ContainerVisual, sym: Sym, r: Rect) {
-        let px = r.2.round().max(1.0) as u32;
-        if let Ok(surface) = self
-            .gfx
-            .surface_from_bgra(px, px, &symbols::render(sym, px, self.ink))
-        {
-            let _ = self.image(parent, &surface, r);
-        }
-    }
-
-    fn button(&self, parent: &ContainerVisual, sym: Sym, r: Rect) {
-        let _ = self.shape(parent, r, r.3 / 2.0, 45, self.ink);
-        let size = 17.0 * self.scale;
-        self.symbol(
-            parent,
-            sym,
-            (
-                r.0 + (r.2 - size) / 2.0,
-                r.1 + (r.3 - size) / 2.0,
-                size,
-                size,
-            ),
-        );
-    }
-
     fn slider(&mut self, parent: &ContainerVisual, target: VolumeTarget, track: Rect, level: f32) {
-        let s = self.scale;
-        let th = 10.0 * s;
-        let y = track.1 + (track.3 - th) / 2.0;
-        let r = (track.0, y, track.2, th);
-        let _ = self.shape(parent, r, th / 2.0, 45, self.ink);
-        let Some((fill, fill_clip)) = self.slider_fill(parent, r, th / 2.0) else {
+        let Some((fill, fill_clip, thumb)) = self.slider_parts(parent, track, level) else {
             return;
         };
-        let (kw, kh) = (cc::KNOB.0 * s, cc::KNOB.1 * s);
-        let thumb: Vec<_> = [-1.0, 0.0, 1.5]
-            .into_iter()
-            .zip(cc::DROP_IDLE)
-            .filter_map(|(inset, c)| {
-                let inset = inset * s;
-                let h = kh - 2.0 * inset;
-                self.shape(
-                    parent,
-                    (r.0, r.1, kw - 2.0 * inset, h),
-                    h / 2.0,
-                    c.A,
-                    [c.R, c.G, c.B],
-                )
-            })
-            .collect();
-        cc::place_slider(&fill, &fill_clip, &thumb, track, level, s);
         self.sliders.push(Slider {
             target,
             track,
@@ -1141,7 +881,7 @@ mod tests {
 
     #[test]
     fn popup_touches_menu_bar_on_primary_and_secondary_displays() {
-        use super::panel_top;
+        use crate::page_draw::panel_top;
         assert_eq!(panel_top(0, 26, 26, 1080), 26);
         assert_eq!(panel_top(-900, 30, -870, 0), -870);
         assert_eq!(panel_top(0, 26, 40, 1080), 40);

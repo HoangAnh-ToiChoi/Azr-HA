@@ -1,9 +1,13 @@
 #![windows_subsystem = "windows"]
 
 mod admin_helper;
+mod cc_page;
+mod clock_page;
 mod controlcenter;
+mod cost;
 mod display;
 mod dock;
+mod focus_mode;
 mod fullscreen;
 mod fx;
 mod hotcorners;
@@ -17,10 +21,14 @@ mod menubar;
 mod menulogo;
 mod minimize_source;
 mod mission;
+mod monitor_follow;
 mod motion;
 mod netmenu;
 mod notch;
 mod notification;
+mod now_playing;
+mod page_draw;
+mod panel_shadow;
 mod paths;
 mod popup;
 mod power;
@@ -157,9 +165,21 @@ fn main() {
     let mut raw = std::env::args_os().skip(1);
     let first = raw.next();
     if first.as_ref().is_some_and(|arg| arg == admin_helper::ARG) {
-        log::init(paths::log());
         admin_helper::run_helper();
         return;
+    }
+    if first
+        .as_ref()
+        .is_some_and(|arg| arg == admin_helper::SETUP_ARG)
+    {
+        let user = raw.next().map(|u| u.to_string_lossy().into_owned());
+        std::process::exit(!admin_helper::run_setup(user) as i32);
+    }
+    if first
+        .as_ref()
+        .is_some_and(|arg| arg == admin_helper::REMOVE_ARG)
+    {
+        std::process::exit(!admin_helper::run_remove() as i32);
     }
     if first.is_some_and(|arg| arg == "--taskbar-guard") {
         if let (Some(pid), Some(marker)) = (raw.next(), raw.next()) {
@@ -283,12 +303,14 @@ fn main() {
     if let Err(e) = spotlight::init(&host.compositor) {
         log::line("spotlight", &format!("gagal: {e}"));
     }
+    azr_platform::wins::tracker::install_fx(winmove_log::on_window_event);
     if let Err(e) = stage::init(&host.compositor) {
         log::line("stage", &format!("gagal: {e}"));
     }
     if let Err(e) = controlcenter::init(&host.compositor) {
         log::line("controlcenter", &format!("gagal: {e}"));
     }
+    clock_page::init();
     if let Err(e) = menubar::init(&host.compositor) {
         log::line("menubar", &format!("gagal: {e}"));
     }
@@ -338,6 +360,7 @@ fn main() {
         mainwin::set_taskbar_hidden(true);
     }
     updates::schedule_check();
+    cost::init();
 
     unsafe {
         let mut msg = MSG::default();
@@ -348,8 +371,10 @@ fn main() {
             }
             let _ = TranslateMessage(&msg);
             let t = std::time::Instant::now();
+            let cycles = cost::now();
             DispatchMessageW(&msg);
             stall::note(&msg, t.elapsed());
+            cost::message(&msg, cycles);
         }
     }
     launchpad::shutdown();

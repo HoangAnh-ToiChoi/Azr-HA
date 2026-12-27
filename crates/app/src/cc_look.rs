@@ -10,7 +10,7 @@ static DARK_INK: AtomicBool = AtomicBool::new(false);
 static ON_ACCENT: AtomicBool = AtomicBool::new(false);
 
 pub fn current() -> CcLook {
-    cc_look(crate::prefs::get().cc_style)
+    cc_look(crate::prefs::get().control_center_style())
 }
 
 /// Remembers the look used for drawing; true when the style changed since the last call.

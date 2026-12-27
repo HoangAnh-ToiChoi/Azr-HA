@@ -1,6 +1,8 @@
+mod bind;
 mod custom_icons;
 #[path = "../dock_launch.rs"]
 mod dock_launch;
+mod extras;
 pub mod menu;
 mod pins;
 mod preview;
@@ -10,12 +12,15 @@ mod view;
 use crate::paths;
 use crate::strip::Strip;
 use azr_core::dock::hide::{self, IdleHide, IdleTimer, RevealZone};
-use azr_core::dock::items::{key_of, merge, package_family, Item, Pin};
+use azr_core::dock::items::{
+    drawn, followed_pin, key_of, merge, package_family, same_app, Drawn, Item, Pin,
+};
+use azr_core::dock::keep::kept;
 use azr_core::dock::layout::{hit, layout, Layout, Magnify, Metrics, Slot};
 use azr_core::dock::reorder;
 use azr_core::visibility::policy::{should_hide, Inputs, Mode};
 use azr_platform::icons;
-use azr_platform::wins::{enumerate, focus, overlap, tracker};
+use azr_platform::wins::{enumerate, focus, overlap, tracker, warm};
 use azr_platform::{launch, log, sys};
 use azr_ui::gfx::Gfx;
 use azr_ui::glass::{GlassPanel, GlassParams, Tier};
@@ -38,7 +43,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Composition::{
     CompositionDrawingSurface, CompositionObject, CompositionPropertySet, Compositor,
-    ContainerVisual, ExpressionAnimation, SpringScalarNaturalMotionAnimation,
+    ContainerVisual, SpringScalarNaturalMotionAnimation,
 };
 use windows_core::{Interface, HSTRING};
 use windows_numerics::Vector3;
@@ -72,6 +77,13 @@ const TIMER_REVEAL: usize = 112;
 const TIMER_PEEK: usize = 113;
 const TIMER_SMART_HIDE: usize = 114;
 const TIMER_SMART_EDGE: usize = 115;
+/// More new icons to dress. A timer, not a posted message: Windows hands out
+/// posted messages before mouse input, so the pointer would still wait.
+const TIMER_ICONS: usize = 118;
+/// Ties the icons to the pointer after a rebuild (8-11 ms), in its own turn.
+const TIMER_BIND: usize = 119;
+/// Asks again for icons Windows did not give, see `azr_core::dock::icon_retry_ms`.
+const TIMER_ICON_RETRY: usize = 120;
 const TRASH_POLL_MS: u32 = 4000;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_DPICHANGED: u32 = 0x02E0;
@@ -185,14 +197,14 @@ pub struct Dock {
     recent_menu: Option<RecentMenu>,
     recent_docs: Vec<String>,
     items: Vec<Item>,
-    signature: Vec<(String, bool, usize, String)>,
+    signature: Vec<Drawn>,
     icon_key: (
         azr_core::settings::IconStyle,
         u8,
         bool,
         bool,
         u8,
-        u8,
+        (u8, bool),
         u8,
         u32,
     ),
@@ -202,12 +214,21 @@ pub struct Dock {
     slots: Vec<Slot>,
     measured_width: Option<(Vec<Slot>, Metrics, f32)>,
     views: Vec<View>,
+    /// Sizes, scaling and darkness the icons on the Dock were built for.
+    built_for: Option<(Metrics, f32, bool)>,
     layout: Layout,
 
     surfaces: HashMap<String, CompositionDrawingSurface>,
     requested: HashSet<String>,
+    /// Icons Windows did not give: how often, and when to ask again.
+    icon_misses: HashMap<String, (u32, Option<Instant>)>,
+    /// `TIMER_ICONS` is running: it takes the icons, `WM_ICONS` need not.
+    icons_later: bool,
+    /// Times the window refresh waited for a new app's name.
+    name_tries: u32,
     trash_full: bool,
     trash_check_pending: bool,
+    extras: extras::Extras,
     worker: icons::Worker,
     plates: bool,
 
@@ -216,6 +237,7 @@ pub struct Dock {
     cursor: Option<f32>,
     last_apply: Instant,
     last_card: (f32, f32, f32, f32),
+    shadow_key: Option<(i32, i32)>,
     start_open_at_press: bool,
     hover: Option<usize>,
     press: Option<Press>,
@@ -297,7 +319,12 @@ fn schedule_refresh(pending: &AtomicBool, arm: impl FnOnce() -> bool) {
     }
 }
 
-fn on_foreground_changed(event: u32, _: isize) {
+fn on_window_event(event: u32, hwnd: isize) {
+    // Ready before the refresh `on_windows_changed` scheduled (120 ms later).
+    if matches!(event, tracker::EV_SHOW | tracker::EV_FOREGROUND) && !crate::fullscreen::exclusive()
+    {
+        warm::window(hwnd);
+    }
     let h = DOCK_HWND.load(Ordering::Relaxed);
     if event == tracker::EV_FOREGROUND && h != 0 {
         unsafe {
@@ -498,7 +525,7 @@ impl Dock {
                         p.icon_pack,
                         crate::prefs::icon_dark(),
                         p.icon_round,
-                        p.icon_background,
+                        (p.icon_background, p.dock_mac),
                         p.launchpad_icon,
                         crate::menulogo::generation(),
                     )
@@ -508,14 +535,19 @@ impl Dock {
                 slots: vec![],
                 measured_width: None,
                 views: vec![],
+                built_for: None,
                 layout: Layout {
                     cells: vec![],
                     total: 0.0,
                 },
                 surfaces: HashMap::new(),
                 requested: HashSet::new(),
+                icon_misses: HashMap::new(),
+                icons_later: false,
+                name_tries: 0,
                 trash_full: false,
                 trash_check_pending: false,
+                extras: extras::Extras::new(),
                 worker,
                 plates: crate::prefs::get().dock_plates,
                 tracking: false,
@@ -523,6 +555,7 @@ impl Dock {
                 cursor: None,
                 last_apply: Instant::now(),
                 last_card: (0.0, 0.0, 0.0, 0.0),
+                shadow_key: None,
                 start_open_at_press: false,
                 hover: None,
                 press: None,
@@ -551,7 +584,9 @@ impl Dock {
                 pending_menu: None,
             });
             dock.compute_geometry();
+            dock.apply_shadow();
             dock.refresh_windows();
+            dock.sync_badges();
             let _ = dock.stage.SetOffset(Vector3 {
                 X: 0.0,
                 Y: dock.win.1 as f32 + 8.0,
@@ -563,7 +598,7 @@ impl Dock {
             windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
             crate::prefs::listen(hwnd);
             tracker::install(on_windows_changed);
-            tracker::install_fx(on_foreground_changed);
+            tracker::install_fx(on_window_event);
             timer(hwnd, TIMER_WINDOWS, 1);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             with_dock(hwnd, |d| {
@@ -701,6 +736,7 @@ impl Dock {
         let _ = self
             .panel
             .set_radius(22.0 * dpi * crate::prefs::round(crate::prefs::Role::Dock));
+        self.apply_shadow();
         self.last_card = (0.0, 0.0, 0.0, 0.0);
         self.signature.clear();
         self.resize_window();
@@ -731,6 +767,7 @@ impl Dock {
             });
             self.surfaces.clear();
             self.requested.clear();
+            self.icon_misses.clear();
         }
         self.compute_geometry();
         self.last_card = (0.0, 0.0, 0.0, 0.0);
@@ -770,17 +807,20 @@ impl Dock {
 
     fn set_region(&mut self, full: bool) {
         self.region_full = full;
-        let (l, t, r, b) = if full || self.layout.cells.is_empty() {
+        // A hopping icon rises above the glass.
+        let (l, t, r, b) = if full || self.is_hopping() || self.layout.cells.is_empty() {
             (0, 0, self.win.0, self.win.1)
         } else {
             let rest = layout(&self.slots, None, self.win.0 as f32, &self.m);
             let cw = rest.total + 2.0 * self.pad_side;
             let cx = (self.win.0 as f32 - cw) / 2.0;
+            let theme = crate::prefs::get().glass_theme;
+            let room = azr_core::glass_theme::dock_room(theme) * self.dpi;
             (
-                cx as i32,
-                self.card_y as i32,
-                (cx + cw).ceil() as i32,
-                (self.card_y + self.card_h).ceil() as i32,
+                ((cx - room) as i32).max(0),
+                ((self.card_y - room) as i32).max(0),
+                ((cx + cw + room).ceil() as i32).min(self.win.0),
+                ((self.card_y + self.card_h + room).ceil() as i32).min(self.win.1),
             )
         };
         unsafe {
@@ -979,16 +1019,16 @@ impl Dock {
             self.update_visibility();
             return;
         }
-        let wins = enumerate::list(std::process::id());
+        let wins = {
+            let _s = crate::stall::Span::new("dock.list");
+            enumerate::list(std::process::id())
+        };
         tracker::prune(focus::is_alive);
         let mut items = merge(&self.pins, &wins, &tracker::recent, &mut self.seen);
         self.heal_pins(&mut items);
         self.track_recents(&items);
         self.append_recents(&mut items);
-        let sig: Vec<_> = items
-            .iter()
-            .map(|i| (i.key.clone(), i.pinned, i.hwnds.len(), i.path.clone()))
-            .collect();
+        let sig = drawn(&items);
         if self.preview.as_ref().is_some_and(|preview| {
             preview.is_visible() && !items.iter().any(|item| preview.has_sources(&item.hwnds))
         }) {
@@ -996,14 +1036,35 @@ impl Dock {
             self.hover = None;
         }
         self.items = items;
+        self.note_brains();
         if sig != self.signature {
+            // A cleared signature asks for every icon anew (theme, size, image).
+            let keep = !self.signature.is_empty();
             self.signature = sig;
-            self.rebuild();
+            let _s = crate::stall::Span::new("dock.rebuild");
+            self.rebuild(keep);
         }
+        let _s = crate::stall::Span::new("dock.visibility");
         self.update_visibility();
     }
 
-    fn rebuild(&mut self) {
+    /// Path (or key) and running dot of an entry; matches `View::face`.
+    fn face_of(&self, e: &Entry) -> (String, bool) {
+        match e {
+            Entry::Start => (START_KEY.to_string(), false),
+            Entry::Launchpad => (LAUNCHPAD_KEY.to_string(), false),
+            Entry::Sep => (String::new(), false),
+            Entry::Trash => (TRASH_PATH.to_string(), false),
+            Entry::Downloads => (downloads_key(), false),
+            // The pinned exe's icon, open or closed.
+            Entry::App(i) => {
+                let it = &self.items[*i];
+                (it.launch_path().to_owned(), it.running())
+            }
+        }
+    }
+
+    fn rebuild(&mut self, keep: bool) {
         log::line(
             "dock",
             &format!(
@@ -1048,7 +1109,12 @@ impl Dock {
         if let Ok(kids) = self.content.Children() {
             let _ = kids.RemoveAll();
         }
-        self.views.clear();
+        let old = std::mem::take(&mut self.views);
+        let look = (
+            self.m,
+            self.dpi,
+            crate::prefs::look(crate::prefs::Role::Dock).dark,
+        );
         let icon = self.m.icon;
         let p = crate::prefs::get();
         if (p.launchpad_icon != 0 || !icons::is_themed(LAUNCHPAD_KEY))
@@ -1072,52 +1138,28 @@ impl Dock {
         if !icons::is_themed(TRASH_PATH) && !self.surfaces.contains_key(TRASH_PATH) {
             self.make_trash_surface();
         }
-        for e in self.entries.clone() {
-            let v = match e {
-                Entry::Start => View::app(
-                    &self.comp,
-                    &self.content,
-                    START_KEY.to_string(),
-                    icon,
-                    false,
-                    self.dpi,
-                ),
-                Entry::Launchpad => View::app(
-                    &self.comp,
-                    &self.content,
-                    LAUNCHPAD_KEY.to_string(),
-                    icon,
-                    false,
-                    self.dpi,
-                ),
-                Entry::Sep => View::separator(&self.comp, &self.content, self.m.separator, icon),
-                Entry::Trash => View::app(
-                    &self.comp,
-                    &self.content,
-                    TRASH_PATH.to_string(),
-                    icon,
-                    false,
-                    self.dpi,
-                ),
-                Entry::Downloads => View::app(
-                    &self.comp,
-                    &self.content,
-                    downloads_key(),
-                    icon,
-                    false,
-                    self.dpi,
-                ),
-                Entry::App(i) => {
-                    let it = &self.items[i];
-                    View::app(
-                        &self.comp,
-                        &self.content,
-                        it.path.clone(),
-                        icon,
-                        it.running(),
-                        self.dpi,
-                    )
+        let faces: Vec<(String, bool)> = self.entries.iter().map(|e| self.face_of(e)).collect();
+        let plan = if keep && self.built_for == Some(look) {
+            let on_dock: Vec<(String, bool)> = old
+                .iter()
+                .map(|v| (v.face().0.to_string(), v.face().1))
+                .collect();
+            kept(&on_dock, &faces)
+        } else {
+            vec![None; faces.len()]
+        };
+        self.built_for = Some(look);
+        let mut old: Vec<Option<View>> = old.into_iter().map(Some).collect();
+        for ((e, (path, running)), stays) in self.entries.iter().zip(faces).zip(plan) {
+            if let Some(v) = stays.and_then(|i| old[i].take()) {
+                if v.put_back(&self.content).is_ok() {
+                    self.views.push(v);
+                    continue;
                 }
+            }
+            let v = match e {
+                Entry::Sep => View::separator(&self.comp, &self.content, self.m.separator, icon),
+                _ => View::app(&self.comp, &self.content, path, icon, running, self.dpi),
             };
             match v {
                 Ok(mut v) => {
@@ -1137,10 +1179,15 @@ impl Dock {
             self.entries.truncate(self.views.len());
             self.slots.truncate(self.views.len());
         }
+        self.draw_badges(true);
         self.hover = None;
-        self.resize_window();
+        {
+            let _s = crate::stall::Span::new("dock.resize");
+            self.resize_window();
+        }
         self.apply(None, false);
-        self.bind_expressions();
+        // A pointer that gets here first binds them itself (`needs_binding`).
+        timer(self.hwnd, TIMER_BIND, 10);
         self.set_region(self.tracking);
     }
 
@@ -1151,78 +1198,16 @@ impl Dock {
         if self.views.is_empty() {
             return;
         }
-        let r = (|| -> windows_core::Result<()> {
-            let n = self.views.len();
-            let (icon, gap, sep) = (self.m.icon, self.m.gap, self.m.separator);
-            let area = self.win.0 as f32;
-            let rest = layout(&self.slots, None, area, &self.m);
-            let is_item = |i: usize| self.slots[i] == Slot::Item;
-            let nodes: Vec<CompositionObject> = self
-                .views
-                .iter()
-                .map(|v| v.node.cast::<CompositionObject>())
-                .collect::<Result<_, _>>()?;
-            let props: CompositionObject = self.props.cast()?;
-            let make = |text: &str| -> windows_core::Result<ExpressionAnimation> {
-                let e = self
-                    .comp
-                    .CreateExpressionAnimationWithExpression(&HSTRING::from(text))?;
-                e.SetReferenceParameter(&HSTRING::from("p"), &props)?;
-                for (j, node) in nodes.iter().enumerate() {
-                    if is_item(j) {
-                        e.SetReferenceParameter(&HSTRING::from(format!("n{j}")), node)?;
-                    }
-                }
-                Ok(e)
-            };
-            let const_total = self.slots.iter().filter(|s| **s == Slot::Separator).count() as f32
-                * sep
-                + gap * (n as f32 - 1.0);
-            let mut total = format!("{const_total:.3}");
-            for j in 0..n {
-                if is_item(j) {
-                    total += &format!(" + {icon:.3}*n{j}.Scale.X");
-                }
-            }
-            let start = format!("({area:.3} - ({total}))/2");
-            let reach = self.m.reach.max(1.0);
-            let amp = self.m.max_scale - 1.0;
-            for i in 0..n {
-                let seps_before = (0..i).filter(|j| !is_item(*j)).count() as f32;
-                let mut prefix = format!("{:.3}", seps_before * sep + gap * i as f32);
-                for j in 0..i {
-                    if is_item(j) {
-                        prefix += &format!(" + {icon:.3}*n{j}.Scale.X");
-                    }
-                }
-                let (w_i, base_w) = if is_item(i) {
-                    (format!("{icon:.3}*n{i}.Scale.X"), icon)
-                } else {
-                    (format!("{sep:.3}"), sep)
-                };
-                let box_x = format!("({start} + ({prefix}))");
-                let left = make(&format!("{box_x} + ({w_i})/2 - {:.3}", base_w / 2.0))?;
-                nodes[i].StartAnimation(&HSTRING::from("Offset.X"), &left)?;
-                if is_item(i) {
-                    let c = rest.cells[i].x + rest.cells[i].w / 2.0;
-                    let scale = make(&format!(
-                        "1 + {amp:.4}*p.k*0.5*(1 + Cos(3.14159265*Clamp(Abs(p.cx - {c:.3})/{reach:.3}, 0, 1)))"
-                    ))?;
-                    nodes[i].StartAnimation(&HSTRING::from("Scale.X"), &scale)?;
-                    nodes[i].StartAnimation(&HSTRING::from("Scale.Y"), &scale)?;
-                }
-                if let Some(dot) = &self.views[i].dot {
-                    let half = dot.Size()?.X / 2.0;
-                    let dx = make(&format!("{box_x} + ({w_i})/2 - {half:.3}"))?;
-                    let d: CompositionObject = dot.cast()?;
-                    d.StartAnimation(&HSTRING::from("Offset.X"), &dx)?;
-                }
-            }
-            let card_w = format!("({total}) + {:.3}", 2.0 * self.pad_side);
-            self.panel
-                .bind_x_width(&make, &format!("({area:.3} - ({card_w}))/2"), &card_w)?;
-            Ok(())
-        })();
+        let icons = bind::Icons {
+            comp: &self.comp,
+            props: &self.props,
+            slots: &self.slots,
+            views: &self.views,
+            m: &self.m,
+            area: self.win.0 as f32,
+            pad_side: self.pad_side,
+        };
+        let r = bind::bind(&icons, |make, x, w| self.panel.bind_x_width(make, x, w));
         match r {
             Ok(()) => self.magnify = Magnify::Live,
             Err(e) => {
@@ -1307,15 +1292,31 @@ impl Dock {
     }
 
     pub fn on_icons(&mut self) {
-        while let Ok((path, bmp)) = self.worker.results.try_recv() {
-            let Some(mut b) = bmp else { continue };
+        let started = Instant::now();
+        // A whole Dock of new icons at once froze it for 120-190 ms: the rest
+        // waits until the mouse and the screen have had their turn.
+        self.icons_later = false;
+        while azr_core::dock::icon_turn_goes_on(started.elapsed().as_millis() as u64) {
+            let Ok((path, bmp)) = self.worker.results.try_recv() else {
+                return;
+            };
+            let Some(mut b) = bmp else {
+                self.icon_missed(path);
+                continue;
+            };
+            self.icon_misses.remove(&path);
             if b.w == b.h {
                 let p = crate::prefs::get();
                 b.bgra = if path == TRASH_PATH || path == downloads_key() || icons::is_themed(&path)
                 {
                     azr_core::iconplate::round_icon(&b.bgra, b.w, p.icon_round)
                 } else {
-                    azr_core::iconplate::plate_custom(
+                    let plate = if p.dock_mac {
+                        azr_core::iconplate::plate_even
+                    } else {
+                        azr_core::iconplate::plate_custom
+                    };
+                    plate(
                         &b.bgra,
                         b.w,
                         p.icon_round,
@@ -1344,6 +1345,37 @@ impl Dock {
                 Err(e) => log::line("icons", &format!("unggah gagal: {e}")),
             }
         }
+        self.icons_later = true;
+        timer(self.hwnd, TIMER_ICONS, 10);
+    }
+
+    fn icon_missed(&mut self, path: String) {
+        let miss = self.icon_misses.entry(path.clone()).or_default();
+        miss.0 += 1;
+        miss.1 = azr_core::dock::icon_retry_ms(miss.0)
+            .map(|ms| Instant::now() + std::time::Duration::from_millis(ms.into()));
+        log::line("icons", &format!("no picture ({}x): {path}", miss.0));
+        self.plan_icon_retry();
+    }
+
+    /// One timer for all: it rings for the icon that is due first.
+    fn plan_icon_retry(&self) {
+        if let Some(due) = self.icon_misses.values().filter_map(|m| m.1).min() {
+            let wait = due.saturating_duration_since(Instant::now()).as_millis() as u32;
+            timer(self.hwnd, TIMER_ICON_RETRY, wait + 1);
+        }
+    }
+
+    fn retry_icons(&mut self) {
+        let now = Instant::now();
+        for (path, (_, due)) in &mut self.icon_misses {
+            if due.is_some_and(|at| at <= now) {
+                // No second question while this one is on its way.
+                *due = None;
+                let _ = self.worker.requests.send(path.clone());
+            }
+        }
+        self.plan_icon_retry();
     }
 
     fn apply_prefs(&mut self) {
@@ -1354,7 +1386,7 @@ impl Dock {
             s.icon_pack,
             crate::prefs::icon_dark(),
             s.icon_round,
-            s.icon_background,
+            (s.icon_background, s.dock_mac),
             s.launchpad_icon,
             crate::menulogo::generation(),
         );
@@ -1363,6 +1395,7 @@ impl Dock {
             azr_platform::iconpack::configure(&paths::config_dir().join("iconpack"), s.icon_pack);
             self.surfaces.clear();
             self.requested.clear();
+            self.icon_misses.clear();
             self.signature.clear();
             self.refresh_windows();
         }
@@ -1370,6 +1403,7 @@ impl Dock {
             self.plates = s.dock_plates;
             self.surfaces.clear();
             self.requested.clear();
+            self.icon_misses.clear();
             self.signature.clear();
             self.refresh_windows();
         }
@@ -1413,13 +1447,14 @@ impl Dock {
         self.apply_metrics();
         let (themed, dark) = (
             crate::prefs::look(crate::prefs::Role::Dock),
-            crate::prefs::look(crate::prefs::Role::Dark),
+            crate::prefs::look(crate::prefs::Role::Panel),
         );
         let base = GlassParams::dark((10.0, 10.0), 22.0 * self.dpi);
         let _ = self.panel.set_params(crate::prefs::apply(base, &themed));
         let _ = self
             .panel
             .set_radius(22.0 * self.dpi * crate::prefs::round(crate::prefs::Role::Dock));
+        self.apply_shadow();
         let pd = crate::prefs::apply(base, &dark);
         if let Some(t) = self.tooltip.as_mut() {
             t.apply_look(pd);
@@ -1429,6 +1464,36 @@ impl Dock {
         }
         if let Some(m) = self.menu.as_mut() {
             m.apply_look(pd);
+        }
+    }
+
+    /// Shadow of the shared glass theme, drawn in the room around the Dock's glass.
+    fn apply_shadow(&mut self) {
+        use azr_core::glass_theme::{shadow, Part};
+        let radius = 22.0 * self.dpi * crate::prefs::round(crate::prefs::Role::Dock);
+        let want = shadow(crate::prefs::get().glass_theme, Part::Dock);
+        let key = want.map(|_| (radius.round() as i32, (self.dpi * 100.0) as i32));
+        if key == self.shadow_key {
+            return;
+        }
+        self.shadow_key = key;
+        let picture = want.and_then(|s| {
+            let (blur, drop) = (s.blur * self.dpi, s.drop * self.dpi);
+            let (brush, margin, drop) =
+                crate::notch::shadow::Shadow::picture(&self.comp, &self.gfx, radius, blur, drop)?;
+            Some(azr_ui::glass::PanelShadow {
+                brush,
+                margin,
+                drop,
+                opacity: s.opacity,
+            })
+        });
+        let _ = self.panel.set_shadow(picture);
+        if !self.views.is_empty() {
+            self.last_card = (0.0, 0.0, 0.0, 0.0);
+            self.apply(None, false);
+            self.bind_expressions();
+            self.set_region(self.region_full);
         }
     }
 
@@ -1487,7 +1552,7 @@ impl Dock {
             Some(Entry::Downloads) => crate::prefs::tr("Downloads").to_string(),
             Some(Entry::App(i)) => match self.items.get(*i) {
                 Some(it) => {
-                    let f = azr_platform::wins::names::friendly(&it.path);
+                    let f = azr_platform::wins::names::friendly(it.launch_path());
                     if f.is_empty() {
                         it.name.clone()
                     } else {
@@ -1537,7 +1602,7 @@ impl Dock {
             .iter()
             .map(|h| (*h, focus::title(*h), focus::is_minimized(*h)))
             .collect();
-        let icon = self.surfaces.get(&it.path).cloned();
+        let icon = self.surfaces.get(it.launch_path()).cloned();
         let Some((cx, top)) = self.icon_anchor(slot) else {
             return;
         };
@@ -1795,10 +1860,9 @@ impl Dock {
             .collect();
         let dropped_above = y < self.card_y - self.m.icon * 0.9;
         let changed = if dropped_above {
-            let key = self.items.get(from).map(|i| i.key.clone());
             let before = self.pins.len();
-            if let Some(k) = key {
-                self.pins.retain(|p| key_of(&p.path) != k);
+            if let Some(it) = self.items.get(from) {
+                self.pins.retain(|p| !it.is_pin(&p.path));
             }
             self.pins.len() != before
         } else {
@@ -1909,8 +1973,10 @@ impl Dock {
                 } else if task_manager {
                     launch::task_manager();
                 } else {
-                    dock_launch::open(&it.path, &it.name);
-                    if let Some(v) = self.views.get(idx) {
+                    dock_launch::open(it.launch_path(), &it.name);
+                    if crate::prefs::get().dock_mac {
+                        self.hop_until_open(it.launch_path());
+                    } else if let Some(v) = self.views.get(idx) {
                         let _ = v.bounce(self.icon_y);
                     }
                     log::line("dock", &format!("luncurkan {}", it.path));
@@ -1927,6 +1993,14 @@ impl Dock {
         if !may_minimize {
             // Brought back up: the next click may minimize it again.
             crate::minimize_source::clear_dock(target);
+        }
+        // A game running as administrator: Windows lets only the helper raise
+        // it. Without the helper it goes on the normal way below.
+        let elevated = !may_minimize && azr_platform::wins::elevation::window_is_elevated(target);
+        if azr_core::admin_helper::dock_needs_helper(may_minimize, elevated)
+            && crate::admin_helper::front(target)
+        {
+            return true;
         }
         if focus::is_minimized(target) {
             if let Some(r) = self.icon_rect(target) {
@@ -1961,7 +2035,13 @@ impl Dock {
     fn on_middle_click(&mut self, x: f32) {
         if let Some((_, Entry::App(i))) = self.entry_at(x) {
             if let Some(it) = self.items.get(i) {
-                crate::spotlight::open_app(&it.path);
+                match &it.pin_path {
+                    None => crate::spotlight::open_app(&it.path),
+                    Some(pin) if !crate::stage::bring_if_queued(&it.path) => {
+                        dock_launch::open(pin, &it.name)
+                    }
+                    Some(_) => {}
+                }
             }
         }
     }
@@ -2048,21 +2128,33 @@ impl Dock {
                 crate::prefs::tr("Change icon…"),
                 true,
             ));
-            if custom_icons::has(&it.path) {
+            if custom_icons::has(it.launch_path()) {
                 items.push(menu::Item::action(
                     CMD_ICON_RESET,
                     crate::prefs::tr("Restore original icon"),
                     true,
                 ));
             }
-            if it.running() {
+            // An app left in the tray has no window but still uses RAM: it can
+            // be force quit too.
+            let can_quit = azr_platform::process::force_quit_supported_image(&it.path);
+            let background = !it.running()
+                && can_quit
+                && !azr_core::dock::family::shared_runtime(&it.path)
+                && (azr_platform::process::app_runs(&it.path)
+                    || self
+                        .brain_of(it)
+                        .is_some_and(|b| azr_platform::process::app_runs(&b)));
+            if it.running() || background {
                 items.push(menu::Item::separator());
-                items.push(menu::Item::action(
-                    CMD_CLOSE,
-                    crate::prefs::tr("Close"),
-                    true,
-                ));
-                if azr_platform::process::force_quit_supported_image(&it.path) {
+                if it.running() {
+                    items.push(menu::Item::action(
+                        CMD_CLOSE,
+                        crate::prefs::tr("Close"),
+                        true,
+                    ));
+                }
+                if can_quit {
                     items.push(
                         menu::Item::action(CMD_FORCE_QUIT, crate::prefs::tr("Force Quit"), true)
                             .with_sym(Some(azr_core::symbols::Sym::XCircle)),
@@ -2139,7 +2231,9 @@ impl Dock {
 
     fn show_context_items(&mut self, items: Vec<menu::Item>, anchor: (i32, i32)) {
         if self.menu.is_none() {
-            self.menu = Menu::new(&self.comp, self.hwnd, self.dpi, self.screen, self.tier).ok();
+            self.menu = Menu::new(&self.comp, self.hwnd, self.dpi, self.screen, self.tier)
+                .ok()
+                .map(Menu::follow_theme);
         }
         if let Some(m) = self.menu.as_mut() {
             m.set_work_area(crate::display::selected().bounds);
@@ -2276,7 +2370,9 @@ impl Dock {
             special: Some(DOWNLOADS_KEY),
         });
         if self.menu.is_none() {
-            self.menu = Menu::new(&self.comp, self.hwnd, self.dpi, self.screen, self.tier).ok();
+            self.menu = Menu::new(&self.comp, self.hwnd, self.dpi, self.screen, self.tier)
+                .ok()
+                .map(Menu::follow_theme);
         }
         let mut pt = POINT::default();
         unsafe {
@@ -2298,6 +2394,10 @@ impl Dock {
         let mut changed = false;
         for it in items.iter_mut().filter(|i| i.pinned) {
             if it.running() {
+                if let Some(at) = followed_pin(&self.pins, &it.path) {
+                    self.pins[at].path = it.path.clone();
+                    changed = true;
+                }
                 let unique_named_pin = self
                     .pins
                     .iter()
@@ -2340,7 +2440,13 @@ impl Dock {
         if !crate::prefs::get().recent_apps {
             return;
         }
-        let mut changed = false;
+        let before = self.recents.len();
+        // Docker's background exe was listed before its pin could claim it.
+        self.recents.retain(|r| {
+            let key = key_of(&r.path);
+            !items.iter().any(|i| i.pin_path.is_some() && i.key == key)
+        });
+        let mut changed = self.recents.len() != before;
         for it in items
             .iter()
             .filter(|i| i.running() && !i.pinned && !i.path.is_empty() && !i.path.contains('?'))
@@ -2387,6 +2493,7 @@ impl Dock {
                 name: r.name.clone(),
                 path: r.path.clone(),
                 pinned: false,
+                pin_path: None,
                 hwnds: vec![],
             });
             added += 1;
@@ -2419,6 +2526,7 @@ impl Dock {
 
     fn reload_icon(&mut self, path: &str) {
         self.surfaces.remove(path);
+        self.icon_misses.remove(path);
         self.requested.insert(path.to_string());
         let _ = self.worker.requests.send(path.to_string());
     }
@@ -2495,7 +2603,7 @@ impl Dock {
                     // administrator" flag) before the raw exe. A game such as
                     // Delta Force exits when its exe is started without them.
                     if !crate::stage::bring_if_queued(&it.path) {
-                        dock_launch::open(&it.path, &it.name);
+                        dock_launch::open(it.launch_path(), &it.name);
                         log::line("dock", &format!("menu: luncurkan {}", it.path));
                     }
                     crate::spotlight::record_usage(&it.path, false);
@@ -2526,29 +2634,30 @@ impl Dock {
                         .flat_map(|current| current.hwnds.iter().copied())
                         .filter(|hwnd| it.hwnds.contains(hwnd))
                         .collect();
-                    if !windows.is_empty() {
-                        let message = HSTRING::from(crate::prefs::tr(
-                            "Windows could not force quit this app.",
-                        ));
-                        std::thread::spawn(move || {
-                            if azr_platform::process::force_quit_windows(&windows, &it.path) == 0 {
-                                unsafe {
-                                    let _ = MessageBoxW(
-                                        None,
-                                        &message,
-                                        w!("Azr"),
-                                        MB_OK | MB_ICONWARNING,
-                                    );
-                                }
+                    let message =
+                        HSTRING::from(crate::prefs::tr("Windows could not force quit this app."));
+                    let brain = self.brain_of(&it).filter(|b| *b != it.path);
+                    std::thread::spawn(move || {
+                        use azr_platform::process;
+                        let ended = process::force_quit_app(&windows, &it.path)
+                            + brain.map_or(0, |b| process::force_quit_app(&[], &b));
+                        log::line(
+                            "dock",
+                            &format!("force quit {}: {ended} processes", it.path),
+                        );
+                        if ended == 0 && process::app_runs(&it.path) {
+                            unsafe {
+                                let _ =
+                                    MessageBoxW(None, &message, w!("Azr"), MB_OK | MB_ICONWARNING);
                             }
-                        });
-                    }
+                        }
+                    });
                 }
             }
             CMD_PIN => {
                 if let Some(it) = &info.item {
                     if it.pinned {
-                        self.pins.retain(|p| key_of(&p.path) != it.key);
+                        self.pins.retain(|p| !it.is_pin(&p.path));
                     } else if !it.path.contains('?') {
                         self.pins.push(Pin {
                             path: it.path.clone(),
@@ -2630,8 +2739,8 @@ impl Dock {
                         )],
                     );
                     if let Some(img) = picked {
-                        if custom_icons::set(&it.path, &img) {
-                            self.reload_icon(&it.path);
+                        if custom_icons::set(it.launch_path(), &img) {
+                            self.reload_icon(it.launch_path());
                         } else {
                             log::line("dock", "gambar ikon tidak valid");
                         }
@@ -2640,8 +2749,8 @@ impl Dock {
             }
             CMD_ICON_RESET => {
                 if let Some(it) = &info.item {
-                    custom_icons::reset(&it.path);
-                    self.reload_icon(&it.path);
+                    custom_icons::reset(it.launch_path());
+                    self.reload_icon(it.launch_path());
                 }
             }
             CMD_QUIT => unsafe {
@@ -2664,6 +2773,11 @@ impl Dock {
         kill(self.hwnd, id);
         match id {
             TIMER_WINDOWS => {
+                if azr_core::menubar::waits_for_name(!warm::busy(), self.name_tries) {
+                    self.name_tries += 1;
+                    return timer(self.hwnd, TIMER_WINDOWS, 35);
+                }
+                self.name_tries = 0;
                 WINDOWS_REFRESH_PENDING.store(false, Ordering::Relaxed);
                 self.refresh_windows();
             }
@@ -2671,6 +2785,14 @@ impl Dock {
                 self.on_reconfigure();
                 if self.opts.appbar {
                     self.reserve_strip();
+                }
+            }
+            TIMER_ICONS => self.on_icons(),
+            TIMER_ICON_RETRY => self.retry_icons(),
+            TIMER_BIND => {
+                if self.magnify != Magnify::Live && self.dragging.is_none() {
+                    let _s = crate::stall::Span::new("dock.bind");
+                    self.bind_expressions();
                 }
             }
             TIMER_TIP => self.show_tooltip(),
@@ -2720,6 +2842,8 @@ impl Dock {
                 }
             }
             TIMER_RECONF => self.on_reconfigure(),
+            extras::TIMER_HOP => self.hop(),
+            extras::TIMER_BADGE => self.ask_notices(),
             TIMER_TRASH => {
                 self.check_trash_async();
                 timer(self.hwnd, TIMER_TRASH, TRASH_POLL_MS);
@@ -2868,7 +2992,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_ICONS => {
-            with_dock(hwnd, |d| d.on_icons());
+            with_dock(hwnd, |d| {
+                if !d.icons_later {
+                    d.on_icons();
+                }
+            });
             LRESULT(0)
         }
         WM_TRASH_READY => {
@@ -2896,7 +3024,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_DOCK_FOREGROUND => {
-            with_dock(hwnd, |d| d.update_visibility());
+            with_dock(hwnd, |d| {
+                d.update_visibility();
+                d.on_front_app();
+            });
+            LRESULT(0)
+        }
+        extras::WM_NOTICES => {
+            with_dock(hwnd, |d| d.on_notices());
             LRESULT(0)
         }
         WM_DOCK_SWITCHING => {
@@ -2909,6 +3044,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         crate::prefs::WM_PREFS => {
             with_dock(hwnd, |d| {
                 d.apply_prefs();
+                d.sync_badges();
                 d.on_reconfigure();
                 timer(hwnd, TIMER_WINDOWS, 1);
             });

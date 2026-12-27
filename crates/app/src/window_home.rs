@@ -38,8 +38,8 @@ fn screen() -> (i32, i32) {
 /// Plain (not minimized, not maximized, not parked by Stage) windows and
 /// where they are. A parked window sits off screen on purpose: remembering
 /// that spot would later pull it off screen again (Claude after a match).
-fn places() -> Vec<(isize, Rect)> {
-    enumerate::list(std::process::id())
+pub(crate) fn places() -> Vec<(isize, Rect)> {
+    enumerate::list_unnamed(std::process::id())
         .into_iter()
         .filter_map(|w| unsafe {
             let h = HWND(w.hwnd as *mut _);
@@ -62,7 +62,7 @@ pub fn remember() {
         return;
     }
     let seen = places();
-    let alive: Vec<isize> = enumerate::list(std::process::id())
+    let alive: Vec<isize> = enumerate::list_unnamed(std::process::id())
         .iter()
         .map(|w| w.hwnd)
         .collect();
@@ -73,6 +73,7 @@ pub fn remember() {
 }
 
 pub fn poll() {
+    crate::monitor_follow::prime();
     let now = screen();
     let real = REAL.get();
     let area = |s: (i32, i32)| s.0 as i64 * s.1 as i64;

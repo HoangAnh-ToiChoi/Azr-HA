@@ -43,7 +43,8 @@ pub fn glass_params(radius: f32) -> GlassParams {
 }
 
 pub fn is_black() -> bool {
-    crate::prefs::get().notch_material == Material::Black
+    let s = crate::prefs::get();
+    s.notch_material == Material::Black && !s.island_follows_theme()
 }
 
 pub struct Body {

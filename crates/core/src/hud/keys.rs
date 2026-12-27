@@ -5,6 +5,7 @@ pub const VK_VOLUME_DOWN: u32 = 0xAE;
 pub const VK_VOLUME_UP: u32 = 0xAF;
 pub const VK_A: u32 = 0x41;
 pub const VK_V: u32 = 0x56;
+pub const VK_P: u32 = 0x50;
 /// Windows moves the volume by 2% per key press.
 pub const VOLUME_STEP_PERCENT: i32 = 2;
 /// Space between the island and the popup, in dp.
@@ -78,6 +79,7 @@ pub enum Combo {
     ControlCenter,
     Clipboard,
     Sound,
+    Projection,
 }
 
 /// Modifier keys held besides Win.
@@ -93,6 +95,14 @@ pub struct Mods {
 pub struct ComboCfg {
     pub win_a_cc: bool,
     pub win_v_azr: bool,
+    pub win_p_azr: bool,
+}
+
+/// Is the key left to Windows because of what fills the screen? A game takes
+/// them all. Over a slideshow or a video only Win+P matters: Windows' own panel
+/// can show there, Azr's cannot.
+pub fn left_to_windows(vk: u32, game: bool, fullscreen: bool) -> bool {
+    game || (fullscreen && vk == VK_P)
 }
 
 /// Win+A opens the Control Center; Win+V the clipboard history; Ctrl+Win+V the Sound panel.
@@ -111,6 +121,7 @@ pub fn win_combo_action(
         VK_A if cfg.win_a_cc && !mods.ctrl => Combo::ControlCenter,
         VK_V if cfg.win_v_azr && mods.ctrl => Combo::Sound,
         VK_V if cfg.win_v_azr => Combo::Clipboard,
+        VK_P if cfg.win_p_azr && !mods.ctrl => Combo::Projection,
         _ => Combo::None,
     }
 }
@@ -265,10 +276,12 @@ mod tests {
     const A_ON: ComboCfg = ComboCfg {
         win_a_cc: true,
         win_v_azr: false,
+        win_p_azr: false,
     };
     const V_ON: ComboCfg = ComboCfg {
         win_a_cc: false,
         win_v_azr: true,
+        win_p_azr: false,
     };
     const CTRL: Mods = Mods {
         ctrl: true,
@@ -305,6 +318,36 @@ mod tests {
         }
     }
 
+    const P_ON: ComboCfg = ComboCfg {
+        win_a_cc: false,
+        win_v_azr: false,
+        win_p_azr: true,
+    };
+
+    #[test]
+    fn win_p_opens_azrs_projection_panel_only_when_enabled() {
+        let m = Mods::default();
+        assert_eq!(
+            win_combo_action(VK_P, true, m, P_ON, false),
+            Combo::Projection
+        );
+        assert_eq!(win_combo_action(VK_P, true, m, A_ON, false), Combo::None);
+        assert_eq!(win_combo_action(VK_P, false, m, P_ON, false), Combo::None);
+        assert_eq!(win_combo_action(VK_P, true, CTRL, P_ON, false), Combo::None);
+    }
+
+    #[test]
+    fn during_a_slideshow_win_p_stays_with_windows() {
+        assert!(left_to_windows(VK_P, false, true));
+        assert!(!left_to_windows(VK_P, false, false));
+        // Win+A and Win+V behave as before over a video.
+        assert!(!left_to_windows(VK_A, false, true));
+        assert!(!left_to_windows(VK_V, false, true));
+        for vk in [VK_A, VK_V, VK_P] {
+            assert!(left_to_windows(vk, true, true));
+        }
+    }
+
     #[test]
     fn win_v_opens_azr_clipboard_history() {
         assert_eq!(
@@ -335,6 +378,7 @@ mod tests {
         let both = ComboCfg {
             win_a_cc: true,
             win_v_azr: true,
+            win_p_azr: false,
         };
         for (vk, m) in [
             (VK_A, Mods::default()),

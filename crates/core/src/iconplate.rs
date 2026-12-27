@@ -378,6 +378,109 @@ pub fn plate_custom(bgra: &[u8], n: u32, round: u8, background: u8) -> Vec<u8> {
     round_icon(&canvas, n, round)
 }
 
+/// Share of the tile that trimmed artwork fills when it is not a tile itself.
+const EVEN_GLYPH: f32 = 0.70;
+
+/// Like `plate_custom`, but the empty margin inside each icon file is cut away
+/// first, so an icon drawn small in its file looks as big as its neighbours.
+pub fn plate_even(bgra: &[u8], n: u32, round: u8, background: u8) -> Vec<u8> {
+    let Some((art, side)) = trimmed(bgra, n) else {
+        return plate_custom(bgra, n, round, background);
+    };
+    let tile = is_rounded_square(&art, side);
+    let share = if tile || background > 1 {
+        BODY
+    } else {
+        EVEN_GLYPH
+    };
+    // Tiny artwork is not blown up into blocks.
+    let m = ((n as f32 * share).round() as u32).min(side * 3 / 2).max(1);
+    let mut canvas = plate_custom(&vec![0u8; bgra.len()], n, 0, background);
+    let small = resample(&art, side, m);
+    over(&mut canvas, n, &small, m, (n - m) / 2, (n - m) / 2);
+    round_icon(&canvas, n, round)
+}
+
+/// The square around everything visible, with its side.
+fn trimmed(bgra: &[u8], n: u32) -> Option<(Vec<u8>, u32)> {
+    if n < 8 || bgra.len() < (n as usize * n as usize * 4) {
+        return None;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (n, n, 0, 0);
+    for y in 0..n {
+        for x in 0..n {
+            if alpha(bgra, n, x, y) > 24 {
+                (x0, y0) = (x0.min(x), y0.min(y));
+                (x1, y1) = (x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+    }
+    if x1 <= x0 {
+        return None;
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    let side = w.max(h).max(8);
+    let (ox, oy) = ((side - w) / 2, (side - h) / 2);
+    let mut art = vec![0u8; (side * side * 4) as usize];
+    for y in 0..h {
+        let from = (((y0 + y) * n + x0) * 4) as usize;
+        let to = (((oy + y) * side + ox) * 4) as usize;
+        let len = (w * 4) as usize;
+        art[to..to + len].copy_from_slice(&bgra[from..from + len]);
+    }
+    Some((art, side))
+}
+
+#[cfg(test)]
+mod even_tests {
+    use super::*;
+
+    const N: u32 = 128;
+
+    /// A solid red square of `side`, centred in an otherwise empty icon file.
+    fn icon(side: u32) -> Vec<u8> {
+        let mut v = vec![0u8; (N * N * 4) as usize];
+        let a = (N - side) / 2;
+        for y in a..a + side {
+            for x in a..a + side {
+                let i = ((y * N + x) * 4) as usize;
+                v[i + 2] = 255;
+                v[i + 3] = 255;
+            }
+        }
+        v
+    }
+
+    /// Width of the red artwork on the middle row.
+    fn width(v: &[u8]) -> u32 {
+        (0..N)
+            .filter(|x| {
+                let i = ((N / 2 * N + x) * 4) as usize;
+                v[i + 2] > 200 && v[i] < 80
+            })
+            .count() as u32
+    }
+
+    #[test]
+    fn an_icon_with_a_wide_margin_looks_as_big_as_its_neighbour() {
+        let (small, big) = (icon(80), icon(124));
+        let before = width(&plate_custom(&big, N, 60, 1)) as i32
+            - width(&plate_custom(&small, N, 60, 1)) as i32;
+        let after =
+            width(&plate_even(&big, N, 60, 1)) as i32 - width(&plate_even(&small, N, 60, 1)) as i32;
+        assert!(before > 30, "the two differed before: {before}");
+        assert!(after.abs() <= 3, "and match now: {after}");
+    }
+
+    #[test]
+    fn a_tiny_or_empty_icon_file_does_not_break_the_dock() {
+        assert!(width(&plate_even(&icon(16), N, 60, 1)) <= 26);
+        let empty = vec![0u8; (N * N * 4) as usize];
+        assert_eq!(plate_even(&empty, N, 60, 1).len(), empty.len());
+        assert!(plate_even(&[], 0, 60, 1).is_empty());
+    }
+}
+
 pub fn free(bgra: &[u8], n: u32) -> Vec<u8> {
     if n < 8 || bgra.len() < (n * n * 4) as usize {
         return bgra.to_vec();

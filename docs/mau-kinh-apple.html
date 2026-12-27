@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mẫu kính: Azr và Liquid Glass</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:20px;background:#0e0f14;color:#eef0f6;font:14px/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin-bottom:16px}
+h1{font-size:18px;font-weight:600;margin:0;flex:1 1 260px}
+header button{font:inherit;color:inherit;background:#262833;border:1px solid #454857;border-radius:10px;min-height:36px;padding:0 14px;cursor:pointer}
+header button:focus-visible,.panel:focus-visible{outline:2px solid #7db4ff;outline-offset:3px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:16px}
+h2{font-size:15px;font-weight:600;margin:0}
+.sub{margin:2px 0 8px;color:#a9adbd;font-size:13px;min-height:38px}
+.scene{position:relative;height:560px;border-radius:14px;overflow:hidden;touch-action:none;
+ background:radial-gradient(circle at 20% 15%,#ff3d81 0 9%,transparent 34%),radial-gradient(circle at 85% 30%,#2b6bff 0 10%,transparent 42%),radial-gradient(circle at 40% 85%,#a435ff 0 12%,transparent 46%),#130a2b}
+.scene::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(115deg,transparent 0 34px,rgba(255,255,255,.34) 34px 37px)}
+.words{position:absolute;inset:14px;font-size:21px;font-weight:600;line-height:1.75;color:#fff;overflow:hidden;user-select:none}
+.light .scene{background:radial-gradient(circle at 20% 15%,#ffc2d6 0 9%,transparent 36%),radial-gradient(circle at 85% 30%,#b9d3ff 0 10%,transparent 44%),#f6f4fb}
+.light .scene::before{background:repeating-linear-gradient(115deg,transparent 0 34px,rgba(40,40,90,.28) 34px 37px)}
+.light .words{color:#1b1b2c}
+.panel,.pill{position:absolute;left:0;top:0;cursor:grab;user-select:none;color:#f4f5fa}
+.panel{width:290px;height:372px;padding:16px;border-radius:28px}
+.pill{width:170px;height:46px;border-radius:23px;display:flex;align-items:center;justify-content:center;font-weight:600}
+.panel>*,.pill>*{position:relative}
+.row{display:flex;align-items:center;gap:8px}
+.row b{flex:1;font-weight:600;font-size:15px}
+.chip{border-radius:14px;padding:3px 11px;font-size:12px;background:rgba(255,255,255,.16)}
+.card{margin-top:10px;padding:9px 12px;border-radius:15px;background:rgba(255,255,255,.12);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;margin-top:6px;font-size:13px}
+.grid span{height:27px;line-height:27px}
+.grid .d{opacity:.72}
+.grid .t{background:#ff375f;color:#fff;border-radius:50%;width:27px;margin:auto;font-weight:600}
+
+.azr{background:rgba(26,28,30,.785);backdrop-filter:blur(36px) saturate(1.1);border:1px solid rgba(255,255,255,.13)}
+.mid{background:linear-gradient(180deg,rgba(255,255,255,.10),transparent 26%),rgba(24,25,32,.56);backdrop-filter:blur(22px) saturate(1.7);
+ box-shadow:0 18px 44px rgba(0,0,0,.45),0 3px 10px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.55),inset 0 0 0 1px rgba(255,255,255,.16),inset 0 -1px 0 rgba(255,255,255,.26)}
+.apple{background:rgba(22,23,32,.36);box-shadow:0 22px 54px rgba(0,0,0,var(--sh,.5)),0 3px 10px rgba(0,0,0,.26);transition:box-shadow .3s,background .3s,color .3s}
+.panel.apple{backdrop-filter:blur(9px) url(#lensP) saturate(1.75) brightness(.82)}
+.pill.apple{background:rgba(22,23,32,.2);backdrop-filter:blur(4px) url(#lensS) saturate(1.6)}
+.apple::before{content:"";position:absolute;inset:0;border-radius:inherit;padding:1.6px;pointer-events:none;
+ background:linear-gradient(var(--a,125deg),rgba(255,255,255,.95),rgba(255,255,255,.12) 32%,rgba(255,255,255,.08) 66%,rgba(255,255,255,.7));
+ mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+.apple::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;box-shadow:inset 0 0 16px rgba(255,255,255,.17)}
+.light .apple{--sh:.2}
+.light .panel.apple{backdrop-filter:blur(9px) url(#lensP) saturate(1.6) brightness(.62);background:rgba(28,29,40,.4)}
+.light .pill.apple{color:#16171f;background:rgba(255,255,255,.34)}
+svg.defs{position:absolute;width:0;height:0}
+footer{margin-top:14px;color:#a9adbd;font-size:13px;max-width:80ch}
+</style>
+</head>
+<body>
+<header>
+ <h1>Kéo tấm kính để thấy nền phía sau đổi ra sao</h1>
+ <button id="bg" aria-pressed="false">Đổi sang nền sáng</button>
+ <button id="reset">Về chỗ cũ</button>
+</header>
+<main class="cols" id="cols"></main>
+<footer>Mẫu ghost tự dựng theo tài liệu công khai của Apple, chạy trong trình duyệt nhân Chromium. Không phải ảnh chụp máy Mac; độ cong, độ mờ là ghost ước lượng. Cột 1 dùng đúng số màu, độ phủ và độ mờ trong code Azr.</footer>
+<svg class="defs" aria-hidden="true"><defs id="defs"></defs></svg>
+<script>
+const kinds=[
+ ['azr','1. Azr hiện tại','Mờ đều, viền mảnh, không bóng. Nền phía sau gần như mất hẳn.'],
+ ['mid','2. Azr nâng cấp, nhẹ máy','Thêm bóng đổ, viền sáng, màu nền lọt qua rõ hơn. Chưa bẻ cong.'],
+ ['apple','3. Theo chuẩn Apple','Mép bẻ cong hình phía sau, viền sáng đổi theo vị trí, bóng và chữ đổi theo nền.']];
+const text='Azr Dock thanh menu Dynamic Island lịch thông báo Tập trung Win+A cửa sổ hàng phải '.repeat(9);
+let days='';['T2','T3','T4','T5','T6','T7','CN'].forEach(d=>days+=`<span class="d">${d}</span>`);
+days+='<span class="d">30</span>';for(let i=1;i<=31;i++)days+=`<span${i===27?' class="t"':''}>${i}</span>`;
+for(let i=1;i<=3;i++)days+=`<span class="d">${i}</span>`;
+cols.innerHTML=kinds.map(([k,t,s])=>`<section><h2>${t}</h2><p class="sub">${s}</p><div class="scene"><div class="words" aria-hidden="true">${text}</div>
+<div class="panel ${k}" tabindex="0" aria-label="Tấm kính ${t}, dùng phím mũi tên để dời"><div class="row"><b>Thông báo</b><span class="chip">Xoá tất cả</span></div>
+<div class="card"><strong>Claude</strong><br>11 ảnh đã merge vào dev</div>
+<div class="card"><div class="row"><b>Tháng 12, 2026</b></div><div class="grid">${days}</div></div></div>
+<div class="pill ${k}"><span>Tập trung</span></div></div></section>`).join('');
+
+// Displacement map: only the bevel along the edge bends light, the middle stays flat.
+function lens(id,w,h,r,bevel,scale){
+ const c=document.createElement('canvas');c.width=w;c.height=h;
+ const x=c.getContext('2d'),im=x.createImageData(w,h);
+ for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+  const px=i+.5-w/2,py=j+.5-h/2,qx=Math.abs(px)-(w/2-r),qy=Math.abs(py)-(h/2-r);
+  const ox=Math.max(qx,0),oy=Math.max(qy,0),len=Math.hypot(ox,oy);
+  const inside=r-len-Math.min(Math.max(qx,qy),0);
+  let nx,ny;if(len>0){nx=ox/len;ny=oy/len}else if(qx>qy){nx=1;ny=0}else{nx=0;ny=1}
+  nx*=Math.sign(px);ny*=Math.sign(py);
+  const t=Math.min(Math.max(1-inside/bevel,0),1),m=1-Math.sqrt(1-t*t);
+  const o=(j*w+i)*4;im.data[o]=128-nx*m*127;im.data[o+1]=128-ny*m*127;im.data[o+2]=128;im.data[o+3]=255;
+ }
+ x.putImageData(im,0,0);
+ return `<filter id="${id}" x="0" y="0" width="${w}" height="${h}" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+ <feImage href="${c.toDataURL()}" x="0" y="0" width="${w}" height="${h}" result="m" preserveAspectRatio="none"/>
+ <feDisplacementMap in="SourceGraphic" in2="m" scale="${scale}" xChannelSelector="R" yChannelSelector="G"/></filter>`;
+}
+defs.innerHTML=lens('lensP',290,372,28,30,120)+lens('lensS',170,46,23,20,70);
+
+const pos=new Map();
+function put(e,x,y){
+ const s=e.parentElement;x=Math.max(0,Math.min(s.clientWidth-e.offsetWidth,x));y=Math.max(0,Math.min(s.clientHeight-e.offsetHeight,y));
+ pos.set(e,[x,y]);e.style.left=x+'px';e.style.top=y+'px';
+ e.style.setProperty('--a',(95+60*(x+e.offsetWidth/2)/s.clientWidth+30*y/s.clientHeight)+'deg');
+}
+const twins=e=>document.querySelectorAll(e.classList.contains('panel')?'.panel':'.pill');
+function home(){document.querySelectorAll('.panel').forEach(e=>put(e,(e.parentElement.clientWidth-290)/2,28));
+ document.querySelectorAll('.pill').forEach(e=>put(e,(e.parentElement.clientWidth-170)/2,446))}
+document.querySelectorAll('.panel,.pill').forEach(e=>{
+ let g=null;
+ e.onpointerdown=v=>{g=[v.clientX-pos.get(e)[0],v.clientY-pos.get(e)[1]];e.setPointerCapture(v.pointerId)};
+ e.onpointermove=v=>{if(g)twins(e).forEach(o=>put(o,v.clientX-g[0],v.clientY-g[1]))};
+ e.onpointerup=e.onpointercancel=()=>g=null;
+ e.onkeydown=v=>{const d={ArrowLeft:[-10,0],ArrowRight:[10,0],ArrowUp:[0,-10],ArrowDown:[0,10]}[v.key];
+  if(d){v.preventDefault();const p=pos.get(e);twins(e).forEach(o=>put(o,p[0]+d[0],p[1]+d[1]))}};
+});
+bg.onclick=()=>{const l=document.body.classList.toggle('light');bg.textContent=l?'Đổi sang nền tối':'Đổi sang nền sáng'};
+bg.removeAttribute('aria-pressed');
+reset.onclick=home;addEventListener('resize',home);home();
+</script>
+</body>
+</html>

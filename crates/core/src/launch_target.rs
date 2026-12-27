@@ -230,9 +230,59 @@ pub fn launch_order(
     out
 }
 
+/// Who starts the app. Windows files a new process under the one that started
+/// it, so Task Manager counts a game opened by Azr as Azr's own memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opener {
+    /// Explorer starts it: the app gets its own group in Task Manager.
+    Explorer,
+    /// Azr starts it and learns at once if Windows refuses.
+    Azr,
+}
+
+/// Explorer shows its own error box and never reports a refusal, so it only
+/// gets targets that should open; the rest keep Azr's fallback chain.
+pub fn opener(file: &str, verb: &str, exists: bool) -> Opener {
+    let path = norm(file);
+    let installed_app = path.starts_with(r"shell:appsfolder\");
+    let protected = path.contains(r"\windowsapps\");
+    if verb == "open" && (installed_app || (exists && !protected)) {
+        Opener::Explorer
+    } else {
+        Opener::Azr
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_opened_from_the_dock_is_not_counted_as_azr_memory() {
+        let launcher = r"shell:AppsFolder\D:\Delta Force\launcher\df_garena_launcher.exe";
+        assert_eq!(opener(launcher, "open", false), Opener::Explorer);
+        assert_eq!(opener(r"D:\Games\game.exe", "open", true), Opener::Explorer);
+    }
+
+    #[test]
+    fn a_missing_exe_still_falls_back_to_the_next_candidate() {
+        let old = r"C:\Users\a\AppData\Local\Discord\app-1.0.1\Discord.exe";
+        assert_eq!(opener(old, "open", false), Opener::Azr);
+    }
+
+    #[test]
+    fn a_protected_store_exe_still_falls_back_to_the_next_candidate() {
+        let store = r"C:\Program Files\WindowsApps\Claude_1.0_x64\app\claude.exe";
+        assert_eq!(opener(store, "open", true), Opener::Azr);
+        assert_eq!(opener(&store.replace('\\', "/"), "open", true), Opener::Azr);
+    }
+
+    #[test]
+    fn run_as_administrator_and_links_keep_the_direct_way() {
+        assert_eq!(opener(r"C:\a.exe", "runas", true), Opener::Azr);
+        assert_eq!(opener("ms-settings:display", "open", false), Opener::Azr);
+        assert_eq!(opener("", "open", false), Opener::Azr);
+    }
 
     const USER: &str = "bob";
 

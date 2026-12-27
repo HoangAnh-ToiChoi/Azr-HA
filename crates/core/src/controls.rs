@@ -441,6 +441,49 @@ pub fn output_icon(name: &str) -> OutputIcon {
     }
 }
 
+/// A page that replaces the Control Center panel, macOS style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Focus,
+    Share,
+    Display,
+    /// Win+P: has no tile of its own.
+    Projection,
+    /// Opened from the Wi-Fi list.
+    WifiPassword,
+}
+
+/// Which part of a tile was pressed. A 1x1 tile is all icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    Icon,
+    Name,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap {
+    /// Turn the feature on or off; the panel stays open.
+    Toggle,
+    Open(Page),
+    /// Whatever the tile did before pages existed.
+    AsBefore,
+}
+
+/// macOS rule: the icon switches, the name shows more choices.
+/// `pages` is the "open tiles inside Azr" setting.
+pub fn tap(kind: Kind, area: Area, pages: bool) -> Tap {
+    if !pages {
+        return Tap::AsBefore;
+    }
+    match (kind, area) {
+        (Kind::Focus, Area::Icon) => Tap::Toggle,
+        (Kind::Focus, Area::Name) => Tap::Open(Page::Focus),
+        (Kind::Share, _) => Tap::Open(Page::Share),
+        (Kind::Display, _) => Tap::Open(Page::Display),
+        _ => Tap::AsBefore,
+    }
+}
+
 /// The "57%" shown beside a volume or brightness slider.
 pub fn percent_label(level: f32) -> String {
     let level = if level.is_nan() {
@@ -459,6 +502,33 @@ mod tests {
         assert_eq!(percent_label(0.05), "5%");
         assert_eq!(percent_label(0.574), "57%");
         assert_eq!(percent_label(1.0), "100%");
+    }
+
+    #[test]
+    fn tapping_the_focus_moon_toggles_without_leaving_the_panel() {
+        assert_eq!(tap(Kind::Focus, Area::Icon, true), Tap::Toggle);
+    }
+
+    #[test]
+    fn tapping_the_focus_name_opens_its_page() {
+        assert_eq!(tap(Kind::Focus, Area::Name, true), Tap::Open(Page::Focus));
+    }
+
+    #[test]
+    fn share_and_display_open_their_page_wherever_they_are_tapped() {
+        for area in [Area::Icon, Area::Name] {
+            assert_eq!(tap(Kind::Share, area, true), Tap::Open(Page::Share));
+            assert_eq!(tap(Kind::Display, area, true), Tap::Open(Page::Display));
+        }
+    }
+
+    #[test]
+    fn with_the_option_off_every_tile_acts_as_before() {
+        for kind in ALL {
+            for area in [Area::Icon, Area::Name] {
+                assert_eq!(tap(kind, area, false), Tap::AsBefore);
+            }
+        }
     }
 
     #[test]

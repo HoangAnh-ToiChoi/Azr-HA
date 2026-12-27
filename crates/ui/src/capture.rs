@@ -49,12 +49,34 @@ pub struct Opened {
     handed_over: bool,
 }
 
+/// Closing waits for Windows (80-250 ms measured for a few cards), so it
+/// happens on a worker. The device goes along: the last one to let go of it
+/// pays for its shutdown, and that must not be the UI thread either.
+fn close_later(
+    session: &GraphicsCaptureSession,
+    pool: &Direct3D11CaptureFramePool,
+    device: &IDirect3DDevice,
+) {
+    struct Closing(
+        GraphicsCaptureSession,
+        Direct3D11CaptureFramePool,
+        #[allow(dead_code)] IDirect3DDevice,
+    );
+    // SAFETY: agile WinRT objects, see `Opened`.
+    unsafe impl Send for Closing {}
+    let closing = Closing(session.clone(), pool.clone(), device.clone());
+    crate::closer::later(move || {
+        let closing = closing;
+        let _ = closing.0.Close();
+        let _ = closing.1.Close();
+    });
+}
+
 impl Drop for Opened {
     /// Never finished (the window left the queue meanwhile): stop capturing.
     fn drop(&mut self) {
         if !self.handed_over {
-            let _ = self.session.Close();
-            let _ = self.pool.Close();
+            close_later(&self.session, &self.pool, &self.device);
         }
     }
 }
@@ -198,7 +220,6 @@ impl Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        close_later(&self.session, &self.pool, &self.device);
     }
 }

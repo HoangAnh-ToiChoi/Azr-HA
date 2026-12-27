@@ -28,16 +28,17 @@ pub fn note(msg: &MSG, took: Duration) {
 
 /// Times one step inside a slow message; logs it as `span` when it takes
 /// 8 ms or more, so a `stall` line can be broken down to its cause.
-pub struct Span(&'static str, std::time::Instant);
+pub struct Span(&'static str, std::time::Instant, u64);
 
 impl Span {
     pub fn new(name: &'static str) -> Self {
-        Span(name, std::time::Instant::now())
+        Span(name, std::time::Instant::now(), crate::cost::now())
     }
 }
 
 impl Drop for Span {
     fn drop(&mut self) {
+        crate::cost::step(self.0, self.2);
         let ms = self.1.elapsed().as_millis();
         if ms >= 8 {
             azr_platform::log::line("span", &format!("{} ms={ms}", self.0));

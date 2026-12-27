@@ -48,6 +48,8 @@ pub struct View {
     pub node: ContainerVisual,
     pub icon: Option<SpriteVisual>,
     pub dot: Option<SpriteVisual>,
+    badge: Option<ContainerVisual>,
+    pub badge_text: Option<String>,
     base_w: f32,
     icon_px: f32,
     ax: SpringScalarNaturalMotionAnimation,
@@ -81,6 +83,8 @@ impl View {
             node,
             icon: None,
             dot: None,
+            badge: None,
+            badge_text: None,
             base_w,
             icon_px,
             ax: spring(comp, 0.72, 80)?,
@@ -89,6 +93,24 @@ impl View {
             dox: spring(comp, 0.75, 80)?,
             bounce: spring(comp, 0.45, 90)?,
         })
+    }
+
+    /// What the icon shows, to tell whether it can stay when the list changes.
+    pub fn face(&self) -> (&str, bool) {
+        match &self.kind {
+            Kind::App { path } => (path, self.dot.is_some()),
+            _ => ("", false),
+        }
+    }
+
+    /// Back on the emptied icon layer, on top of what is already there.
+    pub fn put_back(&self, content: &ContainerVisual) -> Result<()> {
+        let kids = content.Children()?;
+        kids.InsertAtTop(&self.node)?;
+        if let Some(dot) = &self.dot {
+            kids.InsertAtTop(dot)?;
+        }
+        Ok(())
     }
 
     pub fn app(
@@ -270,6 +292,82 @@ impl View {
             Z: 1.0,
         })?;
         self.node.SetOpacity(0.85)?;
+        Ok(())
+    }
+
+    /// Up and back down once, landing where the icon rests.
+    pub fn hop(&self, comp: &Compositor, rest_y: f32, millis: u32) -> Result<()> {
+        let up = comp.CreateCubicBezierEasingFunction(
+            Vector2 { X: 0.2, Y: 0.7 },
+            Vector2 { X: 0.5, Y: 1.0 },
+        )?;
+        let down = comp.CreateCubicBezierEasingFunction(
+            Vector2 { X: 0.5, Y: 0.0 },
+            Vector2 { X: 0.8, Y: 0.3 },
+        )?;
+        let a = comp.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrameWithEasingFunction(0.5, rest_y - self.icon_px * 0.45, &up)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, rest_y, &down)?;
+        a.SetDuration(ms(millis))?;
+        self.node.StartAnimation(&HSTRING::from("Offset.Y"), &a)
+    }
+
+    /// Red pill with `text` on the top right corner; `None` removes it.
+    pub fn set_badge(
+        &mut self,
+        comp: &Compositor,
+        gfx: &azr_ui::gfx::Gfx,
+        text: Option<&str>,
+        zoom: f32,
+    ) -> Result<()> {
+        if let Some(old) = self.badge.take() {
+            self.node.Children()?.Remove(&old)?;
+        }
+        self.badge_text = None;
+        let Some(text) = text else { return Ok(()) };
+        let h = (self.icon_px * 0.38).round();
+        // Drawn at the size of the magnified icon, so it stays sharp there.
+        let style = azr_platform::text::Style {
+            px: (h * 0.72 * zoom).round() as i32,
+            weight: 600,
+        };
+        let (tw, th) = azr_platform::text::measure(text, &style);
+        let Some(bmp) = azr_platform::text::render(text, &style, tw + 2, th) else {
+            return Ok(());
+        };
+        let (tw, th) = (bmp.w as f32 / zoom, bmp.h as f32 / zoom);
+        let w = (tw + h * 0.45).max(h);
+        let pill = comp.CreateContainerVisual()?;
+        pill.SetOffset(Vector3 {
+            X: self.icon_px - w * 0.82,
+            Y: -h * 0.12,
+            Z: 0.0,
+        })?;
+        let back = comp.CreateSpriteVisual()?;
+        back.SetSize(Vector2 { X: w, Y: h })?;
+        back.SetBrush(&comp.CreateColorBrushWithColor(Color {
+            A: 255,
+            R: 255,
+            G: 59,
+            B: 48,
+        })?)?;
+        back.SetClip(&rounded_clip(comp, w, h, h / 2.0)?)?;
+        let digits = comp.CreateSpriteVisual()?;
+        let brush =
+            comp.CreateSurfaceBrushWithSurface(&gfx.surface_from_bgra(bmp.w, bmp.h, &bmp.bgra)?)?;
+        brush.SetStretch(CompositionStretch::Fill)?;
+        digits.SetBrush(&brush)?;
+        digits.SetSize(Vector2 { X: tw, Y: th })?;
+        digits.SetOffset(Vector3 {
+            X: (w - tw) / 2.0,
+            Y: (h - th) / 2.0,
+            Z: 0.0,
+        })?;
+        pill.Children()?.InsertAtTop(&back)?;
+        pill.Children()?.InsertAtTop(&digits)?;
+        self.node.Children()?.InsertAtTop(&pill)?;
+        self.badge = Some(pill);
+        self.badge_text = Some(text.to_string());
         Ok(())
     }
 

@@ -5,6 +5,7 @@ pub struct Network {
     pub secured: bool,
     pub connected: bool,
     pub profile: Option<String>,
+    pub lock: crate::wifi_join::Lock,
 }
 
 impl Network {
@@ -22,6 +23,9 @@ pub fn merge(raw: Vec<Network>) -> Vec<Network> {
         match out.iter_mut().find(|o| o.ssid == n.ssid) {
             Some(o) => {
                 o.signal = o.signal.max(n.signal);
+                if !o.secured {
+                    o.lock = n.lock;
+                }
                 o.secured |= n.secured;
                 o.connected |= n.connected;
                 if o.profile.is_none() {
@@ -140,6 +144,7 @@ mod tests {
             secured: true,
             connected,
             profile: profile.map(Into::into),
+            ..Default::default()
         }
     }
 

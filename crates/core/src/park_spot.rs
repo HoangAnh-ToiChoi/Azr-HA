@@ -9,14 +9,17 @@ const MIN_SIZE: (i32, i32) = (200, 120);
 pub const MAX_BAR: i32 = 60;
 /// Lowest a step's bottom edge may be (the old single spot).
 const FLOOR: i32 = 4;
-/// Distance between two steps on both axes.
-const STRIDE: i32 = 4;
+/// Distance between two steps sideways. As small as it gets: the menu bar is
+/// see-through, and a window parked further in shows its edge behind it.
+const STRIDE_X: i32 = 1;
+/// Distance between two steps down: room for a window rounded by a pixel.
+const STRIDE_Y: i32 = 4;
 /// How far a (grown/shifted) window may be from a corner and still own it.
 const TOL: i32 = 2;
 
 /// Number of steps under a menu bar of `bar_h` px (0 = no bar: just one).
 pub fn steps(bar_h: i32) -> usize {
-    ((bar_h.clamp(FLOOR, MAX_BAR) - FLOOR) / STRIDE + 1) as usize
+    ((bar_h.clamp(FLOOR, MAX_BAR) - FLOOR) / STRIDE_Y + 1) as usize
 }
 
 /// (right, bottom) edge of the window parked on step `k`; every bottom stays
@@ -24,7 +27,7 @@ pub fn steps(bar_h: i32) -> usize {
 fn corner(k: usize, bar_h: i32) -> (i32, i32) {
     let bar = bar_h.clamp(FLOOR, MAX_BAR);
     let k = k.min(steps(bar_h) - 1) as i32;
-    (4 + STRIDE * k, bar - STRIDE * k)
+    (4 + STRIDE_X * k, bar - STRIDE_Y * k)
 }
 
 /// Rect of a window of `size` parked on step `k` (never smaller than 200x120).
@@ -34,33 +37,34 @@ pub fn spot(k: usize, size: (i32, i32), bar_h: i32) -> Rect {
     (right - w, bottom - h, right, bottom)
 }
 
-/// True when `r` sits at a staircase corner (any bar height up to the max,
-/// 1 px slack) or on the old 4x4 spot (2 px slack), and reaches far enough
-/// left/up that no ordinary window could be there.
+/// True when `r` sits at a staircase corner (any bar height up to the
+/// max, also those of older versions, 4 px apart both ways) or on the old 4x4
+/// spot (2 px slack), and reaches far enough left/up that no ordinary window
+/// could be there.
 pub fn is_parked(r: Rect) -> bool {
     if !(r.0 < -100 && r.1 < -50) {
         return false;
     }
     let old = (r.2 - 4).abs() <= TOL && (r.3 - 4).abs() <= TOL;
-    let k = (r.2 - 4 + 1).div_euclid(STRIDE);
-    let near_step = (r.2 - (4 + STRIDE * k)).abs() <= 1;
-    let stair = near_step && r.2 >= 3 && r.3 >= FLOOR - 1 && r.3 + STRIDE * k <= MAX_BAR + 1;
+    // What tells the steps apart from a window near the corner: right and
+    // bottom together never exceed the staircase's.
+    let stair = r.2 >= 3 && r.3 >= FLOOR - 1 && (r.2 - 4) + r.3 <= MAX_BAR + 1;
     old || stair
 }
 
 /// Lowest step not owned by any of the already parked rects; step 0 when all
-/// are used. A rect owns the step whose corner is nearest to its right/bottom
-/// edge (within the slack), so a window that grew still counts once.
+/// are used.
 pub fn lowest_free_step(parked: &[Rect], bar_h: i32) -> usize {
     let n = steps(bar_h);
     let mut used = vec![false; n];
     for r in parked {
-        // A step is taken when this rect covers its own last pixel: that
-        // includes its own step (even if the window grew a little) and any
-        // step of a different bar height it would hide.
+        // A step is taken when this rect covers its own last pixel: its own
+        // step (also when it was rounded by a pixel) and any step of a
+        // different bar height it would hide.
         for (k, u) in used.iter_mut().enumerate() {
             let c = corner(k, bar_h);
-            if r.2 >= c.0 - 1 && r.3 >= c.1 - 1 {
+            let own = (r.2 - c.0).abs() <= 1 && (r.3 - c.1).abs() <= 1;
+            if own || (r.2 >= c.0 && r.3 >= c.1) {
                 *u = true;
             }
         }
@@ -86,6 +90,37 @@ mod tests {
 
     fn inside(r: Rect, x: i32, y: i32) -> bool {
         x >= r.0 && x < r.2 && y >= r.1 && y < r.3
+    }
+
+    #[test]
+    fn six_apps_in_the_strip_show_no_edge_through_the_clear_menu_bar() {
+        // Windows draws 10 px of empty border around a window at 175 %; more
+        // than that past the screen edge shows through the menu bar.
+        let mut parked = Vec::new();
+        for n in 1..=6 {
+            let r = spot(lowest_free_step(&parked, 52), (1200, 800), 52);
+            assert!(r.2 <= 10, "app {n} shows {} px", r.2 - 10);
+            parked.push(r);
+        }
+    }
+
+    #[test]
+    fn windows_parked_by_the_previous_version_are_still_recognised() {
+        for k in 0..13 {
+            let (r, b) = (4 + 4 * k, 52 - 4 * k);
+            assert!(is_parked((r - 900, b - 700, r, b)), "old step {k}");
+        }
+    }
+
+    #[test]
+    fn a_parked_window_that_shrank_a_pixel_is_not_covered_by_the_next() {
+        for (dr, db) in [(1, 0), (0, 1), (1, 1)] {
+            let mut first = spot(0, (1200, 800), 52);
+            first.2 -= dr;
+            first.3 -= db;
+            let next = spot(lowest_free_step(&[first], 52), (1300, 900), 52);
+            assert!(!inside(next, first.2 - 1, first.3 - 1), "shrank {dr},{db}");
+        }
     }
 
     #[test]
@@ -148,11 +183,13 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_grew_still_owns_its_step_once() {
+    fn a_window_that_grew_and_the_next_one_both_keep_a_pixel() {
         let mut grown = spot(0, (800, 600), BAR);
         grown.2 += 1;
-        grown.3 -= 1;
-        assert_eq!(lowest_free_step(&[grown], BAR), 1);
+        grown.3 += 1;
+        let next = spot(lowest_free_step(&[grown], BAR), (900, 700), BAR);
+        assert!(!inside(grown, next.2 - 1, next.3 - 1));
+        assert!(!inside(next, grown.2 - 1, grown.3 - 1));
     }
 
     #[test]
@@ -190,7 +227,7 @@ mod tests {
 
     #[test]
     fn a_window_touching_the_primary_from_a_left_monitor_is_not_parked() {
-        // Right edge 40 would be step 9, whose bottom can only be <= 24.
+        // Too far right and down together for any step.
         assert!(!is_parked((-1900, -300, 40, 40)));
         assert!(!is_parked((-1900, -300, 20, 56)));
         assert!(!is_parked((-1900, -300, 4, 700)));

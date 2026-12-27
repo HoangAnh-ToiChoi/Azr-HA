@@ -328,11 +328,22 @@ fn image_from_dib(dib: &[u8], now: i64) -> Option<Image> {
     })
 }
 
-pub fn history() -> Vec<Entry> {
+/// The kept texts, without the ones that are too old.
+fn fresh_history() -> std::sync::MutexGuard<'static, Vec<Entry>> {
     let now = now_secs();
     let mut g = HISTORY.lock().unwrap();
     g.retain(|e| now - e.at <= KEEP_SECS);
-    g.clone()
+    g
+}
+
+pub fn history() -> Vec<Entry> {
+    fresh_history().clone()
+}
+
+/// How many texts and pictures are kept.
+pub fn stored() -> usize {
+    let texts = fresh_history().len();
+    texts + IMAGES.lock().unwrap().len()
 }
 
 pub fn clear() {
@@ -517,6 +528,12 @@ pub fn shutdown() {
     }
 }
 
+/// Whether some window holds the clipboard open right now.
+pub fn is_open() -> bool {
+    use windows::Win32::System::DataExchange::GetOpenClipboardWindow;
+    unsafe { GetOpenClipboardWindow() }.is_ok_and(|h| !h.0.is_null())
+}
+
 /// Replaces the clipboard content with `bytes` in `format`.
 fn set_clip(format: u32, bytes: &[u8]) -> bool {
     unsafe {
@@ -549,6 +566,28 @@ fn set_clip(format: u32, bytes: &[u8]) -> bool {
             std::thread::sleep(std::time::Duration::from_millis(12));
         }
         false
+    }
+}
+
+/// The text now on the clipboard, for pasting into one of Azr's own fields.
+pub fn text_to_paste(owner: isize) -> Option<String> {
+    unsafe {
+        OpenClipboard(Some(HWND(owner as *mut _))).ok()?;
+        let text = (|| {
+            let g = windows::Win32::Foundation::HGLOBAL(GetClipboardData(CF_UNICODETEXT).ok()?.0);
+            let size = GlobalSize(g).min(MAX_CLIPBOARD_BYTES) / 2;
+            let p = GlobalLock(g) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let units = std::slice::from_raw_parts(p, size);
+            let end = units.iter().position(|c| *c == 0).unwrap_or(size);
+            let text = String::from_utf16_lossy(&units[..end]);
+            let _ = GlobalUnlock(g);
+            Some(text)
+        })();
+        let _ = CloseClipboard();
+        text
     }
 }
 

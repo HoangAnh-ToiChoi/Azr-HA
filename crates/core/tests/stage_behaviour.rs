@@ -1217,25 +1217,40 @@ fn live_captures_wait_only_briefly_after_a_card_lands() {
 }
 
 #[test]
-fn pinned_strip_stays_visible_when_a_window_covers_it() {
-    assert!(strip_wanted(true, true, false, false));
-    assert!(strip_wanted(true, true, true, false));
+fn pinned_strip_stays_visible_when_an_ordinary_window_covers_it() {
+    assert!(strip_wanted(true, true, false, false, false));
+    assert!(strip_wanted(true, true, false, true, false));
+}
+
+#[test]
+fn pinned_strip_hides_under_a_maximized_app_and_comes_back_after() {
+    // Claude maximized over the whole screen: the cards must not float on it.
+    assert!(!strip_wanted(true, true, true, false, false));
+    // Restored to a normal size, or minimized: the strip shows by itself.
+    assert!(strip_wanted(true, true, false, false, false));
+    assert!(strip_wanted(true, false, false, false, false));
+}
+
+#[test]
+fn touching_the_screen_edge_still_reaches_the_cards_under_a_maximized_app() {
+    assert!(strip_wanted(true, true, true, true, false));
+    assert!(!strip_wanted(true, true, true, true, true));
 }
 
 #[test]
 fn pinned_strip_still_hides_for_fullscreen_and_game() {
-    assert!(!strip_wanted(true, false, false, true));
-    assert!(!strip_wanted(true, true, true, true));
+    assert!(!strip_wanted(true, false, false, false, true));
+    assert!(!strip_wanted(true, true, false, true, true));
 }
 
 #[test]
 fn auto_hide_strip_hides_when_a_window_covers_it() {
-    assert!(!strip_wanted(false, true, false, false));
-    assert!(strip_wanted(false, false, false, false));
+    assert!(!strip_wanted(false, true, false, false, false));
+    assert!(strip_wanted(false, false, false, false, false));
 }
 
 #[test]
 fn auto_hide_strip_peeks_when_hovered() {
-    assert!(strip_wanted(false, true, true, false));
-    assert!(!strip_wanted(false, true, true, true));
+    assert!(strip_wanted(false, true, false, true, false));
+    assert!(!strip_wanted(false, true, false, true, true));
 }

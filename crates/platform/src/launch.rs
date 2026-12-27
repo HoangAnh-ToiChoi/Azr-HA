@@ -43,7 +43,65 @@ fn shell_options(file: &HSTRING, params: Option<&HSTRING>) -> SHELLEXECUTEINFOW 
     }
 }
 
+/// Ask the running Explorer (through its desktop window) to open `file`, so the
+/// new process belongs to Explorer instead of Azr.
+fn execute_via_explorer(file: &str, params: Option<&str>) -> windows::core::Result<()> {
+    use windows::core::{Interface, BSTR};
+    use windows::Win32::{
+        System::{
+            Com::{CoCreateInstance, IDispatch, IServiceProvider, CLSCTX_LOCAL_SERVER},
+            Variant::VARIANT,
+        },
+        UI::{
+            Shell::{
+                IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows,
+                SID_STopLevelBrowser, ShellWindows, SVGIO_BACKGROUND, SWC_DESKTOP,
+                SWFO_NEEDDISPATCH,
+            },
+            WindowsAndMessaging::{AllowSetForegroundWindow, GetShellWindow},
+        },
+    };
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let mut hwnd = 0i32;
+        let none = VARIANT::default();
+        let browser: IShellBrowser = windows
+            .FindWindowSW(&none, &none, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?
+            .cast::<IServiceProvider>()?
+            .QueryService(&SID_STopLevelBrowser)?;
+        let desktop: IDispatch = browser
+            .QueryActiveShellView()?
+            .GetItemObject(SVGIO_BACKGROUND)?;
+        let shell: IShellDispatch2 = desktop
+            .cast::<IShellFolderViewDual>()?
+            .Application()?
+            .cast()?;
+        // The click landed on Azr: pass on the right to come to the front, or
+        // the new window would open behind the current one.
+        let mut explorer = 0u32;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut explorer));
+        let _ = AllowSetForegroundWindow(explorer);
+        shell.ShellExecute(
+            &BSTR::from(file),
+            &params.map_or_else(VARIANT::default, |p| BSTR::from(p).into()),
+            &none,
+            &BSTR::from("open").into(),
+            &SW_SHOWNORMAL.0.into(),
+        )
+    }
+}
+
 fn execute(file: &str, params: Option<&str>, verb: &str) -> windows::core::Result<()> {
+    use azr_core::launch_target::{opener, Opener};
+    if opener(file, verb, std::path::Path::new(file).exists()) == Opener::Explorer {
+        match execute_via_explorer(file, params) {
+            Ok(()) => return Ok(()),
+            Err(error) => crate::log::line(
+                "launch",
+                &format!("Explorer unavailable, opening directly: {error}"),
+            ),
+        }
+    }
     let target = HSTRING::from(file);
     let parameters = params.map(HSTRING::from);
     let mut exec = shell_options(&target, parameters.as_ref());
@@ -486,6 +544,42 @@ mod tests {
             unsafe { command.lpParameters.to_string() }.unwrap(),
             parameters.to_string_lossy()
         );
+    }
+
+    /// Opens and closes Character Map on the real desktop, so it runs by hand:
+    /// cargo test -p azr-platform opened_app_belongs -- --ignored --nocapture
+    #[test]
+    #[ignore = "opens a window on the real desktop"]
+    fn opened_app_belongs_to_explorer_not_azr() {
+        use std::{process::Command, time::Duration};
+        let query = "Get-CimInstance Win32_Process -Filter \"Name='charmap.exe'\" | \
+            ForEach-Object { \"$($_.ProcessId) $((Get-Process -Id $_.ParentProcessId).ProcessName)\" }";
+        let running = || {
+            let out = Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", query])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        assert_eq!(running(), "", "close Character Map first");
+        for file in [
+            system_tool("charmap.exe"),
+            r"shell:AppsFolder\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\charmap.exe".to_owned(),
+        ] {
+            open(&file);
+            let found = (0..20)
+                .find_map(|_| {
+                    std::thread::sleep(Duration::from_millis(200));
+                    Some(running()).filter(|line| !line.is_empty())
+                })
+                .expect("Character Map started");
+            let (pid, parent) = found.split_once(' ').unwrap();
+            let _ = Command::new("taskkill.exe")
+                .args(["/F", "/PID", pid])
+                .output();
+            println!("{file}: parent {parent}");
+            assert_eq!(parent, "explorer", "{file}");
+        }
     }
 
     #[test]

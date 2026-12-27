@@ -89,6 +89,17 @@ fn read_field(path: &str, field: &str) -> String {
     }
 }
 
+/// Whether [`friendly`] answers without reading the disk.
+pub fn known(path: &str) -> bool {
+    path.contains('?')
+        || path.to_lowercase().starts_with("shell:")
+        || CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|m| m.contains_key(path))
+}
+
 pub fn friendly(path: &str) -> String {
     if path.contains('?') || path.to_lowercase().starts_with("shell:") {
         return String::new();

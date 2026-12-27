@@ -3,7 +3,9 @@
 //! The timing itself is decided in `azr_core::winrect::swap_schedule`.
 
 use crate::{motion, prefs};
-use azr_core::winrect::{swap_schedule, swap_total_ms, Flight, Leg};
+use azr_core::winrect::{
+    hold_over_leaving, swap_schedule, swap_total_ms, Flight, Leg, COVER_HOLD_MS,
+};
 use azr_platform::wins::transitions;
 use windows::core::{Interface, HSTRING};
 use windows::Foundation::TimeSpan;
@@ -24,11 +26,12 @@ pub(super) fn flights(n: usize, arriving: bool) -> Vec<Flight> {
             }
         })
         .collect();
-    swap_schedule(
+    let flights = swap_schedule(
         &legs,
         prefs::get().stage_sequential,
         motion::stage_ms(motion::STAGE_SWAP_MS),
-    )
+    );
+    hold_over_leaving(&legs, flights, COVER_HOLD_MS)
 }
 
 /// Time until the whole swap (`n` slides) has landed.

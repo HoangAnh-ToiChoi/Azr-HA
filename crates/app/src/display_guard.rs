@@ -53,15 +53,26 @@ fn watch_arrival() {
                 .find(covering)
         });
     let front = focus::foreground();
-    let (after, fit) = {
+    let (after, fit, note) = {
         let mut guard = ARRIVAL.lock().unwrap_or_else(|e| e.into_inner());
         let a = guard.get_or_insert_with(Arrival::default);
         a.step(now, changed, found.as_ref().map(|c| c.hwnd), front);
+        // Before `fit_now`: a correction restarts the settling time.
+        let note = a.note_now(now);
         let fit = found.as_ref().is_some_and(|c| {
             needs_whole_screen(&c.class) && a.fit_now(now, fits(c.offset, c.window, c.monitor))
         });
-        (*a, fit)
+        (*a, fit, note)
     };
+    if let Some(c) = found.as_ref().filter(|_| note) {
+        azr_platform::log::line(
+            "fullscreen",
+            &format!(
+                "game window {} {} in front: {:?} at {:?} on {:?}",
+                c.hwnd, c.class, c.window, c.offset, c.monitor
+            ),
+        );
+    }
     if let Some(c) = found.as_ref().filter(|_| fit) {
         let ok = overlap::fit_to_monitor(c.hwnd, origin, c.monitor);
         azr_platform::log::line(
@@ -126,6 +137,7 @@ fn mark_pending() {
 
 /// Call from every WM_DISPLAYCHANGE handler (cheap, idempotent).
 pub fn note_change() {
+    crate::monitor_follow::on_display_change();
     LAST_CHANGE_MS.store(now_ms(), Ordering::Relaxed);
     watch_arrival();
     if game_owns_screen() {

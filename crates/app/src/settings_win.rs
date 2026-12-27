@@ -1,6 +1,7 @@
 use crate::dock::menu::{Item, Menu, MENU_CLOSE, MENU_PICK};
 use crate::popup::Popup;
 use crate::prefs::{self, Role, WM_PREFS};
+use azr_core::glass_theme::GlassTheme;
 use azr_core::hud::slider;
 use azr_core::i18n::Lang;
 use azr_core::settings::{Behavior, Material, Theme};
@@ -197,6 +198,9 @@ enum Action {
     SwitcherOn,
     HideIcons,
     DockPlates,
+    DockMac,
+    GlassTheme(azr_core::glass_theme::GlassTheme),
+    IslandTheme,
     DockSurface(u8),
     IconBackground(u8),
     MacIconCorners,
@@ -225,7 +229,10 @@ enum Action {
     HudCustom,
     UpdateNotice,
     WinACc,
+    CcPages,
     WinVAzr,
+    WinPAzr,
+    ClockPanelAzr,
     HideSnapBar,
     CcStyle(u8),
     StagePreview(u8),
@@ -1989,6 +1996,7 @@ impl Win {
                             Action::DownloadsStack,
                         ),
                         RowDef::Toggle(prefs::tr("Recent apps"), s.recent_apps, Action::RecentApps),
+                        RowDef::Toggle(prefs::tr("macOS-style Dock"), s.dock_mac, Action::DockMac),
                     ],
                 ),
                 (
@@ -2267,6 +2275,11 @@ impl Win {
                                 s.win_a_cc,
                                 Action::WinACc,
                             ),
+                            RowDef::Toggle(
+                                prefs::tr("Open Control Center pages inside Azr"),
+                                s.cc_pages,
+                                Action::CcPages,
+                            ),
                             RowDef::Segments(
                                 prefs::tr("Control Center background"),
                                 vec![
@@ -2281,6 +2294,16 @@ impl Win {
                                 prefs::tr("Win+V and Ctrl+Win+V open Azr panels"),
                                 s.win_v_azr,
                                 Action::WinVAzr,
+                            ),
+                            RowDef::Toggle(
+                                prefs::tr("Win+P opens Azr's projection panel"),
+                                s.win_p_azr,
+                                Action::WinPAzr,
+                            ),
+                            RowDef::Toggle(
+                                prefs::tr("Clicking the clock opens Azr's calendar"),
+                                s.clock_panel_azr,
+                                Action::ClockPanelAzr,
                             ),
                             RowDef::Toggle(
                                 prefs::tr("Hide snap layouts when dragging to the top"),
@@ -2344,6 +2367,15 @@ impl Win {
                         ),
                     ]
                 };
+                // "Follow the theme" is one more choice; the three old ones stay.
+                let mut island_opts = mat_opts(false);
+                let mut island_idx = mat_idx(s.notch_material);
+                if s.glass_theme != GlassTheme::Custom {
+                    island_opts.push((prefs::tr("Follow theme"), Action::IslandTheme));
+                    if s.island_theme {
+                        island_idx = island_opts.len() - 1;
+                    }
+                }
                 let ist = match s.icon_style {
                     IconStyle::Default => 0,
                     IconStyle::Dark => 1,
@@ -2459,6 +2491,21 @@ impl Win {
                             theme_idx,
                         )],
                     ),
+                    (
+                        Some(prefs::tr("Azr theme")),
+                        vec![RowDef::Segments(
+                            prefs::tr("One look for Dock, Win+A and Win+V"),
+                            GlassTheme::ALL
+                                .into_iter()
+                                .zip(["Own settings", "Deep dark", "Raised glass", "Clear crystal"])
+                                .map(|(t, name)| (prefs::tr(name), Action::GlassTheme(t)))
+                                .collect(),
+                            GlassTheme::ALL
+                                .iter()
+                                .position(|t| *t == s.glass_theme)
+                                .unwrap_or(0),
+                        )],
+                    ),
                     (Some(prefs::tr("Theme")), theme),
                     (
                         Some(prefs::tr("Glass")),
@@ -2470,8 +2517,8 @@ impl Win {
                             ),
                             RowDef::Segments(
                                 prefs::tr("floating panel material"),
-                                mat_opts(false),
-                                mat_idx(s.notch_material),
+                                island_opts,
+                                island_idx,
                             ),
                             RowDef::Slider(prefs::tr("Blur level"), s.blur, 0),
                             RowDef::Slider(prefs::tr("Transparency"), s.transparency, 1),
@@ -3974,6 +4021,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     prefs::update(|s| s.azr_update_notice = !s.azr_update_notice)
                 }
                 Some(Action::WinACc) => prefs::update(|s| s.win_a_cc = !s.win_a_cc),
+                Some(Action::WinPAzr) => prefs::update(|s| s.win_p_azr = !s.win_p_azr),
+                Some(Action::ClockPanelAzr) => {
+                    prefs::update(|s| s.clock_panel_azr = !s.clock_panel_azr)
+                }
+                Some(Action::CcPages) => prefs::update(|s| s.cc_pages = !s.cc_pages),
                 Some(Action::HideSnapBar) => {
                     prefs::update(|s| s.hide_snap_bar = !s.hide_snap_bar);
                     azr_platform::sys::set_snap_bar(!prefs::get().hide_snap_bar);
@@ -4039,6 +4091,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }),
                 Some(Action::DockSurface(v)) => prefs::update(|s| s.dock_surface = v.min(3)),
                 Some(Action::IconBackground(v)) => prefs::update(|s| s.icon_background = v.min(2)),
+                Some(Action::DockMac) => prefs::update(|s| s.dock_mac = !s.dock_mac),
+                Some(Action::GlassTheme(t)) => prefs::update(|s| s.glass_theme = t),
+                Some(Action::IslandTheme) => prefs::update(|s| s.island_theme = true),
                 Some(Action::DockPlates) => prefs::update(|s| s.dock_plates = !s.dock_plates),
                 Some(Action::IconPack) => prefs::update(|s| s.icon_pack = !s.icon_pack),
                 Some(Action::DownloadsStack) => {
@@ -4079,7 +4134,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Action::Anim) => prefs::update(|s| s.anim = !s.anim),
                 Some(Action::Autostart) => prefs::update(|s| s.autostart = !s.autostart),
                 Some(Action::Material(true, m)) => prefs::update(|s| s.dock_material = m),
-                Some(Action::Material(false, m)) => prefs::update(|s| s.notch_material = m),
+                Some(Action::Material(false, m)) => prefs::update(|s| {
+                    s.notch_material = m;
+                    s.island_theme = false;
+                }),
                 Some(Action::Tab(t)) => {
                     with_win(|w| w.select_page(t));
                 }

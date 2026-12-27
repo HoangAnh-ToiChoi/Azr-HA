@@ -159,6 +159,45 @@ pub fn force_quit_windows(windows: &[isize], image: &str) -> usize {
     terminated
 }
 
+/// Ends the whole Dock app: its windows' processes as before, then every
+/// process of it left in the background, which kept using RAM and kept the
+/// app in the tray. Returns how many were ended.
+pub fn force_quit_app(windows: &[isize], image: &str) -> usize {
+    if !force_quit_supported_image(image) {
+        return 0;
+    }
+    // Listed before anything dies: a child of a dead process cannot be traced.
+    let procs = snapshot();
+    let windows_dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let rest = azr_core::dock::family::app_to_kill(
+        image,
+        &procs,
+        &windows_dir,
+        crate::wins::names::company,
+    );
+    force_quit_windows(windows, image) + terminate_all(rest, &procs)
+}
+
+/// Whether the app runs at all, window or not. A process that hides its path
+/// (run as administrator) counts by its file name.
+pub fn app_runs(image: &str) -> bool {
+    use azr_core::dock::items::key_of;
+    let file = image.rsplit(['\\', '/']).next().unwrap_or_default();
+    if file.is_empty() {
+        return false;
+    }
+    let key = key_of(image);
+    let mut pids = Vec::new();
+    each_process(|pid, _, name| {
+        if name.eq_ignore_ascii_case(file) {
+            pids.push(pid);
+        }
+        true
+    });
+    pids.into_iter()
+        .any(|pid| image_of(pid).is_none_or(|i| key_of(&i) == key))
+}
+
 #[cfg(test)]
 mod force_quit_tests {
     use super::*;
@@ -226,21 +265,22 @@ fn image_of(pid: u32) -> Option<String> {
     }
 }
 
+type Brains = std::collections::HashMap<u32, (String, Option<String>)>;
+static BRAINS: std::sync::Mutex<Option<Brains>> = std::sync::Mutex::new(None);
+
+/// What [`brain_image`] already found for this process, if it looked.
+pub fn known_brain(pid: u32, image: &str) -> Option<Option<String>> {
+    let cache = BRAINS.lock().ok()?;
+    let (seen, brain) = cache.as_ref()?.get(&pid)?;
+    (seen == image).then(|| brain.clone())
+}
+
 /// The exe of the app a window's process belongs to (Steam.exe for a
 /// steamwebhelper window), or `None` when the process is its own app.
 /// Remembered per process, so the Dock's frequent window lists stay cheap.
 pub fn brain_image(pid: u32, image: &str) -> Option<String> {
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-    static CACHE: Mutex<Option<HashMap<u32, (String, Option<String>)>>> = Mutex::new(None);
-    if let Some((seen, brain)) = CACHE
-        .lock()
-        .ok()
-        .and_then(|c| c.as_ref().and_then(|m| m.get(&pid).cloned()))
-    {
-        if seen == image {
-            return brain;
-        }
+    if let Some(brain) = known_brain(pid, image) {
+        return brain;
     }
     // Only the chain of parents is read: no image lookup for every process.
     let mut parents = std::collections::HashMap::new();
@@ -269,14 +309,24 @@ pub fn brain_image(pid: u32, image: &str) -> Option<String> {
     let windows_dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let brain =
         azr_core::dock::family::brain_image(pid, &procs, &windows_dir, crate::wins::names::company);
-    if let Ok(mut c) = CACHE.lock() {
-        let map = c.get_or_insert_with(HashMap::new);
+    if let Ok(mut c) = BRAINS.lock() {
+        let map = c.get_or_insert_with(Brains::new);
         if map.len() > 512 {
             map.clear();
         }
         map.insert(pid, (image.to_string(), brain.clone()));
     }
     brain
+}
+
+/// Lower-case file names of every running program.
+pub fn running_images() -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    each_process(|_, _, name| {
+        names.insert(name.to_lowercase());
+        true
+    });
+    names
 }
 
 /// Every process with its parent and full image path, for `kill_family`.
@@ -298,9 +348,19 @@ fn snapshot() -> Vec<azr_core::dock::family::Proc> {
 /// Ordinary apps have no brain, so this kills nothing for them.
 fn kill_family(pid: u32, procs: &[azr_core::dock::family::Proc]) -> usize {
     let windows_dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let family = azr_core::dock::family::family_to_kill(
+        pid,
+        procs,
+        &windows_dir,
+        crate::wins::names::company,
+    );
+    terminate_all(family, procs)
+}
+
+/// Ends the given processes, never Azr or Windows' own shell.
+fn terminate_all(pids: Vec<u32>, procs: &[azr_core::dock::family::Proc]) -> usize {
     let me = std::process::id();
-    azr_core::dock::family::family_to_kill(pid, procs, &windows_dir, crate::wins::names::company)
-        .into_iter()
+    pids.into_iter()
         .filter(|&p| p != me)
         .filter(|&p| {
             procs

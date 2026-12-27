@@ -1,10 +1,11 @@
 use crate::dock::menu::{Card, Item, Menu, MENU_CLOSE, MENU_PICK};
 use crate::popup::Popup;
 use crate::{prefs, services};
+use azr_core::input_poll;
 use azr_core::menubar::{self as lay, Gap, Item as LItem, Placed};
 use azr_platform::icons::Bitmap;
 use azr_platform::text::{measure, render, render_icon, Style};
-use azr_platform::wins::{enumerate, focus, tracker};
+use azr_platform::wins::{enumerate, focus, tracker, warm};
 use azr_platform::{keys, launch, log, radio, shell, sys, time};
 use azr_ui::gfx::Gfx;
 use azr_ui::glass::Tier;
@@ -27,6 +28,8 @@ const WM_NOTCH: u32 = WM_APP + 71;
 const WM_TEST_NET: u32 = WM_APP + 75;
 const WM_INPUT_UTILITY: u32 = WM_APP + 79;
 const WM_INPUT_SWITCH: u32 = WM_APP + 78;
+/// Something may have switched the keyboard: read its mode soon.
+const WM_INPUT_HINT: u32 = WM_APP + 76;
 const WM_SIG_DONE: u32 = WM_APP + 80;
 /// Wi-Fi bars read by the worker: 0..=4, 255 = no Wi-Fi link.
 static SIG_BARS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
@@ -38,6 +41,8 @@ const T_APP: usize = 3;
 const T_FS: usize = 4;
 const T_SIG: usize = 5;
 const T_INPUT: usize = 7;
+/// The bar window that reads the keyboard mode (for `hint_input`).
+static INPUT_BAR: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 const T_MENU_SWITCH: usize = 6;
 const BAR_W: i32 = 600;
 const APP_W: i32 = 800;
@@ -112,6 +117,8 @@ struct Bar {
     input_labels: Vec<(Option<char>, ContainerVisual)>,
     input_seen: Option<std::time::Instant>,
     input_toggle_pending: bool,
+    /// Readings since the last hint (`input_poll::next_read_ms`).
+    input_reads: u8,
     input_utility: Option<azr_platform::tray::TrayApp>,
     input_reply:
         Option<std::sync::mpsc::Receiver<Option<(azr_platform::tray::TrayApp, Option<char>)>>>,
@@ -198,12 +205,29 @@ fn recolor(b: &Bitmap, rgb: [u8; 3]) -> Vec<u8> {
     out
 }
 
+/// The keyboard's V/E mode may have just changed. Any thread, returns at once.
+pub fn hint_input() {
+    let bar = INPUT_BAR.load(std::sync::atomic::Ordering::Relaxed);
+    if bar != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(bar as *mut _)),
+                WM_INPUT_HINT,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
 fn window_event(ev: u32, hwnd: isize) {
     CTL.with(|c| {
         if let Some(ctl) = c.borrow().as_ref() {
             unsafe {
                 if ev == tracker::EV_FOREGROUND {
                     let _ = PostMessageW(Some(ctl.hwnd), WM_APPCHG, WPARAM(0), LPARAM(0));
+                    // EVKey remembers the mode per app.
+                    hint_input();
                 } else if ev == tracker::EV_LOCATION && hwnd == focus::foreground() {
                     SetTimer(Some(ctl.hwnd), T_FS, 200, None);
                 }
@@ -310,6 +334,7 @@ fn apply_prefs() {
         let b = BAR.with(|c| c.borrow_mut().take());
         if let Some(b) = b {
             b.menu.hide();
+            INPUT_BAR.store(0, std::sync::atomic::Ordering::Relaxed);
             unsafe {
                 let _ = DestroyWindow(b.popup.hwnd);
             }
@@ -337,6 +362,7 @@ fn apply_prefs() {
             let b = BAR.with(|c| c.borrow_mut().take());
             if let Some(b) = b {
                 b.menu.hide();
+                INPUT_BAR.store(0, std::sync::atomic::Ordering::Relaxed);
                 unsafe {
                     let _ = DestroyWindow(b.popup.hwnd);
                 }
@@ -410,9 +436,10 @@ fn create(comp: &Compositor) -> windows_core::Result<Box<Bar>> {
         SetTimer(Some(popup.hwnd), T_SIG, 4_000, None);
         // First Wi-Fi reading right away, on the worker (see `T_SIG`).
         let _ = PostMessageW(Some(popup.hwnd), WM_TIMER, WPARAM(T_SIG), LPARAM(0));
-        SetTimer(Some(popup.hwnd), T_INPUT, 700, None);
+        SetTimer(Some(popup.hwnd), T_INPUT, input_poll::next_read_ms(0), None);
     }
     let hw = popup.hwnd.0 as isize;
+    INPUT_BAR.store(hw, std::sync::atomic::Ordering::Relaxed);
     let radios = radio::spawn(move || unsafe {
         let _ = PostMessageW(Some(HWND(hw as *mut _)), WM_APP + 22, WPARAM(0), LPARAM(0));
     });
@@ -490,6 +517,7 @@ fn create(comp: &Compositor) -> windows_core::Result<Box<Bar>> {
         input_labels: Vec::new(),
         input_seen: None,
         input_toggle_pending: false,
+        input_reads: 0,
         input_utility: None,
         input_reply: None,
         input_switch_reply: None,
@@ -523,6 +551,14 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_TIMER if wp.0 == T_APP => {
             let _ = KillTimer(Some(hwnd), T_APP);
+            static TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let tries = TRIES.swap(0, std::sync::atomic::Ordering::Relaxed);
+            let known = warm::ready(crate::fullscreen::foreground_for_overlap());
+            if azr_core::menubar::waits_for_name(known, tries) {
+                TRIES.store(tries + 1, std::sync::atomic::Ordering::Relaxed);
+                SetTimer(Some(hwnd), T_APP, 35, None);
+                return LRESULT(0);
+            }
             with_bar(|b| {
                 if b.refresh_app() {
                     b.relayout();
@@ -1413,6 +1449,7 @@ impl Bar {
             self.update_text_color();
         }
         if !self.dark_text && !prefs::get().menubar_glass && !prefs::get().menubar_material {
+            let _s = crate::stall::Span::new("menubar.shadow");
             self.shadow = true;
             self.draw_items();
             self.shadow = false;
@@ -1488,10 +1525,9 @@ impl Bar {
         let now = std::time::Instant::now();
         if mode.is_some() {
             self.input_seen = Some(now);
-        } else if self
-            .input_seen
-            .is_some_and(|seen| now.duration_since(seen).as_secs() < 2)
-        {
+        } else if self.input_seen.is_some_and(|seen| {
+            now.duration_since(seen).as_millis() < input_poll::KEEP_MODE_MS as u128
+        }) {
             return false;
         }
         let changed = self.input_mode != mode;
@@ -2153,6 +2189,10 @@ impl Bar {
                 self.switch_input();
             }
             DESKTOP => crate::showdesktop::toggle(),
+            CLOCK if prefs::get().clock_panel_azr => {
+                self.close_menu();
+                crate::clock_page::toggle(&self.comp, self.h);
+            }
             CLOCK => keys::chord(&[keys::WIN, 0x4E]),
             _ => {}
         }
@@ -2634,8 +2674,17 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_TIMER if wp.0 == T_INPUT => {
             with_bar(|b| {
-                let _ = SetTimer(Some(hwnd), T_INPUT, 650, None);
+                b.input_reads = b.input_reads.saturating_add(1);
+                let next = input_poll::next_read_ms(b.input_reads);
+                let _ = SetTimer(Some(hwnd), T_INPUT, next, None);
                 b.refresh_input_utility();
+            });
+            LRESULT(0)
+        }
+        WM_INPUT_HINT => {
+            with_bar(|b| {
+                b.input_reads = 0;
+                let _ = SetTimer(Some(hwnd), T_INPUT, input_poll::next_read_ms(0), None);
             });
             LRESULT(0)
         }
@@ -2684,7 +2733,8 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         _ => "change not confirmed",
                     },
                 );
-                let _ = SetTimer(Some(hwnd), T_INPUT, 150, None);
+                b.input_reads = 0;
+                let _ = SetTimer(Some(hwnd), T_INPUT, input_poll::next_read_ms(0), None);
             });
             LRESULT(0)
         }

@@ -103,7 +103,7 @@ impl WidgetAppearance {
             lang: settings.lang,
             clock_24h: settings.clock_24h,
             accent: settings.accent,
-            dock: prefs::look(prefs::Role::Dock),
+            dock: prefs::look(prefs::Role::OwnDock),
             gallery: prefs::look(prefs::Role::Themed),
         }
     }
@@ -552,7 +552,7 @@ impl Mgr {
         let m = MARGIN * d;
         let base = GlassParams::dark((w, h), RADIUS * d);
         let glass = if style() == 1 {
-            prefs::glass((w, h), RADIUS * d, prefs::Role::Dock)
+            prefs::glass((w, h), RADIUS * d, prefs::Role::OwnDock)
         } else {
             base
         };

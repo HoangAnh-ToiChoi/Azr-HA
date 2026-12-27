@@ -10,3 +10,4 @@ pub mod snapshot;
 pub mod thumbnail;
 pub mod tracker;
 pub mod transitions;
+pub mod warm;

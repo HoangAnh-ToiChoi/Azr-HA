@@ -61,6 +61,8 @@ pub struct Arrival {
     /// In front since then (or since the last correction).
     front_ms: Option<u64>,
     fit_tries: u8,
+    /// This visit was written to the log.
+    noted: bool,
 }
 
 impl Arrival {
@@ -83,7 +85,11 @@ impl Arrival {
             Some(h) if h == self.hwnd => {
                 if front == h {
                     self.seen_front = true;
-                    self.left_ms = None;
+                    if self.left_ms.take().is_some() {
+                        // A new visit: tabbing out twice must not use up the tries.
+                        self.fit_tries = 0;
+                        self.noted = false;
+                    }
                     self.front_ms.get_or_insert(now_ms);
                 } else {
                     self.front_ms = None;
@@ -98,6 +104,7 @@ impl Arrival {
                     left_ms: (front != h).then_some(now_ms),
                     front_ms: (front == h).then_some(now_ms),
                     fit_tries: 0,
+                    noted: false,
                 }
             }
             _ => *self = Arrival::default(),
@@ -125,6 +132,15 @@ impl Arrival {
         self.fit_tries += 1;
         self.front_ms = Some(now_ms);
         true
+    }
+
+    /// True once per visit, when the game has settled in front: the caller logs
+    /// how its window sits, so a mouse offset can be traced afterwards.
+    pub fn note_now(&mut self, now_ms: u64) -> bool {
+        let settled = self
+            .front_ms
+            .is_some_and(|t| now_ms.saturating_sub(t) >= FIT_MS);
+        settled && !std::mem::replace(&mut self.noted, true)
     }
 
     /// The game still needs the menu bar's strip: until the user leaves it
@@ -294,6 +310,33 @@ mod tests {
         a.step(0, 0, Some(CS2), CS2);
         a.step(100, 0, Some(CS2), CHROME);
         assert!(!a.fit_now(60_000, false));
+    }
+
+    #[test]
+    fn tabbing_out_of_cs2_again_and_again_still_fixes_the_mouse() {
+        let mut a = Arrival::default();
+        a.step(0, 0, Some(CS2), CS2);
+        for visit in 0..5u64 {
+            let t = visit * 60_000;
+            a.step(t, 0, Some(CS2), CS2);
+            for n in 1..=FIT_TRIES as u64 {
+                assert!(a.fit_now(t + n * FIT_MS, false), "visit {visit} try {n}");
+            }
+            assert!(!a.fit_now(t + 30_000, false), "three tries per visit");
+            a.step(t + 40_000, 0, Some(CS2), CHROME);
+        }
+    }
+
+    #[test]
+    fn each_visit_to_the_game_is_logged_once() {
+        let mut a = Arrival::default();
+        a.step(0, 0, Some(CS2), CS2);
+        assert!(!a.note_now(FIT_MS - 1));
+        assert!(a.note_now(FIT_MS));
+        assert!(!a.note_now(FIT_MS * 2));
+        a.step(10_000, 0, Some(CS2), CHROME);
+        a.step(20_000, 0, Some(CS2), CS2);
+        assert!(a.note_now(20_000 + FIT_MS));
     }
 
     #[test]

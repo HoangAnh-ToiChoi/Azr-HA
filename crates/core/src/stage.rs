@@ -949,12 +949,20 @@ pub fn overlay_deadline(anim_ms: u32) -> u32 {
 
 /// Whether the right-hand window strip should be on screen.
 /// `blocked` = fullscreen app, game mode, busy display change or Stage paused: always hides.
-/// Pinned strips ignore overlap and peek; auto-hide strips hide under a window unless hovered.
-pub fn strip_wanted(pinned: bool, overlapped: bool, peek: bool, blocked: bool) -> bool {
+/// Pinned strips hide only under a maximized app; auto-hide strips hide under any
+/// window. `peek` (the mouse at the screen edge) brings either one back.
+pub fn strip_wanted(
+    pinned: bool,
+    overlapped: bool,
+    maximized: bool,
+    peek: bool,
+    blocked: bool,
+) -> bool {
     if blocked {
         return false;
     }
-    pinned || !overlapped || peek
+    let covered = if pinned { maximized } else { overlapped };
+    peek || !covered
 }
 
 #[cfg(test)]

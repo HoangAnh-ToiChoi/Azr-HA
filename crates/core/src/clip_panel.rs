@@ -134,9 +134,102 @@ pub fn row_height_dp(lines: usize, is_image: bool) -> f32 {
     }
 }
 
+/// What the × in the panel header does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XAction {
+    ClearAll,
+    Close,
+}
+
+/// × deletes the whole history (`stored`: texts and pictures kept); once there
+/// is nothing left to delete it closes the panel.
+pub fn x_action(stored: usize) -> XAction {
+    if stored > 0 {
+        XAction::ClearAll
+    } else {
+        XAction::Close
+    }
+}
+
+/// Like macOS notifications: under the pointer the × grows into "Clear All",
+/// so nobody deletes everything thinking it only closes the panel.
+pub fn x_shows_label(hover: bool, stored: usize) -> bool {
+    hover && x_action(stored) == XAction::ClearAll
+}
+
+/// What to do next after a click on a clipboard row, asked every few ms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteStep {
+    Wait,
+    /// Windows ignored the first request: ask harder for the window, once.
+    Push,
+    Send,
+    GiveUp,
+}
+
+/// Azr reads every new clipboard content itself; let it start before others read.
+pub const PASTE_SETTLE_MS: u64 = 30;
+pub const PASTE_PUSH_MS: u64 = 200;
+pub const PASTE_GIVE_UP_MS: u64 = 1000;
+
+/// `front`: the window the user was typing in is in front again (Windows does
+/// that a moment after it is asked). `ready`: nobody holds the clipboard and no
+/// modifier key is down. Never sends to any other window.
+pub fn paste_step(ms: u64, front: bool, ready: bool, pushed: bool) -> PasteStep {
+    if ms >= PASTE_GIVE_UP_MS {
+        PasteStep::GiveUp
+    } else if front && ready && ms >= PASTE_SETTLE_MS {
+        PasteStep::Send
+    } else if !front && !pushed && ms >= PASTE_PUSH_MS {
+        PasteStep::Push
+    } else {
+        PasteStep::Wait
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_x_button_clears_everything_the_user_copied() {
+        assert_eq!(x_action(1), XAction::ClearAll);
+        assert_eq!(x_action(25), XAction::ClearAll);
+    }
+
+    #[test]
+    fn the_x_button_closes_a_panel_that_is_already_empty() {
+        assert_eq!(x_action(0), XAction::Close);
+    }
+
+    #[test]
+    fn pointing_at_the_x_says_what_it_will_delete() {
+        assert!(x_shows_label(true, 3));
+        assert!(!x_shows_label(false, 3));
+        assert!(!x_shows_label(true, 0), "nothing to delete, plain x");
+    }
+
+    #[test]
+    fn a_click_still_pastes_when_the_window_comes_back_a_moment_later() {
+        assert_eq!(paste_step(0, false, true, false), PasteStep::Wait);
+        assert_eq!(paste_step(40, false, true, false), PasteStep::Wait);
+        assert_eq!(paste_step(50, true, true, false), PasteStep::Send);
+    }
+
+    #[test]
+    fn a_paste_waits_for_a_busy_clipboard_and_held_keys() {
+        assert_eq!(paste_step(0, true, true, false), PasteStep::Wait);
+        assert_eq!(paste_step(300, true, false, false), PasteStep::Wait);
+        assert_eq!(paste_step(310, true, true, false), PasteStep::Send);
+    }
+
+    #[test]
+    fn a_window_that_never_returns_is_asked_once_more_and_gets_no_paste() {
+        assert_eq!(paste_step(200, false, true, false), PasteStep::Push);
+        assert_eq!(paste_step(210, false, true, true), PasteStep::Wait);
+        assert_eq!(paste_step(1000, false, true, true), PasteStep::GiveUp);
+        assert_eq!(paste_step(1000, true, false, true), PasteStep::GiveUp);
+    }
 
     #[test]
     fn long_text_preview_shows_three_lines() {

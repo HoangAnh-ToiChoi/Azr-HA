@@ -225,6 +225,8 @@ struct Spot {
     view: (f32, f32),
     cell_y: Vec<(usize, f32, f32)>,
     more_open: bool,
+    /// The pointer is on the clipboard panel's × (see `clip_panel::hover_x`).
+    x_hover: bool,
     headers: Vec<(usize, String)>,
     recents: Arc<Mutex<Vec<(String, String)>>>,
     thumbs: Arc<Mutex<HashMap<String, Bitmap>>>,
@@ -504,6 +506,10 @@ fn toggle_mode_with_fullscreen(mode: Mode, allow_fullscreen: bool) {
                     azr_platform::wins::focus::force_foreground(h);
                 }
                 let _ = crate::motion::scalar(&s.comp, &root, "Opacity", 0.0, 1.0, 80);
+                if s.clip_panel {
+                    let radius = s.popup.panel.radius();
+                    crate::panel_shadow::show(&s.comp, s.popup.hwnd, 0, radius, s.popup.dpi());
+                }
                 let _ = root.SetOpacity(1.0);
             });
             if std::env::var_os("AZR_UI_TIMINGS").is_some() {
@@ -543,6 +549,7 @@ pub fn close() {
     if let Some(mut s) = s {
         azr_platform::ime::clear_caret();
         s.dismiss_app_menu();
+        crate::panel_shadow::fade(s.popup.hwnd);
         finish_closing();
         let root = s.popup.root().clone();
         let _ = crate::motion::scalar(&s.comp, &root, "Opacity", 1.0, 0.0, 90);
@@ -570,7 +577,7 @@ fn finish_closing() {
 }
 
 fn appearance() -> (azr_core::settings::Look, azr_ui::glass::Tier) {
-    let mut look = prefs::look(prefs::Role::Dock);
+    let mut look = prefs::look(prefs::Role::OwnDock);
     // Launchpad and Quick Search use the original Dock-derived material.
     look.tint[0] = look.solid[0];
     if prefs::get().dock_surface == 1 {
@@ -652,6 +659,7 @@ fn create(comp: &Compositor, compact: bool) -> windows_core::Result<Box<Spot>> {
         None
     };
     if compact {
+        prefs::sense_behind(g.win.0, g.win.1, g.win.2, g.win.3);
         look = clip_panel::readable(look);
         popup
             .panel
@@ -726,6 +734,7 @@ fn create(comp: &Compositor, compact: bool) -> windows_core::Result<Box<Spot>> {
         view: (0.0, 0.0),
         cell_y: vec![],
         more_open: false,
+        x_hover: false,
         headers: vec![],
         recents: Arc::new(Mutex::new(vec![])),
         thumbs: Arc::new(Mutex::new(HashMap::new())),
@@ -3416,6 +3425,7 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                     return;
                 }
+                clip_panel::hover_x(s, Some((x, y)));
                 let h = s
                     .hits
                     .iter()
@@ -3437,6 +3447,7 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_MOUSELEAVE_SPOT => {
             with_spot(|s| {
                 s.tracking = false;
+                clip_panel::hover_x(s, None);
                 if s.compact() && s.buttons && !s.morphing {
                     s.buttons = false;
                     s.hover_mode = None;
@@ -3516,17 +3527,17 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         Run::Nothing
                     }
                     HitKind::Close => {
-                        let _ =
-                            PostMessageW(Some(s.popup.hwnd), WM_CLOSE_SPOT, WPARAM(0), LPARAM(0));
+                        if clip_panel::click_x(s) {
+                            let hwnd = Some(s.popup.hwnd);
+                            let _ = PostMessageW(hwnd, WM_CLOSE_SPOT, WPARAM(0), LPARAM(0));
+                        }
                         Run::Nothing
                     }
                     HitKind::MoreItem => {
                         s.more_open = false;
                         match s.mode {
                             Mode::Clipboard => {
-                                clipboard::clear();
-                                s.rebuild_rows();
-                                s.render();
+                                clip_panel::clear_all(s);
                                 Run::Nothing
                             }
                             _ => Run::Open("shell:recent".to_string()),
@@ -3594,6 +3605,10 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_NCHITTEST => with_spot(|s| clip_panel::nc_hit(s, hwnd, lp))
             .flatten()
             .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp)),
+        WM_MOVE => {
+            crate::panel_shadow::moved(hwnd);
+            LRESULT(0)
+        }
         WM_EXITSIZEMOVE => {
             clip_panel::remember(hwnd);
             LRESULT(0)

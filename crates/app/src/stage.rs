@@ -618,6 +618,17 @@ pub fn reconcile() {
     with(|s| s.reconcile());
 }
 
+/// Stage has this window put away: its place is Stage's business. Also true
+/// while Stage is busy and cannot say: nobody else may move it then.
+pub fn holds_window(hwnd: isize) -> bool {
+    ST.with(|c| match c.try_borrow() {
+        Ok(s) => s
+            .as_ref()
+            .is_some_and(|s| s.parked.iter().any(|(p, _)| p.hwnd == hwnd)),
+        Err(_) => true,
+    })
+}
+
 /// Launchpad/Spotlight/tray open: a queued app slides in. False: not queued,
 /// the caller launches or activates it normally.
 pub fn bring_if_queued(path: &str) -> bool {
@@ -970,6 +981,8 @@ impl St {
         self.shot_surf.clear();
         self.title_surf.clear();
         self.edge = None;
+        // No edge window left to report the mouse leaving.
+        self.peek = false;
         if let Some(s) = self.strip.take() {
             let h = s.popup.hwnd;
             drop(s);
@@ -2208,6 +2221,7 @@ impl St {
                     self.live_gfx = self.gfx.clone();
                 }
             } else {
+                let _s = crate::stall::Span::new("live.gfx.open");
                 self.live_gfx_opening = Gfx::hardware_on_worker().ok();
                 if self.live_gfx_opening.is_some() {
                     unsafe {
@@ -2544,21 +2558,28 @@ impl St {
         if self.fly.is_some() {
             return;
         }
+        let Some(strip) = self.strip.as_ref() else {
+            return;
+        };
+        if prefs::get().stage_strip_pinned {
+            // Any maximized app on the strip's screen counts, not only the one
+            // in front: a dialog or Settings over it must not pop the cards up.
+            use azr_platform::wins::maximized;
+            let monitor = maximized::monitor_of(strip.popup.hwnd.0 as isize);
+            let maximized = maximized::maximized_on_monitor(monitor);
+            self.set_strip_shown(rules::strip_wanted(
+                true, false, maximized, self.peek, blocked,
+            ));
+            return;
+        }
         let fg = focus::foreground();
         if fg == 0 || is_desktop(fg) {
             self.set_strip_shown(true);
             return;
         }
         if is_own(fg) {
-            // Settings has focus: only a freshly pinned strip must show now.
-            if prefs::get().stage_strip_pinned {
-                self.set_strip_shown(rules::strip_wanted(true, false, self.peek, false));
-            }
             return;
         }
-        let Some(strip) = self.strip.as_ref() else {
-            return;
-        };
         let mut r = RECT::default();
         unsafe {
             if GetWindowRect(HWND(fg as *mut _), &mut r).is_err() {
@@ -2570,9 +2591,9 @@ impl St {
         } else {
             (r.left as f32) < strip.w - 6.0 * strip.dpi
         };
-        let want_shown =
-            rules::strip_wanted(prefs::get().stage_strip_pinned, overlap, self.peek, blocked);
-        self.set_strip_shown(want_shown);
+        self.set_strip_shown(rules::strip_wanted(
+            false, overlap, false, self.peek, blocked,
+        ));
     }
 
     fn set_strip_shown(&mut self, show: bool) {
@@ -2931,6 +2952,13 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     with(|s| {
                         if s.active {
                             s.observe();
+                            // Closing a maximized app lands on the desktop,
+                            // where `observe` stops early: a pinned strip
+                            // comes back from here. A window still on its way
+                            // to the front is judged when it gets there.
+                            if s.front_pending.is_none() && prefs::get().stage_strip_pinned {
+                                s.check_overlap();
+                            }
                         }
                     });
                 }

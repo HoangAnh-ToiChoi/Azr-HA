@@ -5,7 +5,8 @@ use azr_core::clip_panel as rules;
 
 use super::{hit, Geo, HitKind, RKind, Row, Spot};
 use crate::prefs;
-use azr_platform::clipboard;
+use azr_platform::wins::focus;
+use azr_platform::{clipboard, keys, log};
 use std::sync::Mutex;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, HTCAPTION};
@@ -63,7 +64,8 @@ pub(super) fn nc_hit(s: &Spot, hwnd: HWND, lp: LPARAM) -> Option<LRESULT> {
     (y >= 0.0 && y < s.geo.h && !on_button).then_some(LRESULT(HTCAPTION as isize))
 }
 
-/// Small × in the header, left of the "more" button.
+/// × in the header, left of the "more" button: clears the history. Under the
+/// pointer it grows to the left into a "Clear All" pill.
 pub(super) fn close_button(
     s: &mut Spot,
     body: &ContainerVisual,
@@ -72,21 +74,64 @@ pub(super) fn close_button(
     d: f32,
     fg: [u8; 3],
 ) {
-    let r = (w - 80.0 * d, cy - 14.0 * d, 28.0 * d, 28.0 * d);
+    let label =
+        rules::x_shows_label(s.x_hover, clipboard::stored()).then(|| prefs::tr("Clear All"));
+    let px = (12.0 * d).round() as i32;
+    let extra = label.map_or(0.0, |t| s.text_w(t, px, 600) + 10.0 * d);
+    let r = (
+        w - 80.0 * d - extra,
+        cy - 14.0 * d,
+        28.0 * d + extra,
+        28.0 * d,
+    );
     let tint = Color {
-        A: 26,
+        A: if label.is_some() { 64 } else { 26 },
         R: fg[0],
         G: fg[1],
         B: fg[2],
     };
     s.rect(body, r, 14.0 * d, tint);
+    if let Some(t) = label {
+        s.text(body, t, r.0 + 26.0 * d, cy, px, 600, fg, 0.95, extra);
+    }
     s.glyph(body, "\u{E711}", r.0 + 14.0 * d, cy, 12.0 * d, fg, 0.85);
     s.hits.push((r, HitKind::Close));
 }
 
+/// Redraws the × when the pointer enters or leaves it (`at`: `None` = left the panel).
+pub(super) fn hover_x(s: &mut Spot, at: Option<(f32, f32)>) {
+    let on = at.is_some_and(|(x, y)| {
+        let top = s.hits.iter().find(|(r, _)| hit(*r, x, y));
+        matches!(top, Some((_, HitKind::Close)))
+    });
+    if on != s.x_hover {
+        s.x_hover = on;
+        s.render();
+    }
+}
+
+/// Click on the ×. Returns whether the panel should close.
+pub(super) fn click_x(s: &mut Spot) -> bool {
+    match rules::x_action(clipboard::stored()) {
+        rules::XAction::Close => true,
+        rules::XAction::ClearAll => {
+            clear_all(s);
+            false
+        }
+    }
+}
+
+/// Deletes every text and picture kept; the panel stays open and shows it is empty.
+pub(super) fn clear_all(s: &mut Spot) {
+    clipboard::clear();
+    s.more_open = false;
+    s.rebuild_rows();
+    s.render();
+}
+
 /// The panel floats over busy windows, so it uses an almost opaque dark card with light text.
 pub(super) fn readable(look: azr_core::settings::Look) -> azr_core::settings::Look {
-    crate::prefs::clipboard_panel_look(look)
+    crate::prefs::theme_panel().unwrap_or_else(|| crate::prefs::clipboard_panel_look(look))
 }
 
 /// Rows of an image start with this; the rest is the image id in `clipboard::images()`.
@@ -157,22 +202,56 @@ pub(super) fn copy(path: &str) -> bool {
     }
 }
 
-/// Replaces the clipboard, restores the window that was focused before Quick Search,
-/// then sends Ctrl+V. If focus cannot be restored, the content still remains copied.
+/// Replaces the clipboard, gives the focus back to the window the user was
+/// typing in, then sends Ctrl+V once that window really is in front. If it
+/// never comes back, the content still remains copied.
 pub(super) fn paste(path: &str, target: isize) {
     if !copy(path) {
-        azr_platform::log::line("clipboard", "selected item could not be copied");
+        log::line("clipboard", "selected item could not be copied");
         return;
     }
-    if !azr_platform::wins::focus::is_alive(target)
-        || !azr_platform::wins::focus::force_foreground(target)
-        || azr_platform::wins::focus::foreground() != target
-    {
-        azr_platform::log::line("clipboard", "copied item; paste target unavailable");
+    if !focus::is_alive(target) {
+        log::line("clipboard", "copied item; the window to paste in is gone");
         return;
     }
-    if !azr_platform::keys::paste() {
-        azr_platform::log::line("clipboard", "copied item; Ctrl+V input was not accepted");
+    // Asked here, while Azr's panel still owns the foreground; the wait is not
+    // done on the UI thread.
+    focus::ask_foreground(target);
+    let worker = std::thread::Builder::new()
+        .name("azr-paste".into())
+        .spawn(move || paste_when_front(target));
+    if worker.is_err() {
+        log::line("clipboard", "copied item; paste could not start");
+    }
+}
+
+fn paste_when_front(target: isize) {
+    use rules::{paste_step, PasteStep};
+    let start = std::time::Instant::now();
+    let mut pushed = false;
+    loop {
+        let ms = start.elapsed().as_millis() as u64;
+        let front = focus::foreground() == target;
+        let ready = !clipboard::is_open() && !keys::modifier_down();
+        match paste_step(ms, front, ready, pushed) {
+            PasteStep::Wait => std::thread::sleep(std::time::Duration::from_millis(5)),
+            PasteStep::Push => {
+                pushed = true;
+                focus::force_foreground(target);
+            }
+            PasteStep::Send => {
+                let sent = keys::paste();
+                let text = format!("pasted after {ms} ms, pushed={pushed}, accepted={sent}");
+                return log::line("clipboard", &text);
+            }
+            PasteStep::GiveUp => {
+                let text = format!(
+                    "copied item; not pasted: front={front} ready={ready} target={target} foreground={}",
+                    focus::foreground()
+                );
+                return log::line("clipboard", &text);
+            }
+        }
     }
 }
 

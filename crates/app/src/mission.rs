@@ -930,7 +930,7 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
     let switch_animations = switch_only && client_animations();
     let radius = if switch_only { 19.0 * dpi } else { 0.0 };
     if switch_only {
-        let glass = prefs::look(prefs::Role::Dock);
+        let glass = prefs::look(prefs::Role::OwnDock);
         let refraction = prefs::get().refraction;
         look.blur_sigma = (glass.blur_sigma * 0.42).clamp(3.0, 8.0);
         look.saturation = 1.32;

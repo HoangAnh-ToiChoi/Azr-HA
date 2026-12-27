@@ -258,8 +258,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_TIMER if wp.0 == TIMER_FULLSCREEN => {
-            crate::fullscreen::poll();
-            crate::window_home::poll();
+            use crate::stall::Span;
+            {
+                let _s = Span::new("poll.fullscreen");
+                crate::fullscreen::poll();
+            }
+            {
+                let _s = Span::new("poll.window_home");
+                crate::window_home::poll();
+            }
+            let _s = Span::new("poll.winmove");
             crate::winmove_log::poll();
             LRESULT(0)
         }

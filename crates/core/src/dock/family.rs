@@ -80,6 +80,15 @@ fn shared_root(parent: &str, child: &str) -> Option<String> {
     (depth(&up) >= 2 && !shared_folder(&up) && under(child, &up)).then_some(up)
 }
 
+/// A helper without a publisher that is plainly the parent's own: inside its
+/// folder and named after it (`Zalo.exe` starts `plugins\capture\ZaloCall.exe`).
+fn named_helper(parent: &str, child: &str) -> bool {
+    let file = |p: &str| p.rsplit('\\').next().unwrap_or_default().to_string();
+    let name = file(parent);
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    stem.len() >= 3 && under(child, &dir_of(parent)) && file(child).starts_with(stem)
+}
+
 /// The app the window's process belongs to: the brain pid of `start` and
 /// the app folder they share, or `None` when `start` is its own app (Chrome,
 /// Zalo, a game started by a launcher of another publisher).
@@ -111,7 +120,9 @@ fn climb(
             break;
         };
         let publisher = company(&parent.image).trim().to_lowercase();
-        if publisher.is_empty() || publisher != company(&cur.image).trim().to_lowercase() {
+        let own = company(&cur.image).trim().to_lowercase();
+        let same = publisher == own || (own.is_empty() && named_helper(&image, &child));
+        if publisher.is_empty() || !same {
             break;
         }
         if root.is_empty() || r.len() < root.len() {
@@ -170,6 +181,88 @@ pub fn family_to_kill(
         i += 1;
     }
     out.retain(|&pid| pid != start);
+    out
+}
+
+/// Programs that run other people's code: many unrelated things share the
+/// exe, so only the chosen window's own process may be killed.
+pub fn shared_runtime(image: &str) -> bool {
+    let image = norm(image);
+    let file = image.rsplit('\\').next().unwrap_or_default();
+    matches!(
+        file,
+        "python.exe"
+            | "pythonw.exe"
+            | "py.exe"
+            | "node.exe"
+            | "deno.exe"
+            | "bun.exe"
+            | "dotnet.exe"
+            | "wsl.exe"
+            | "wt.exe"
+            | "openconsole.exe"
+            | "cscript.exe"
+            | "java.exe"
+            | "javaw.exe"
+            | "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "bash.exe"
+            | "conhost.exe"
+            | "windowsterminal.exe"
+            | "wscript.exe"
+            | "mshta.exe"
+            | "msedgewebview2.exe"
+    )
+}
+
+/// Every process of the Dock app `image`, with or without a window: its
+/// brain first, its own processes, then what they started inside the app's
+/// folder. Games in a Steam library never take Steam along, nor Steam them.
+pub fn app_to_kill(
+    image: &str,
+    procs: &[Proc],
+    windows_dir: &str,
+    company: impl Fn(&str) -> String,
+) -> Vec<u32> {
+    use super::items::key_of;
+    if image.is_empty() || shared_runtime(image) {
+        return Vec::new();
+    }
+    let key = key_of(image);
+    let own: Vec<&Proc> = procs
+        .iter()
+        .filter(|p| p.pid != 0 && key_of(&p.image) == key)
+        .collect();
+    let mut out: Vec<u32> = Vec::new();
+    for p in &own {
+        for pid in family_to_kill(p.pid, procs, windows_dir, &company) {
+            if !out.contains(&pid) {
+                out.push(pid);
+            }
+        }
+    }
+    let start = out.len();
+    for p in &own {
+        if !out.contains(&p.pid) {
+            out.push(p.pid);
+        }
+    }
+    let windows_dir = norm(windows_dir.trim_end_matches(['\\', '/']));
+    let mut i = start;
+    while i < out.len() {
+        let parent = out[i];
+        let home = own.first().map(|p| dir_of(&norm(&p.image)));
+        if let Some(home) = home.filter(|h| depth(h) >= 1 && !shared_folder(h)) {
+            for p in procs.iter().filter(|p| p.parent == parent && p.pid != 0) {
+                let child = norm(&p.image);
+                if !out.contains(&p.pid) && eligible(&child, &windows_dir) && under(&child, &home) {
+                    out.push(p.pid);
+                }
+            }
+        }
+        i += 1;
+    }
     out
 }
 
@@ -409,5 +502,103 @@ mod tests {
         ];
         assert_eq!(brain_image(2, &procs, WIN, company), None);
         assert_eq!(brain_image(2, &procs, WIN, |_| "Tencent".into()), None);
+    }
+
+    fn quit(image: &str, procs: &[Proc]) -> Vec<u32> {
+        app_to_kill(image, procs, WIN, company)
+    }
+
+    #[test]
+    fn force_quit_zalo_in_the_tray_kills_every_zalo_process() {
+        let z = r"C:\Users\me\AppData\Local\Programs\Zalo\Zalo-26.12.10";
+        let procs = vec![
+            p(4, 0, r"C:\Windows\explorer.exe"),
+            p(10, 4, &format!(r"{z}\Zalo.exe")),
+            p(11, 10, &format!(r"{z}\Zalo.exe")),
+            p(12, 10, &format!(r"{z}\plugins\capture\ZaloCall.exe")),
+            p(
+                13,
+                4,
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            ),
+        ];
+        let mut k = quit(&format!(r"{z}\Zalo.exe"), &procs);
+        k.sort();
+        assert_eq!(k, [10, 11, 12]);
+    }
+
+    #[test]
+    fn force_quit_steam_also_kills_its_frozen_leftovers() {
+        // Recorded: two suspended steam.exe kept Steam in the tray list.
+        let mut procs = steam();
+        procs.push(p(12376, 27932, r"D:\Steam\steam.exe"));
+        procs.push(p(700, 14280, r"D:\Steam\steamapps\common\cs2\cs2.exe"));
+        let k = quit(r"D:\Steam\steam.exe", &procs);
+        assert!([14280, 9940, 29256, 12376].iter().all(|x| k.contains(x)));
+        assert!(!k.contains(&700), "the game it started lives on");
+        assert!(!k.contains(&4));
+    }
+
+    #[test]
+    fn force_quit_docker_in_the_tray_kills_its_backend_first() {
+        let r = r"C:\Program Files\Docker\Docker";
+        let procs = vec![
+            p(920, 4, &format!(r"{r}\resources\com.docker.backend.exe")),
+            p(930, 920, &format!(r"{r}\frontend\Docker Desktop.exe")),
+        ];
+        let k = quit(&format!(r"{r}\frontend\Docker Desktop.exe"), &procs);
+        assert_eq!(k, [920, 930]);
+    }
+
+    #[test]
+    fn force_quit_a_python_tool_leaves_other_python_scripts_alone() {
+        let procs = vec![
+            p(10, 4, r"C:\Python314\python.exe"),
+            p(11, 5, r"C:\Python314\python.exe"),
+        ];
+        assert!(quit(r"C:\Python314\python.exe", &procs).is_empty());
+        assert!(shared_runtime(r"C:\Program Files\dotnet\dotnet.exe"));
+    }
+
+    #[test]
+    fn force_quit_a_steam_game_kills_only_that_game() {
+        let mut procs = steam();
+        procs.push(p(700, 14280, r"D:\Steam\steamapps\common\cs2\cs2.exe"));
+        assert_eq!(
+            quit(r"D:\Steam\steamapps\common\cs2\cs2.exe", &procs),
+            [700]
+        );
+    }
+
+    #[test]
+    fn an_app_in_downloads_does_not_take_its_neighbours_along() {
+        let procs = vec![
+            p(10, 4, r"D:\Downloads\tool.exe"),
+            p(11, 10, r"D:\Downloads\other.exe"),
+        ];
+        assert_eq!(quit(r"D:\Downloads\tool.exe", &procs), [10]);
+        assert!(quit("", &procs).is_empty());
+        assert!(quit(r"D:\Downloads\gone.exe", &procs).is_empty());
+    }
+
+    #[test]
+    fn zalo_call_helper_shows_as_zalo_not_as_its_own_tiny_icon() {
+        let dir = r"C:\Users\u\AppData\Local\Programs\Zalo\Zalo-26.12.20";
+        let row = |pid, parent, image: String| Proc { pid, parent, image };
+        let zalo = format!(r"{dir}\Zalo.exe");
+        let brain = |helper: &str, maker: &str| {
+            let helper = format!(r"{dir}\{helper}");
+            let procs = [row(2, 1, helper.clone()), row(1, 0, zalo.clone())];
+            brain_image(2, &procs, r"C:\Windows", |p| {
+                if p == helper { maker } else { "VNG Corp." }.to_string()
+            })
+        };
+        assert_eq!(
+            brain(r"plugins\capture\ZaloCall.exe", ""),
+            Some(zalo.clone())
+        );
+        // Another name, or another maker, stays its own app.
+        assert_eq!(brain(r"plugins\game.exe", ""), None);
+        assert_eq!(brain(r"plugins\ZaloGame.exe", "Other Ltd"), None);
     }
 }

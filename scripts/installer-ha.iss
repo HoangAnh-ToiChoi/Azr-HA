@@ -59,3 +59,6 @@ Filename: "{app}\azr.exe"; Parameters: "--open-settings"; Description: "{cm:Laun
 ; Stop only the Azr running from THIS folder: killing by name also closed another
 ; Azr copy on the same machine.
 Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""Get-Process azr,azr-guard -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{app}\*' } | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "StopAzr"
+; The admin helper lives in Program Files: Windows asks once to remove it (no
+; prompt when it was never installed).
+Filename: "{app}\azr.exe"; Parameters: "--admin-remove"; Flags: skipifdoesntexist; RunOnceId: "RemoveAdminHelper"

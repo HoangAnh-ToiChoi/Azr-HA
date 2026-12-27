@@ -73,12 +73,12 @@ pub struct Scanner {
 
 const ERROR_ACCESS_DENIED: u32 = 5;
 
-fn wide_to_string(w: &[u16]) -> String {
+pub(crate) fn wide_to_string(w: &[u16]) -> String {
     let n = w.iter().position(|c| *c == 0).unwrap_or(w.len());
     String::from_utf16_lossy(&w[..n])
 }
 
-fn interfaces(h: HANDLE) -> Vec<windows::core::GUID> {
+pub(crate) fn interfaces(h: HANDLE) -> Vec<windows::core::GUID> {
     interfaces_state(h).into_iter().map(|(g, _)| g).collect()
 }
 
@@ -129,6 +129,11 @@ fn read(h: HANDLE) -> Scan {
                     ssid: String::from_utf8_lossy(&n.dot11Ssid.ucSSID[..len]).to_string(),
                     signal: n.wlanSignalQuality.min(100) as u8,
                     secured: n.bSecurityEnabled.as_bool(),
+                    lock: azr_core::wifi_join::lock(
+                        n.bSecurityEnabled.as_bool(),
+                        n.dot11DefaultAuthAlgorithm.0,
+                        n.dot11DefaultCipherAlgorithm.0,
+                    ),
                     connected: n.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED != 0,
                     profile: (n.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0
                         && !profile.is_empty())
@@ -154,6 +159,7 @@ fn read(h: HANDLE) -> Scan {
                 ssid: p.clone(),
                 secured: true,
                 profile: Some(p),
+                ..Default::default()
             })
             .collect();
     }
@@ -236,6 +242,7 @@ fn fake() -> Scan {
         secured: sec,
         connected: con,
         profile: known.then(|| s.to_string()),
+        lock: azr_core::wifi_join::lock(sec, 7, 4),
     };
     let networks = merge(vec![
         n("Jaringan Uji", 90, true, true, true),
@@ -284,6 +291,7 @@ pub fn spawn(notify: impl Fn() + Send + 'static) -> Scanner {
                     }
                 }
                 Cmd::Connect(n) => {
+                    crate::wifi_join::give_way();
                     connect(h, &n);
                     std::thread::sleep(std::time::Duration::from_millis(2500));
                     let _ = res_tx.send(read(h));

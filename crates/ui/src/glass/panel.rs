@@ -93,7 +93,18 @@ impl GlassParams {
     }
 }
 
+/// A hollow nine-grid shadow picture drawn around the glass.
+#[derive(Clone)]
+pub struct PanelShadow {
+    pub brush: CompositionBrush,
+    pub margin: f32,
+    pub drop: f32,
+    pub opacity: f32,
+}
+
 pub struct GlassPanel {
+    shadow: SpriteVisual,
+    shadow_size: Cell<(f32, f32)>,
     comp: Compositor,
     p: Cell<GlassParams>,
     tier: Cell<Tier>,
@@ -123,6 +134,7 @@ impl GlassPanel {
         clip.SetGeometry(&clip_geo)?;
         let clip: CompositionClip = clip.cast()?;
 
+        let shadow = comp.CreateSpriteVisual()?;
         let glass = comp.CreateSpriteVisual()?;
         glass.SetClip(&clip)?;
 
@@ -187,12 +199,15 @@ impl GlassPanel {
         rim.Shapes()?.Append(&rim_shape)?;
 
         let kids = parent.Children()?;
+        kids.InsertAtTop(&shadow)?;
         kids.InsertAtTop(&glass)?;
         kids.InsertAtTop(&tint)?;
         kids.InsertAtTop(&spec)?;
         kids.InsertAtTop(&rim)?;
 
         let panel = GlassPanel {
+            shadow,
+            shadow_size: Cell::new((0.0, 0.0)),
             comp: comp.clone(),
             p: Cell::new(p),
             tier: Cell::new(Tier::Solid),
@@ -214,6 +229,27 @@ impl GlassPanel {
         panel.set_tier(Tier::Full)?;
         panel.set_rect(0.0, 0.0, p.size.0, p.size.1)?;
         Ok(panel)
+    }
+
+    /// Shows or removes the shadow. The window must have room around the glass.
+    /// Call `set_rect` or `bind_x_width` afterwards to put it in place.
+    pub fn set_shadow(&self, s: Option<PanelShadow>) -> Result<()> {
+        match s {
+            Some(s) => {
+                self.shadow.SetBrush(&s.brush)?;
+                self.shadow.SetOpacity(s.opacity)?;
+                self.shadow_size.set((s.margin, s.drop));
+            }
+            None => {
+                self.shadow.SetBrush(None)?;
+                self.shadow_size.set((0.0, 0.0));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn radius(&self) -> f32 {
+        self.p.get().radius
     }
 
     pub fn tier(&self) -> Tier {
@@ -447,6 +483,16 @@ impl GlassPanel {
             o.StartAnimation(&HSTRING::from("Offset.X"), &x)?;
             o.StartAnimation(&HSTRING::from("Size.X"), &w)?;
         }
+        let m = self.shadow_size.get().0;
+        let o: CompositionObject = self.shadow.cast()?;
+        o.StartAnimation(
+            &HSTRING::from("Offset.X"),
+            &make(&format!("({x_expr}) - {m}"))?,
+        )?;
+        o.StartAnimation(
+            &HSTRING::from("Size.X"),
+            &make(&format!("({w_expr}) + {}", 2.0 * m))?,
+        )?;
         let o: CompositionObject = self.rim.cast()?;
         o.StartAnimation(&HSTRING::from("Offset.X"), &x)?;
         o.StartAnimation(&HSTRING::from("Size.X"), &w)?;
@@ -492,6 +538,16 @@ impl GlassPanel {
             v.SetSize(size)?;
             v.SetOffset(at)?;
         }
+        let (m, drop) = self.shadow_size.get();
+        self.shadow.SetSize(Vector2 {
+            X: w + 2.0 * m,
+            Y: h + 2.0 * m + drop,
+        })?;
+        self.shadow.SetOffset(Vector3 {
+            X: x - m,
+            Y: y - m,
+            Z: 0.0,
+        })?;
         self.rim.SetSize(size)?;
         self.rim.SetOffset(at)?;
         self.clip_geo.SetSize(size)?;
