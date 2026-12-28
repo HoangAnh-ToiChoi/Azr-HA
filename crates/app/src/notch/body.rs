@@ -2,7 +2,7 @@ use super::{ears, spring};
 use azr_core::settings::Material;
 use azr_platform::log;
 use azr_ui::gfx::Gfx;
-use azr_ui::glass::{GlassPanel, GlassParams, Tier};
+use azr_ui::glass::{GlassPanel, GlassParams, Tier, FRINGE_A, FRINGE_INSET, FRINGE_RGB};
 use windows::UI::Color;
 use windows::UI::Composition::{
     CompositionBrush, CompositionDrawingSurface, CompositionObject, Compositor, ContainerVisual,
@@ -47,6 +47,11 @@ pub fn is_black() -> bool {
     s.notch_material == Material::Black && !s.island_follows_theme()
 }
 
+/// The Dock's red-to-blue edge: asked for, or part of the crystal glass.
+pub fn has_edge() -> bool {
+    crate::prefs::get().island_edge || glass_params(15.0).liquify
+}
+
 pub struct Body {
     comp: Compositor,
     pub stage: ContainerVisual,
@@ -54,6 +59,7 @@ pub struct Body {
     ears: [SpriteVisual; 2],
     ear_tint: [SpriteVisual; 2],
     ear_mask: [CompositionDrawingSurface; 2],
+    ear_line: [SpriteVisual; 2],
     pub content: ContainerVisual,
     pub ghost: ContainerVisual,
     clip: InsetClip,
@@ -80,6 +86,7 @@ impl Body {
             SpriteVisual,
             SpriteVisual,
             CompositionDrawingSurface,
+            SpriteVisual,
         )> {
             let b = ears::bitmap(ear as u32, ONYX, 255, left);
             let s = gfx.surface_from_bgra(b.w, b.h, &b.bgra)?;
@@ -88,8 +95,10 @@ impl Body {
             let tint = comp.CreateSpriteVisual()?;
             tint.SetSize(Vector2 { X: ear, Y: ear })?;
             v.Children()?.InsertAtTop(&tint)?;
+            let line = comp.CreateSpriteVisual()?;
+            v.Children()?.InsertAtTop(&line)?;
             stage.Children()?.InsertAtTop(&v)?;
-            Ok((v, tint, s))
+            Ok((v, tint, s, line))
         };
         let (l, r) = (make_ear(true)?, make_ear(false)?);
         let content = comp.CreateContainerVisual()?;
@@ -111,6 +120,7 @@ impl Body {
             ears: [l.0, r.0],
             ear_tint: [l.1, r.1],
             ear_mask: [l.2, r.2],
+            ear_line: [l.3, r.3],
             content,
             ghost,
             clip,
@@ -118,6 +128,8 @@ impl Body {
             top_over: 32.0 * dpi,
             island: 0.0,
         };
+        body.draw_ear_lines(gfx);
+        body.apply_edge();
         body.paint_ears(tier);
         Ok(body)
     }
@@ -148,7 +160,53 @@ impl Body {
                 });
             }
         }
+        self.draw_ear_lines(gfx);
+        self.apply_edge();
         self.paint_ears(tier);
+    }
+
+    /// The red and blue lines that carry the edge over the flared top corners.
+    fn draw_ear_lines(&self, gfx: &Gfx) {
+        let e = self.ear as u32;
+        for (i, v) in self.ear_line.iter().enumerate() {
+            let b = ears::line(e, FRINGE_INSET, FRINGE_RGB[i], FRINGE_A, i == 0);
+            let go = || -> windows_core::Result<()> {
+                let s = gfx.surface_from_bgra(b.w, b.h, &b.bgra)?;
+                v.SetBrush(&self.comp.CreateSurfaceBrushWithSurface(&s)?)?;
+                v.SetSize(Vector2 {
+                    X: b.w as f32,
+                    Y: b.h as f32,
+                })?;
+                v.SetOffset(Vector3 {
+                    X: if i == 0 {
+                        0.0
+                    } else {
+                        -(ears::LINE_OVER as f32)
+                    },
+                    Y: 0.0,
+                    Z: 0.0,
+                })
+            };
+            if let Err(e) = go() {
+                log::line("notch", &format!("ear line failed: {e}"));
+            }
+        }
+    }
+
+    /// Shows or hides the edge. Attached to the top of the screen the island
+    /// flares out there, so the glass's straight lines stop where that begins.
+    pub fn apply_edge(&self) {
+        let on = has_edge();
+        let _ = self.panel.set_fringe(on);
+        for v in &self.ear_line {
+            let _ = v.SetOpacity(if on { 1.0 } else { 0.0 });
+        }
+        let flared = on && self.island <= 0.0;
+        let _ = self.panel.cut_lines(if flared {
+            self.top_over + self.ear
+        } else {
+            0.0
+        });
     }
 
     pub fn paint_ears(&self, tier: Tier) {
@@ -247,6 +305,7 @@ impl Body {
             return;
         }
         self.island = gap;
+        self.apply_edge();
         if shown {
             if let Ok(o) = self.stage.cast::<CompositionObject>() {
                 let _ = o.StopAnimation(&windows_core::HSTRING::from("Offset.Y"));

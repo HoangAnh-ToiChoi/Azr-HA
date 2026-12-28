@@ -5,9 +5,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONULL};
-use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
-};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
@@ -146,10 +143,7 @@ pub fn poll() {
     let geometry = foreground.is_some_and(|window| window.fullscreen);
     let (d3d, busy) = {
         let _s = crate::stall::Span::new("poll.shell_state");
-        match unsafe { SHQueryUserNotificationState() } {
-            Ok(s) => (s == QUNS_RUNNING_D3D_FULL_SCREEN, s == QUNS_BUSY),
-            Err(_) => (false, false),
-        }
+        crate::shell_state::read((candidate, geometry))
     };
     let mut pid = 0u32;
     if candidate != 0 {
@@ -208,6 +202,7 @@ pub fn poll() {
         d3d,
         &class,
     );
+    crate::pointer::tick(gamemode::active(), display_guard::busy());
     let tracked = STATE
         .lock()
         .map(|g| g.as_ref().map_or(0, |s| s.tracked_pid()))

@@ -4,6 +4,7 @@ use crate::prefs::{self, Role, WM_PREFS};
 use azr_core::glass_theme::GlassTheme;
 use azr_core::hud::slider;
 use azr_core::i18n::Lang;
+use azr_core::pointer::PointerColor;
 use azr_core::settings::{Behavior, Material, Theme};
 use azr_core::shortcuts::{Chord, Command as ShortcutCommand};
 use azr_core::symbols::Sym;
@@ -42,9 +43,10 @@ const SIDE_RADIUS: f32 = 18.0;
 const SIDE_TOP: f32 = 88.0;
 const SIDE_BOTTOM: f32 = H - 48.0;
 
-const PAGES: [(&str, &str, [u8; 3], u8); 10] = [
+const PAGES: [(&str, &str, [u8; 3], u8); 11] = [
     ("General", "\u{E713}", [142, 142, 147], 0),
     ("Appearance", "\u{E790}", [88, 86, 214], 4),
+    ("Mouse pointer", "\u{E962}", [94, 92, 110], 10),
     ("Dock", "\u{E7C4}", [10, 132, 255], 1),
     ("Menu bar", "\u{E700}", [90, 200, 250], 3),
     ("Dynamic Island", "\u{E7F4}", [58, 58, 60], 2),
@@ -199,8 +201,13 @@ enum Action {
     HideIcons,
     DockPlates,
     DockMac,
+    PointerMac,
+    PointerColor(PointerColor),
+    PointerHand,
     GlassTheme(azr_core::glass_theme::GlassTheme),
     IslandTheme,
+    IslandEdge,
+    GameEnglish,
     DockSurface(u8),
     IconBackground(u8),
     MacIconCorners,
@@ -460,7 +467,7 @@ pub fn open(comp: &Compositor) {
 pub fn open_page(comp: &Compositor, page: u8, scroll: f32) {
     open(comp);
     with_win(|w| {
-        w.tab = page.min(9);
+        w.tab = page.min(10);
         w.scroll = scroll.max(0.0);
         w.history = vec![w.tab];
         w.hpos = 0;
@@ -1026,6 +1033,10 @@ impl Win {
             9 => (0.0, 60.0, " dp"),
             10 => (2.0, 10.0, ""),
             11 => (50.0, 200.0, "%"),
+            15 => {
+                let (min, max) = azr_core::pointer::PERCENT;
+                (min as f32, max as f32, "%")
+            }
             _ => (0.0, 100.0, "%"),
         }
     }
@@ -1910,6 +1921,11 @@ impl Win {
                             s.hide_desktop_icons,
                             Action::HideIcons,
                         ),
+                        RowDef::Toggle(
+                            prefs::tr("English typing in games"),
+                            s.game_english,
+                            Action::GameEnglish,
+                        ),
                     ],
                 ),
                 (Some(prefs::tr("Display")), {
@@ -2134,6 +2150,11 @@ impl Win {
                             Action::HoverOpen,
                         ),
                         RowDef::Slider(prefs::tr("Corner roundness"), s.notch_round, 3),
+                        RowDef::Toggle(
+                            prefs::tr("Red-blue edge like the Dock"),
+                            s.island_edge,
+                            Action::IslandEdge,
+                        ),
                     ],
                 ),
                 (Some(prefs::tr("When the floating panel is idle")), {
@@ -2690,6 +2711,38 @@ impl Win {
                     ),
                 ],
             )],
+            10 => vec![(None, {
+                let mut rows = vec![RowDef::Toggle(
+                    prefs::tr("Mac pointer"),
+                    s.pointer_mac,
+                    Action::PointerMac,
+                )];
+                if s.pointer_mac {
+                    rows.push(RowDef::Segments(
+                        prefs::tr("Pointer color"),
+                        PointerColor::ALL
+                            .into_iter()
+                            .zip(["Black", "White"])
+                            .map(|(c, name)| (prefs::tr(name), Action::PointerColor(c)))
+                            .collect(),
+                        PointerColor::ALL
+                            .iter()
+                            .position(|c| *c == s.pointer_color)
+                            .unwrap_or(0),
+                    ));
+                    rows.push(RowDef::Slider(
+                        prefs::tr("Pointer size"),
+                        s.pointer_size,
+                        15,
+                    ));
+                }
+                rows.push(RowDef::Toggle(
+                    prefs::tr("Hand over apps"),
+                    s.pointer_hand,
+                    Action::PointerHand,
+                ));
+                rows
+            })],
             9 => vec![
                 (None, vec![RowDef::Brand, update_row()]),
                 (
@@ -3437,6 +3490,7 @@ impl Win {
             12 => s.dock_opacity = v,
             13 => s.dock_blur = v,
             14 => s.icon_round = v,
+            15 => s.pointer_size = v,
             _ => s.dock_margin = v,
         });
     }
@@ -4106,6 +4160,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Action::IconBackground(v)) => prefs::update(|s| s.icon_background = v.min(2)),
                 Some(Action::DockMac) => prefs::update(|s| s.dock_mac = !s.dock_mac),
                 Some(Action::GlassTheme(t)) => prefs::update(|s| s.glass_theme = t),
+                Some(Action::PointerMac) => prefs::update(|s| s.pointer_mac = !s.pointer_mac),
+                Some(Action::PointerColor(c)) => prefs::update(|s| s.pointer_color = c),
+                Some(Action::PointerHand) => prefs::update(|s| s.pointer_hand = !s.pointer_hand),
+                Some(Action::GameEnglish) => prefs::update(|s| s.game_english = !s.game_english),
+                Some(Action::IslandEdge) => prefs::update(|s| s.island_edge = !s.island_edge),
                 Some(Action::IslandTheme) => prefs::update(|s| s.island_theme = true),
                 Some(Action::DockPlates) => prefs::update(|s| s.dock_plates = !s.dock_plates),
                 Some(Action::IconPack) => prefs::update(|s| s.icon_pack = !s.icon_pack),

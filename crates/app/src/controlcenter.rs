@@ -1128,8 +1128,13 @@ impl Cc {
         let height = (ph + 2.0 * (m + cp)).ceil() as i32;
         // Visible panel `POPUP_EDGE_GAP` from the edge, like Sound and the widgets.
         let x = azr_core::controls::popup_x(work.left, work.right, width, m as i32, dpi);
-        let y = (work.top + self.top + (6.0 * dpi - m).round() as i32)
-            .clamp(work.top, (work.bottom - height).max(work.top));
+        let y = azr_core::controls::popup_y(
+            crate::page_draw::bar_bottom(work, self.top),
+            (work.top, work.bottom),
+            height,
+            m as i32,
+            dpi,
+        );
         if !popup.is_visible() {
             prefs::sense_behind(x, y, width, height);
         }

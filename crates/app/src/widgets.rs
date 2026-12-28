@@ -2,6 +2,7 @@ use crate::dock::menu::{Item as MItem, Menu, MENU_CLOSE, MENU_PICK};
 use crate::popup::Popup;
 use crate::{motion, paths, prefs};
 use azr_core::island::calendar;
+use azr_core::pointer::Over;
 use azr_core::widgets::{self, Category, Kind, Placed};
 use azr_platform::text::{measure, render, render_icon, Style};
 use azr_platform::{launch, log, sys, time};
@@ -2171,11 +2172,15 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     moved: false,
                 });
                 SetCapture(hwnd);
+                crate::pointer::over(Over::Widget, true);
             });
             LRESULT(0)
         }
+        WM_SETCURSOR if crate::pointer::hand_enabled() => LRESULT(1),
         WM_MOUSEMOVE => {
             with(|m| {
+                // The button too: a drag Windows broke off leaves `drag` behind.
+                crate::pointer::over(Over::Widget, m.drag.is_some() && wp.0 & 1 != 0);
                 let Some(i) = m.index_of(hwnd) else { return };
                 if let Some(dg) = m.drag.as_ref().filter(|dg| dg.idx == i) {
                     let c = cursor();
@@ -2215,6 +2220,7 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_LBUTTONUP => {
             let _ = ReleaseCapture();
+            crate::pointer::over(Over::Widget, false);
             with(|m| {
                 let Some(dg) = m.drag.take() else { return };
                 if dg.moved {
@@ -2296,6 +2302,7 @@ unsafe extern "system" fn gallery_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                                 start,
                                 moved: true,
                             });
+                            crate::pointer::over(Over::Widget, true);
                         }
                         if let Some(g) = m.gallery.as_mut() {
                             g.press = None;

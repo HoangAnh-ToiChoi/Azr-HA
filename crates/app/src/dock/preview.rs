@@ -1,5 +1,5 @@
 use crate::popup::Popup;
-use azr_platform::text::{render, Style};
+use azr_platform::text::Style;
 use azr_platform::wins::{snapshot, thumbnail};
 use azr_ui::gfx::Gfx;
 use std::collections::HashMap;
@@ -270,10 +270,7 @@ impl Preview {
             let _ = children.RemoveAll();
         }
         self.popup.panel.set_radius(18.0 * d)?;
-        let style = Style {
-            px: (12.0 * d).round() as i32,
-            weight: 500,
-        };
+        let style = title_style(d);
         for (i, (hwnd, title, minimized)) in windows.iter().enumerate() {
             let x0 = pad + (i % cols) as i32 * (tw + pad);
             let row_y = pad + (i / cols) as i32 * stride;
@@ -329,7 +326,7 @@ impl Preview {
                 thumbnail::place(t, (dx, dy, dx + dw, dy + dh), 255);
             }
             let title_width = (tw - close_size - gap).max(1);
-            if let Some(bmp) = render(title, &style, title_width, title_h) {
+            if let Some(bmp) = super::ahead::title(title, &style, title_width, title_h) {
                 let surface = gfx.surface_from_bgra(bmp.w, bmp.h, &bmp.bgra)?;
                 let brush = comp.CreateSurfaceBrushWithSurface(&surface)?;
                 brush.SetStretch(CompositionStretch::None)?;
@@ -493,6 +490,21 @@ impl Drop for Preview {
             let _ = DestroyWindow(self.popup.hwnd);
         }
     }
+}
+
+pub fn title_style(dpi: f32) -> Style {
+    Style {
+        px: (12.0 * dpi).round() as i32,
+        weight: 500,
+    }
+}
+
+/// The box `Preview::show` draws each title in when `n` windows are open.
+pub fn title_box(n: usize, bounds: (i32, i32, i32, i32), top: i32, dpi: f32) -> (i32, i32) {
+    let (left, _, right, _) = bounds;
+    let (_, _, tw, _) = preview_grid(n, right - left, top.max(1), dpi);
+    let (gap, title_h) = ((6.0 * dpi) as i32, (26.0 * dpi) as i32);
+    ((tw - title_h.min(tw) - gap).max(1), title_h)
 }
 
 fn preview_grid(n: usize, width: i32, height: i32, dpi: f32) -> (usize, usize, i32, i32) {

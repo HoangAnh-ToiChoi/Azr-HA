@@ -1,6 +1,6 @@
 use crate::dock::menu::{Card, Item, Menu, MENU_CLOSE, MENU_PICK};
 use crate::popup::Popup;
-use crate::{prefs, services};
+use crate::{bar_letters, prefs, services};
 use azr_core::input_poll;
 use azr_core::menubar::{self as lay, Gap, Item as LItem, Placed};
 use azr_platform::icons::Bitmap;
@@ -44,8 +44,8 @@ const T_INPUT: usize = 7;
 /// The bar window that reads the keyboard mode (for `hint_input`).
 static INPUT_BAR: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 const T_MENU_SWITCH: usize = 6;
-const BAR_W: i32 = 600;
-const APP_W: i32 = 800;
+const BAR_W: i32 = bar_letters::BAR_WEIGHT;
+const APP_W: i32 = bar_letters::APP_WEIGHT;
 
 const LOGO: u32 = 1;
 const APP: u32 = 2;
@@ -90,6 +90,8 @@ struct Bar {
     bg: SpriteVisual,
     hair: SpriteVisual,
     cache: HashMap<String, (CompositionDrawingSurface, i32, i32)>,
+    /// Time the current draw spent on letters and on uploads, and new texts.
+    draw_cost: (std::time::Duration, std::time::Duration, u32),
     left: Vec<Placed>,
     right: Vec<Placed>,
     app: String,
@@ -488,6 +490,7 @@ fn create(comp: &Compositor) -> windows_core::Result<Box<Bar>> {
         bg,
         hair,
         cache: HashMap::new(),
+        draw_cost: Default::default(),
         left: vec![],
         right: vec![],
         app: String::new(),
@@ -554,7 +557,10 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let _ = KillTimer(Some(hwnd), T_APP);
             static TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let tries = TRIES.swap(0, std::sync::atomic::Ordering::Relaxed);
-            let known = warm::ready(crate::fullscreen::foreground_for_overlap());
+            let fg = crate::fullscreen::foreground_for_overlap();
+            let px = with_bar(|b| b.text_px()).unwrap_or(0);
+            // Its name first: the letters are those of the name.
+            let known = warm::ready(fg) && (px == 0 || bar_letters::ready(fg, px));
             if azr_core::menubar::waits_for_name(known, tries) {
                 TRIES.store(tries + 1, std::sync::atomic::Ordering::Relaxed);
                 SetTimer(Some(hwnd), T_APP, 35, None);
@@ -786,19 +792,9 @@ impl Bar {
         }
         self.native = native;
         self.native_hwnd = fg;
-        let wins = enumerate::list(std::process::id());
-        let name = wins
-            .iter()
-            .find(|w| w.hwnd == fg)
-            .map(|w| {
-                if !w.name.is_empty() {
-                    w.name.clone()
-                } else {
-                    azr_core::dock::items::name_from_path(&w.path)
-                }
-            })
-            .filter(|n| !n.is_empty());
-        let Some(name) = name else { return changed };
+        let Some(name) = bar_letters::app_name(fg) else {
+            return changed;
+        };
         if name == self.app {
             return changed;
         }
@@ -806,9 +802,13 @@ impl Bar {
         true
     }
 
+    fn text_px(&self) -> i32 {
+        (13.0 * self.dpi).round() as i32
+    }
+
     fn text_w(&self, s: &str, weight: i32) -> f32 {
-        let px = (13.0 * self.dpi).round() as i32;
-        measure(s, &Style { px, weight }).0 as f32 + 2.0
+        let px = self.text_px();
+        bar_letters::width(s, &Style { px, weight }) as f32 + 2.0
     }
 
     fn relayout(&mut self) {
@@ -1030,7 +1030,7 @@ impl Bar {
         weight: i32,
         crop_ink: bool,
     ) -> Option<(CompositionDrawingSurface, i32, i32)> {
-        let px = (13.0 * self.dpi).round() as i32;
+        let px = self.text_px();
         let rgb = self.fg();
         let key = format!("t|{px}|{weight}|{rgb:?}|{crop_ink}|{text}");
         if let Some(v) = self.cache.get(&key) {
@@ -1038,15 +1038,19 @@ impl Bar {
         }
 
         let style = Style { px, weight };
-        let (tw, th) = measure(text, &style);
-        let bmp = render(text, &style, tw + 2, th)?;
+        let t = std::time::Instant::now();
+        let bmp = bar_letters::letters(text, &style)?;
         let data = recolor(&bmp, rgb);
+        self.draw_cost.0 += t.elapsed();
+        let t = std::time::Instant::now();
         let (data, w, h) = if crop_ink {
             azr_core::symbols::crop_ink(&data, bmp.w, bmp.h)?
         } else {
             (data, bmp.w, bmp.h)
         };
         let surf = self.gfx.surface_from_bgra(w, h, &data).ok()?;
+        self.draw_cost.1 += t.elapsed();
+        self.draw_cost.2 += 1;
         if self.cache.len() > 120 {
             self.cache.clear();
         }
@@ -1441,6 +1445,8 @@ impl Bar {
         if self.fullscreen {
             return;
         }
+        let began = std::time::Instant::now();
+        self.draw_cost = Default::default();
         if let Ok(k) = self.layer.Children() {
             let _ = k.RemoveAll();
         }
@@ -1459,8 +1465,22 @@ impl Bar {
             let _s = crate::stall::Span::new("menubar.items");
             self.draw_items();
         }
-        let _s = crate::stall::Span::new("menubar.capsule");
-        self.update_capsule();
+        {
+            let _s = crate::stall::Span::new("menubar.capsule");
+            self.update_capsule();
+        }
+        let (text, upload, n) = std::mem::take(&mut self.draw_cost);
+        if began.elapsed().as_millis() >= 12 {
+            log::line(
+                "menubar",
+                &format!(
+                    "slow draw: {} ms, {n} new texts: letters {} ms, upload {} ms",
+                    began.elapsed().as_millis(),
+                    text.as_millis(),
+                    upload.as_millis()
+                ),
+            );
+        }
     }
 
     fn draw_input_language(&mut self, x: f32, width: f32) {

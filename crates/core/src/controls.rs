@@ -413,6 +413,17 @@ pub fn popup_x(work_left: i32, work_right: i32, width: i32, inner_pad: i32, dpi:
     (work_right - gap + inner_pad - width).max(work_left)
 }
 
+/// Gap (dp) between the menu bar and the visible edge of Control Center.
+pub const POPUP_BAR_GAP: f32 = 6.0;
+
+/// Window y of a popup under the menu bar, whose lower edge is `bar_bottom`.
+/// `work` is the usable area (top, bottom): Windows may have taken the bar off
+/// it already, so the bar's height must not be added to it again.
+pub fn popup_y(bar_bottom: i32, work: (i32, i32), height: i32, inner_pad: i32, dpi: f32) -> i32 {
+    let gap = (POPUP_BAR_GAP * dpi).round() as i32;
+    (bar_bottom + gap - inner_pad).clamp(work.0, (work.1 - height).max(work.0))
+}
+
 /// What an audio output device looks like, guessed from its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputIcon {

@@ -45,3 +45,11 @@ Bản mới tệ hơn bản trước: tìm gốc (dòng `stall`/`span` trong log
 | 2026-12-28 02:18 | CS2 bung cua so truoc khi dua ra truoc | 31.8 MB (đỉnh 31.8) | 0.14 % | 2 lần, lâu nhất 57 ms | menubar.render 295, menubar.shadow 206, observe_now 96 | 1 phút |
 | 2026-12-28 02:25 | vip pro 5 (cai tu git) | 32.0 MB (đỉnh 62.8) | 0.27 % | 4 lần, lâu nhất 44 ms | menubar.render 319, menubar.shadow 215, menubar.items 103 | 1 phút |
 | 2026-12-28 03:20 | vip pro 6: nền chung, icon Delta Force (chạy pin) | 29.0 MB (đỉnh 29.0) | 0.22 % | 4 lần, lâu nhất 1378 ms | poll.fullscreen 1377, poll.shell_state 1377, menubar.render 398 | 2 phút |
+| 2026-12-28 10:09 | con trỏ Mac + hết khựng khi đổi app, thu nhỏ | 63.5 MB (đỉnh 63.6) | 0.24 % | 1 lần, lâu nhất 33 ms | menubar.render 371, menubar.shadow 232, menubar.items 137 | 2 phút |
+| 2026-12-28 12:08 | 17 con tro Mac, ban tay tren app | 64.6 MB (đỉnh 64.7) | 0.30 % | 4 lần, lâu nhất 34 ms | menubar.render 424, menubar.shadow 264, menubar.items 158 | 3 phút |
+| 2026-12-28 13:49 | Dock muot, con tro manh, vien dao, UniKey theo game | 81.8 MB (đỉnh 90.3) | 0.23 % | 0 lần, lâu nhất 0 ms | menubar.render 220, observe_now 187, apply.loop 185 | 4 phút |
+| 2026-12-28 14:08 | Con tro chu dang Mac, Dynamic Island vien loe, can chu giua | 64.9 MB (đỉnh 65.2) | 0.14 % | 0 lần, lâu nhất 0 ms | menubar.render 261, observe_now 197, apply 195 | 2 phút |
+| 2026-12-28 14:51 | con tro kieu macOS 26, 115% | 66.5 MB (đỉnh 66.7) | 0.15 % | 0 lần, lâu nhất 0 ms | menubar.render 347, observe_now 236, apply 234 | 2 phút |
+| 2026-12-28 15:39 | Con tro chu mau B, tay xoe tay nam, mot cong tac, 110% | 68.0 MB (đỉnh 88.6) | 0.54 % | 0 lần, lâu nhất 0 ms | menubar.render 253, menubar.shadow 176, observe_now 146 | 2 phút |
+| 2026-12-28 16:05 | Dock ve nhip vip pro 6 | 68.0 MB (đỉnh 68.7) | 0.26 % | 0 lần, lâu nhất 0 ms | menubar.render 231, menubar.shadow 139, observe_now 137 | 1 phút |
+| 2026-12-28 16:33 | Giu con tro chu khi boi den, vien dam | 78.0 MB (đỉnh 81.1) | 0.28 % | 23 lần, lâu nhất 592 ms | poll.fullscreen 591, poll.guard 563, menubar.render 246 | 6 phút |

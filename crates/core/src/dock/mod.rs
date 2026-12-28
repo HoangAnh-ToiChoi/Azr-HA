@@ -7,6 +7,7 @@ pub mod icon_file;
 pub mod items;
 pub mod keep;
 pub mod layout;
+pub mod pace;
 pub mod reorder;
 pub mod ring;
 

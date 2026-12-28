@@ -1,3 +1,4 @@
+mod ahead;
 mod bind;
 mod custom_icons;
 #[path = "../dock_launch.rs"]
@@ -84,6 +85,8 @@ const TIMER_ICONS: usize = 118;
 const TIMER_BIND: usize = 119;
 /// Asks again for icons Windows did not give, see `azr_core::dock::icon_retry_ms`.
 const TIMER_ICON_RETRY: usize = 120;
+/// Builds the name tag and the preview while nobody waits for them.
+const TIMER_WARM: usize = 121;
 const TRASH_POLL_MS: u32 = 4000;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_DPICHANGED: u32 = 0x02E0;
@@ -489,7 +492,11 @@ impl Dock {
                     p.InsertScalar(&HSTRING::from("k"), 0.0)?;
                     p
                 },
-                k_anim: spring(&host.compositor, 0.72, 85)?,
+                k_anim: spring(
+                    &host.compositor,
+                    azr_core::dock::pace::RISE.0,
+                    azr_core::dock::pace::RISE.1,
+                )?,
                 magnify: Magnify::Placed,
                 k_on: false,
                 dpi,
@@ -610,6 +617,7 @@ impl Dock {
             });
             timer(hwnd, TIMER_START, 1600);
             timer(hwnd, TIMER_TRASH, 100);
+            timer(hwnd, TIMER_WARM, 2500);
             log::line("dock", &format!("dibuat tier={tier:?} mode={mode:?}"));
             Ok(hwnd)
         }
@@ -722,6 +730,7 @@ impl Dock {
         self.hide_popups();
         self.tooltip = None;
         self.preview = None;
+        timer(self.hwnd, TIMER_WARM, 2500);
         if self.menu_open {
             self.on_menu_close();
         }
@@ -1012,12 +1021,16 @@ impl Dock {
     }
 
     pub fn refresh_windows(&mut self) {
+        let was_fullscreen = self.fullscreen;
         self.fullscreen = crate::fullscreen::display_guard::hides_surfaces(
             crate::fullscreen::on_window(self.hwnd) || crate::fullscreen::exclusive(),
         );
         if self.fullscreen {
             self.update_visibility();
             return;
+        }
+        if was_fullscreen {
+            timer(self.hwnd, TIMER_WARM, 2500);
         }
         let wins = {
             let _s = crate::stall::Span::new("dock.list");
@@ -1548,14 +1561,7 @@ impl Dock {
             Some(Entry::Trash) => crate::prefs::tr("Trash").to_string(),
             Some(Entry::Downloads) => crate::prefs::tr("Downloads").to_string(),
             Some(Entry::App(i)) => match self.items.get(*i) {
-                Some(it) => {
-                    let f = azr_platform::wins::names::friendly(it.launch_path());
-                    if f.is_empty() {
-                        it.name.clone()
-                    } else {
-                        f
-                    }
-                }
+                Some(it) => ahead::app_label(it.launch_path(), &it.name),
                 None => return,
             },
             _ => return,
@@ -1563,6 +1569,17 @@ impl Dock {
         let Some((cx, top)) = self.icon_anchor(slot) else {
             return;
         };
+        let _s = crate::stall::Span::new("dock.tip");
+        self.build_tooltip();
+        if let Some(t) = self.tooltip.as_mut() {
+            let bottom = top - (3.0 * self.dpi) as i32;
+            if let Err(e) = t.show(&self.comp, &self.gfx, &label, cx, bottom) {
+                log::line("tooltip", &format!("gagal: {e}"));
+            }
+        }
+    }
+
+    fn build_tooltip(&mut self) {
         if self.tooltip.is_none() {
             self.tooltip = Tooltip::new(&self.comp, self.dpi, self.origin.0, self.screen.0)
                 .ok()
@@ -1571,11 +1588,59 @@ impl Dock {
                     t
                 });
         }
-        if let Some(t) = self.tooltip.as_mut() {
-            let bottom = top - (3.0 * self.dpi) as i32;
-            if let Err(e) = t.show(&self.comp, &self.gfx, &label, cx, bottom) {
-                log::line("tooltip", &format!("gagal: {e}"));
+    }
+
+    fn build_preview(&mut self) {
+        if self.preview.is_none() {
+            self.preview = Preview::new(
+                &self.comp,
+                self.hwnd,
+                self.dpi,
+                crate::display::selected().edges(),
+            )
+            .ok()
+            .map(|mut p| {
+                let _ = p.panel_mut().set_tier(self.tier);
+                p
+            });
+        }
+    }
+
+    /// One window a turn, and none while the mouse is on the Dock.
+    fn warm_popups(&mut self) {
+        if self.fullscreen || (self.tooltip.is_some() && self.preview.is_some()) {
+            return;
+        }
+        if !self.tracking {
+            if self.tooltip.is_none() {
+                self.build_tooltip();
+            } else {
+                self.build_preview();
             }
+        }
+        timer(self.hwnd, TIMER_WARM, 700);
+    }
+
+    /// The mouse came to this icon: draws what resting on it will show.
+    fn draw_ahead(&self, slot: usize) {
+        let Some(Entry::App(i)) = self.entries.get(slot).copied() else {
+            return;
+        };
+        let Some(it) = self.items.get(i) else { return };
+        if !it.running() {
+            ahead::ask(ahead::Job::Name(
+                it.launch_path().to_string(),
+                it.name.clone(),
+                tooltip::style(self.dpi),
+            ));
+        } else if let Some((_, top)) = self.icon_anchor(slot) {
+            let bounds = crate::display::selected().edges();
+            let above = top - (10.0 * self.dpi) as i32 - bounds.1;
+            ahead::ask(ahead::Job::Titles(
+                it.hwnds.clone(),
+                preview::title_style(self.dpi),
+                preview::title_box(it.hwnds.len(), bounds, above, self.dpi),
+            ));
         }
     }
 
@@ -1603,19 +1668,8 @@ impl Dock {
         let Some((cx, top)) = self.icon_anchor(slot) else {
             return;
         };
-        if self.preview.is_none() {
-            self.preview = Preview::new(
-                &self.comp,
-                self.hwnd,
-                self.dpi,
-                crate::display::selected().edges(),
-            )
-            .ok()
-            .map(|mut p| {
-                let _ = p.panel_mut().set_tier(self.tier);
-                p
-            });
-        }
+        let _s = crate::stall::Span::new("dock.preview");
+        self.build_preview();
         if let Some(t) = &self.tooltip {
             t.hide();
         }
@@ -1706,7 +1760,8 @@ impl Dock {
             }
             kill(self.hwnd, TIMER_TIP);
             kill(self.hwnd, TIMER_PREVIEW);
-            if slot.is_some() {
+            if let Some(slot) = slot {
+                self.draw_ahead(slot);
                 let preview_up = self.preview.as_ref().is_some_and(|p| p.is_visible());
                 let running = self.entry_at(x).is_some_and(|(_, entry)| {
                     matches!(entry, Entry::App(i) if self.items.get(i).is_some_and(|item| item.running()))
@@ -1730,6 +1785,7 @@ impl Dock {
         self.cursor = Some(x);
         if self.magnify == Magnify::Live {
             self.layout = layout(&self.slots, Some(x), self.win.0 as f32, &self.m);
+            // At once: a glide here left the icons behind a quick mouse.
             let _ = self.props.InsertScalar(&HSTRING::from("cx"), x);
             self.set_influence(true);
             self.last_apply = Instant::now();
@@ -1780,6 +1836,16 @@ impl Dock {
                 SetCapture(self.hwnd);
             }
         }
+    }
+
+    fn show_pointer(&self) {
+        use azr_core::pointer::Over;
+        let over = if self.hover.is_some() {
+            Over::App
+        } else {
+            Over::Nothing
+        };
+        crate::pointer::over(over, self.dragging.is_some());
     }
 
     fn drag_update(&mut self, x: f32, y: f32) {
@@ -2792,6 +2858,7 @@ impl Dock {
                     self.bind_expressions();
                 }
             }
+            TIMER_WARM => self.warm_popups(),
             TIMER_TIP => self.show_tooltip(),
             TIMER_PREVIEW => self.show_preview(),
             TIMER_PEEK => {
@@ -2922,9 +2989,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                 }
                 d.on_move(x, y);
+                d.show_pointer();
             });
             LRESULT(0)
         }
+        WM_SETCURSOR if crate::pointer::hand_enabled() => LRESULT(1),
         WM_MOUSELEAVE => {
             with_dock(hwnd, |d| d.on_leave());
             LRESULT(0)
@@ -2937,7 +3006,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_LBUTTONUP => {
             let (x, y) = xy(lp);
             with_dock(hwnd, |d| {
+                let carried = d.dragging.is_some();
                 d.on_up(x, y);
+                if carried {
+                    // It may have been dropped anywhere; the next move knows.
+                    crate::pointer::over(azr_core::pointer::Over::Nothing, false);
+                }
                 d.update_visibility();
             });
             LRESULT(0)
@@ -2945,6 +3019,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_CAPTURECHANGED => {
             with_dock(hwnd, |d| {
                 if d.dragging.take().is_some() {
+                    crate::pointer::over(azr_core::pointer::Over::Nothing, false);
                     d.press = None;
                     d.apply(None, false);
                     d.bind_expressions();

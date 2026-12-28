@@ -1,5 +1,5 @@
 use crate::popup::Popup;
-use azr_platform::text::{measure, render, Style};
+use azr_platform::text::{render, Style};
 use azr_ui::gfx::Gfx;
 use azr_ui::glass::GlassParams;
 use std::collections::HashMap;
@@ -57,6 +57,13 @@ fn tail_bitmap(t: i32, c: Color) -> Vec<u8> {
     out
 }
 
+pub fn style(dpi: f32) -> Style {
+    Style {
+        px: (15.0 * dpi).round() as i32,
+        weight: 500,
+    }
+}
+
 impl Tooltip {
     pub fn new(comp: &Compositor, dpi: f32, origin_x: i32, screen_w: i32) -> Result<Tooltip> {
         let glass = crate::prefs::glass((10.0, 10.0), 10.0, crate::prefs::Role::Panel);
@@ -92,17 +99,21 @@ impl Tooltip {
         cx: i32,
         bottom: i32,
     ) -> Result<()> {
-        let style = Style {
-            px: (15.0 * self.dpi).round() as i32,
-            weight: 500,
-        };
+        let style = style(self.dpi);
         let (px, py) = ((14.0 * self.dpi) as i32, (5.0 * self.dpi) as i32);
         if !self.cache.contains_key(label) {
-            let (tw, th) = measure(label, &style);
-            let tw = (tw + 2).min((320.0 * self.dpi) as i32);
-            let Some(bmp) = render(label, &style, tw, th) else {
+            let most = (320.0 * self.dpi) as i32;
+            let bmp = crate::bar_letters::letters(label, &style).and_then(|b| {
+                if b.w as i32 > most {
+                    render(label, &style, most, b.h as i32)
+                } else {
+                    Some(b)
+                }
+            });
+            let Some(bmp) = bmp else {
                 return Ok(());
             };
+            let (tw, th) = (bmp.w as i32, bmp.h as i32);
             let surface = gfx.surface_from_bgra(bmp.w, bmp.h, &bmp.bgra)?;
             if self.cache.len() >= 48 {
                 self.cache.clear();

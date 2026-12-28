@@ -1,0 +1,99 @@
+//! Which language the Vietnamese keyboard (UniKey, EVKey) should be in around
+//! a match: English once the game is in front, Vietnamese after it closes.
+//! One switch each way: in between the user can change it, to chat for example.
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GameTyping {
+    english: bool,
+}
+
+impl GameTyping {
+    /// The language to switch to now ('E' or 'V'), if any. `front` tells that
+    /// the game's own window is in front: UniKey remembers a language per app,
+    /// so switching earlier would change the app before it.
+    pub fn next(&mut self, enabled: bool, running: bool, front: bool) -> Option<char> {
+        if !enabled {
+            self.english = false;
+            return None;
+        }
+        match (self.english, running) {
+            (false, true) if front => {
+                self.english = true;
+                Some('E')
+            }
+            (true, false) => {
+                self.english = false;
+                Some('V')
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The keyboard only has a "change language" click, so press it only when it is
+/// known to be in the other one. Unknown: leave it alone.
+pub fn must_switch(now: Option<char>, wanted: char) -> bool {
+    now.is_some_and(|mode| mode != wanted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_match_starts_in_english_and_ends_in_vietnamese() {
+        let mut t = GameTyping::default();
+        assert_eq!(t.next(true, false, false), None);
+        assert_eq!(t.next(true, true, true), Some('E'));
+        assert_eq!(t.next(true, true, true), None);
+        assert_eq!(t.next(true, false, false), Some('V'));
+        assert_eq!(t.next(true, false, false), None);
+    }
+
+    #[test]
+    fn a_game_still_loading_behind_chrome_does_not_change_chromes_language() {
+        let mut t = GameTyping::default();
+        assert_eq!(t.next(true, true, false), None);
+        assert_eq!(t.next(true, true, true), Some('E'));
+    }
+
+    #[test]
+    fn switching_to_vietnamese_to_chat_or_alt_tabbing_is_not_undone() {
+        let mut t = GameTyping::default();
+        t.next(true, true, true);
+        for front in [false, true, false, true] {
+            assert_eq!(t.next(true, true, front), None);
+        }
+    }
+
+    #[test]
+    fn nothing_happens_when_the_switch_in_settings_is_off() {
+        let mut t = GameTyping::default();
+        for (running, front) in [(true, true), (true, false), (false, false)] {
+            assert_eq!(t.next(false, running, front), None);
+        }
+    }
+
+    #[test]
+    fn switched_off_mid_match_the_end_of_the_match_changes_nothing() {
+        let mut t = GameTyping::default();
+        t.next(true, true, true);
+        assert_eq!(t.next(false, true, true), None);
+        assert_eq!(t.next(true, false, false), None);
+    }
+
+    #[test]
+    fn a_game_that_never_came_to_the_front_leaves_the_language_alone() {
+        let mut t = GameTyping::default();
+        t.next(true, true, false);
+        assert_eq!(t.next(true, false, false), None);
+    }
+
+    #[test]
+    fn already_right_or_unreadable_is_never_clicked() {
+        assert!(must_switch(Some('V'), 'E'));
+        assert!(must_switch(Some('E'), 'V'));
+        assert!(!must_switch(Some('E'), 'E'));
+        assert!(!must_switch(None, 'E'));
+    }
+}

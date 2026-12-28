@@ -138,6 +138,7 @@ fn mark_pending() {
 /// Call from every WM_DISPLAYCHANGE handler (cheap, idempotent).
 pub fn note_change() {
     crate::monitor_follow::on_display_change();
+    crate::pointer::may_be_reset();
     LAST_CHANGE_MS.store(now_ms(), Ordering::Relaxed);
     watch_arrival();
     if game_owns_screen() {

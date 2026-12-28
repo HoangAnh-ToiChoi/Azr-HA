@@ -47,6 +47,7 @@ fn mode_from_tooltip(tip: &str) -> Option<char> {
     let tip = tip
         .rsplit_once("evkey - ")
         .map_or(tip.as_str(), |(_, latest)| latest);
+    let tip = tip.rfind("click to turn").map_or(tip, |at| &tip[at..]);
     let turns_on = tip.contains("để mở") || tip.contains("turn on") || tip.contains("enable");
     let turns_off = tip.contains("để tắt") || tip.contains("turn off") || tip.contains("disable");
     if turns_on && turns_off {
@@ -88,30 +89,45 @@ fn tooltip_distinguishes_switch_target_from_current_mode() {
         Some('V')
     );
     assert_eq!(mode_from_tooltip("EVKey"), None);
+    // The two texts of UniKey 4.6's own icon.
+    assert_eq!(
+        mode_from_tooltip("Click to turn off Vietnamese mode"),
+        Some('V')
+    );
+    assert_eq!(
+        mode_from_tooltip("Click to turn on Vietnamese mode"),
+        Some('E')
+    );
+    // Right after a switch Explorer reads out the old label, then the new one.
+    let (on, off) = (
+        "Click to turn on Vietnamese mode",
+        "Click to turn off Vietnamese mode",
+    );
+    assert_eq!(mode_from_tooltip(&format!("{off} {on}")), Some('E'));
+    assert_eq!(mode_from_tooltip(&format!("{on} {off}")), Some('V'));
 }
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires EVKey in the interactive Windows session"]
-fn live_evkey_switch_and_restore() {
+#[ignore = "requires EVKey or UniKey in the interactive Windows session"]
+fn live_input_switch_and_restore() {
     use std::{thread::sleep, time::Duration};
 
-    let app = input_utility().expect("EVKey must be running");
-    assert!(app.exe.starts_with("evkey"));
-    let mode = input_utility_mode(&app).expect("Explorer must provide the live EVKey tooltip");
-    assert!(crate::tray::switch_evkey_mode(&app));
+    let app = input_utility().expect("EVKey or UniKey must be running");
+    let mode = input_utility_mode(&app).expect("Explorer must provide the live tooltip");
+    assert!(crate::tray::switch_input_mode(&app));
     let switched = (0..12).find_map(|_| {
         sleep(Duration::from_millis(120));
         input_utility_mode(&app).filter(|&state| state != mode)
     });
     assert_eq!(switched, Some(if mode == 'E' { 'V' } else { 'E' }));
-    assert!(crate::tray::switch_evkey_mode(&app));
+    assert!(crate::tray::switch_input_mode(&app));
     let restored = (0..12).any(|_| {
         sleep(Duration::from_millis(120));
         input_utility_mode(&app) == Some(mode)
     });
     assert!(restored);
-    eprintln!("EVKey {mode} → {} → {mode}", switched.unwrap());
+    eprintln!("{} {mode} → {} → {mode}", app.name, switched.unwrap());
 }
 fn key(vk: u16, up: bool) -> INPUT {
     INPUT {

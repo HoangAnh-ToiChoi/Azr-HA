@@ -26,6 +26,11 @@ pub(super) enum Op {
     /// Load an app's queue-card icon ahead of time (exe icon extraction is
     /// slow the first time, and it used to happen while a card was clicked).
     Icon(String, i32),
+    /// Draw the name under an app's queue card ahead of time (name, size).
+    Title(String, i32),
+    /// Asks Windows, ahead of the first minimize, what is slow only the first
+    /// time (~50 ms for live pictures): see `St::warm_queue`.
+    Warm(i32),
     /// Answers once every op queued before it has run (see [`flush`]).
     Barrier(std::sync::mpsc::SyncSender<()>),
 }
@@ -81,6 +86,9 @@ fn sender(ctl: isize) -> &'static Mutex<Sender<Op>> {
                         }
                         Op::Unpark(p) => park::unpark(&p),
                         Op::Save(list) => park::save_apps(&super::parked_file(), &list),
+                        Op::Title(name, px) => {
+                            crate::bar_letters::draw_ahead(name, px, super::TITLE_WEIGHT)
+                        }
                         Op::Icon(app, px) => {
                             let b = azr_platform::icons::load(&app, px);
                             ICONS
@@ -88,6 +96,13 @@ fn sender(ctl: isize) -> &'static Mutex<Sender<Op>> {
                                 .unwrap_or_else(|e| e.into_inner())
                                 .push((app, px, b));
                             post_done();
+                        }
+                        Op::Warm(px) => {
+                            let _ = azr_ui::capture::supported();
+                            // The font of the card names; this thread lives as
+                            // long as Azr, so Windows keeps it loaded.
+                            let style = azr_platform::text::Style { px, weight: 600 };
+                            azr_platform::text::prewarm(&[style], "Azr Ag 09");
                         }
                         Op::Barrier(done) => {
                             let _ = done.send(());

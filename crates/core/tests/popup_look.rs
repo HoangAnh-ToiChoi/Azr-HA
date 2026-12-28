@@ -1,7 +1,7 @@
 //! Sound, Wi-Fi, Bluetooth and Control Center popups: one right-edge gap (the
 //! widget column's) and one theme-following look.
 
-use azr_core::controls::{popup_x, POPUP_EDGE_GAP};
+use azr_core::controls::{popup_x, popup_y, POPUP_EDGE_GAP};
 use azr_core::settings::{panel_ink, panel_muted_ink};
 use azr_core::widgets::desktop_area;
 
@@ -48,4 +48,25 @@ fn a_light_theme_popup_gets_dark_text_and_a_dark_one_white_text() {
     assert!(light.iter().all(|c| *c < 60), "dark text on a light panel");
     assert_eq!(panel_muted_ink(true), [201, 208, 219]);
     assert_eq!(panel_muted_ink(false), [76, 80, 89]);
+}
+
+#[test]
+fn control_center_opens_right_under_the_menu_bar_not_a_whole_bar_lower() {
+    // 2560 x 1440 at 175 %, 52 px bar, 14 px transparent margin around the panel.
+    let visible = |work_top| popup_y(52, (work_top, 1440), 1200, 14, 1.75) + 14 - 52;
+    assert!(
+        (0..=14).contains(&visible(52)),
+        "bar taken off the work area"
+    );
+    assert!(
+        (0..=14).contains(&visible(0)),
+        "bar floating over the desktop"
+    );
+}
+
+#[test]
+fn a_tall_control_center_stays_on_a_short_or_upper_screen() {
+    assert_eq!(popup_y(40, (40, 700), 640, 8, 1.0), 40);
+    assert_eq!(popup_y(40, (40, 700), 900, 8, 1.0), 40);
+    assert_eq!(popup_y(-870, (-870, 0), 500, 8, 1.0), -870);
 }

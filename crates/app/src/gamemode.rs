@@ -73,6 +73,7 @@ pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool, class: &str) 
         session.refresh(azr_platform::process::is_alive);
     }
     let active = session.active();
+    let game_front = session.is_marked(window_pid(foreground));
     drop(guard);
     if let Some((pid, class)) = marked {
         let exe = azr_platform::wins::enumerate::exe_path_of_pid(pid).unwrap_or_default();
@@ -84,6 +85,7 @@ pub fn tick(foreground: isize, exclusive_game_pid: u32, d3d: bool, class: &str) 
     }
     ACTIVE.store(active, Ordering::Relaxed);
     focus::set_game_mode(active);
+    crate::game_typing::tick(active, game_front, foreground);
     let paused = stage_is_paused(setting, active);
     if PAUSED.swap(paused, Ordering::Relaxed) != paused {
         // Turn Stage fully off/on instead of freezing it with windows parked.

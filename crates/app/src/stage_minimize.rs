@@ -497,6 +497,10 @@ impl St {
                     }
                 }
                 Some(p) => self.keep_parked(p, &app),
+                None if !azr_core::stage::park_refused(
+                    park::is_parked(hwnd),
+                    self.parked.iter().any(|(p, _)| p.hwnd == hwnd),
+                ) => {}
                 None => {
                     // Refused (or gone): stop managing the app, as before.
                     log::line("stage", &format!("{app} menolak diparkir; tidak dikelola"));

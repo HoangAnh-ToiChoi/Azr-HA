@@ -71,8 +71,15 @@ function OnScreen($h) {
         $e = New-Object RC; [S]::GetWindowRect($edge,[ref]$e) | Out-Null
         $sw = $e.R; $sh = $e.B
     } else { $sw = [S]::GetSystemMetrics(0); $sh = [S]::GetSystemMetrics(1) }
-    return ($r.R -gt 0 -and $r.B -gt 0 -and $r.L -lt $sw -and $r.T -lt $sh)
+    # A queued window keeps a few pixels inside the corner: that is not on screen.
+    return ($r.R -gt 100 -and $r.B -gt 100 -and $r.L -lt $sw - 100 -and $r.T -lt $sh - 100)
 }
+# A laptop left alone for the test dozes off in the middle of it: clicks then
+# reach nobody. Awake, screen on, until this script ends; the nudge wakes it.
+Add-Type -Namespace Azr -Name Awake -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags); [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, System.UIntPtr e);'
+[void][Azr.Awake]::SetThreadExecutionState([uint32]2147483651)   # continuous, system, display
+[Azr.Awake]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 500
+
 $done = @()
 $lost = @()
 
@@ -131,6 +138,7 @@ if ($Populate) {
             Start-Sleep -Milliseconds 500
             [S]::ShowWindow($win, 6) | Out-Null
             Start-Sleep -Milliseconds 1500
+            if ([S]::IsWindow($win) -and (OnScreen $win)) { $lost += 'quick re-minimize: window stayed on screen' }
             if ([S]::IsWindow($win) -and [S]::IsIconic($win)) { $lost += 'quick re-minimize: window left minimized (lost, not in the queue)' }
         } else { $lost += 'quick re-minimize: queue click did not restore the test window' }
         $done += 'quick re-minimize'

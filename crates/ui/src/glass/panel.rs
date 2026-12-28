@@ -14,9 +14,11 @@ const RIM_MID: f32 = 0.42;
 
 const LQ_RING: f32 = 0.3;
 const LQ_BOTTOM: f32 = 0.45;
-const FRINGE_A: u8 = 70;
+pub const FRINGE_A: u8 = 70;
 const FRINGE_PX: f32 = 26.0;
-const FRINGE_INSET: f32 = 1.5;
+pub const FRINGE_INSET: f32 = 1.5;
+/// The red of the left end and the blue of the right one.
+pub const FRINGE_RGB: [(u8, u8, u8); 2] = [(255, 64, 96), (64, 150, 255)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
@@ -116,7 +118,8 @@ pub struct GlassPanel {
     rim_wh: Cell<(f32, f32)>,
     fringe_brush: CompositionLinearGradientBrush,
     fringe_geo: CompositionRoundedRectangleGeometry,
-    fringe_off: Cell<bool>,
+    /// `None` follows the glass: only the crystal look has the edge.
+    fringe: Cell<Option<bool>>,
     spec: SpriteVisual,
     rim: ShapeVisual,
     clip_geo: CompositionRoundedRectangleGeometry,
@@ -219,7 +222,7 @@ impl GlassPanel {
             rim_wh: Cell::new(p.size),
             fringe_brush,
             fringe_geo,
-            fringe_off: Cell::new(false),
+            fringe: Cell::new(None),
             spec,
             rim,
             clip_geo,
@@ -352,25 +355,23 @@ impl GlassPanel {
         Ok(())
     }
 
+    fn has_fringe(&self) -> bool {
+        self.fringe.get().unwrap_or(self.p.get().liquify)
+    }
+
     fn paint_fringe(&self, w: f32) -> Result<()> {
         let stops = self.fringe_brush.ColorStops()?;
         stops.Clear()?;
-        if !self.p.get().liquify || self.fringe_off.get() {
+        if !self.has_fringe() {
             return Ok(());
         }
         let f = (FRINGE_PX / w.max(1.0)).clamp(0.02, 0.45);
-        let red = Color {
+        let [red, blue] = FRINGE_RGB.map(|(r, g, b)| Color {
             A: FRINGE_A,
-            R: 255,
-            G: 64,
-            B: 96,
-        };
-        let blue = Color {
-            A: FRINGE_A,
-            R: 64,
-            G: 150,
-            B: 255,
-        };
+            R: r,
+            G: g,
+            B: b,
+        });
         for (o, c) in [
             (0.0, red),
             (f, Color { A: 0, ..red }),
@@ -506,9 +507,20 @@ impl GlassPanel {
     }
 
     pub fn set_fringe(&self, on: bool) -> Result<()> {
-        self.fringe_off.set(!on);
+        self.fringe.set(Some(on));
         let (w, _) = self.rim_wh.get();
         self.paint_fringe(w)
+    }
+
+    /// Leaves out the top `cut` pixels of the lines around the glass, where the
+    /// owner draws them itself because its outline is not the glass's there.
+    pub fn cut_lines(&self, cut: f32) -> Result<()> {
+        if cut <= 0.0 {
+            return self.rim.SetClip(None);
+        }
+        let clip = self.comp.CreateInsetClip()?;
+        clip.SetTopInset(cut)?;
+        self.rim.SetClip(&clip)
     }
 
     pub fn set_radius(&self, r: f32) -> Result<()> {
@@ -560,7 +572,9 @@ impl GlassPanel {
             Y: (h - 2.0 * FRINGE_INSET).max(0.0),
         })?;
         let (ow, oh) = self.rim_wh.get();
-        if self.p.get().liquify && ((h - oh).abs() > 0.5 || (w - ow).abs() > 0.5) {
+        if (self.p.get().liquify || self.has_fringe())
+            && ((h - oh).abs() > 0.5 || (w - ow).abs() > 0.5)
+        {
             self.paint_rim(w, h)?;
         }
         Ok(())

@@ -285,6 +285,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             crate::notification::finish_hide();
             LRESULT(0)
         }
+        // Windows reloaded its own pointers (theme, pointer size).
+        WM_SETTINGCHANGE if matches!(wp.0, 0x0057 | 0x2029) => {
+            crate::pointer::may_be_reset();
+            LRESULT(0)
+        }
         WM_ENDSESSION => {
             if wp.0 != 0 {
                 taskbar::restore();

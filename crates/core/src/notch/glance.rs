@@ -137,15 +137,21 @@ pub struct Row {
     pub text_max: f32,
 }
 
-/// Centers `[icon][gap][text]` in the island; text that does not fit is
-/// given the room left after the side padding.
+/// Left edge of a text in the middle of the island, kept between `lo` and `hi`
+/// where something else stands at its sides.
+pub fn centered_text(x0: f32, w: f32, text_w: f32, lo: f32, hi: f32) -> f32 {
+    (x0 + (w - text_w) / 2.0).min(hi - text_w).max(lo)
+}
+
+/// Centers the text in the island, with the icon standing to its left and not
+/// counted; text that does not fit is given the room left after the padding.
 pub fn centered_row(x0: f32, w: f32, pad: f32, icon_w: f32, gap: f32, text_w: f32) -> Row {
     let text_max = (w - 2.0 * pad - icon_w - gap).max(0.0);
-    let total = icon_w + gap + text_w.min(text_max);
-    let icon_x = x0 + (w - total) / 2.0;
+    let first = x0 + pad + icon_w + gap;
+    let text_x = centered_text(x0, w, text_w.min(text_max), first, x0 + w - pad);
     Row {
-        icon_x,
-        text_x: icon_x + icon_w + gap,
+        icon_x: text_x - gap - icon_w,
+        text_x,
         text_max,
     }
 }
@@ -193,14 +199,26 @@ mod tests {
     }
 
     #[test]
-    fn clock_icon_and_time_sit_centered_in_the_island() {
-        // Island 200 wide at x=100; icon 16, gap 8, text 40 -> group 64 wide.
+    fn the_time_sits_in_the_middle_and_its_icon_only_stands_beside_it() {
+        // Island 200 wide at x=100; icon 16, gap 8, text 40.
         let r = centered_row(100.0, 200.0, 14.0, 16.0, 8.0, 40.0);
-        assert_eq!(r.icon_x, 100.0 + (200.0 - 64.0) / 2.0);
-        assert_eq!(r.text_x, r.icon_x + 24.0);
-        let left_gap = r.icon_x - 100.0;
-        let right_gap = 300.0 - (r.text_x + 40.0);
-        assert_eq!(left_gap, right_gap);
+        assert_eq!(r.text_x + 20.0, 200.0);
+        assert_eq!(r.icon_x, r.text_x - 24.0);
+        // A wider icon (the battery) does not move the text.
+        let wide = centered_row(100.0, 200.0, 14.0, 24.0, 8.0, 40.0);
+        assert_eq!(wide.text_x, r.text_x);
+    }
+
+    #[test]
+    fn a_short_song_title_is_centered_and_a_long_one_keeps_clear_of_cover_and_button() {
+        // Cover ends at 60, button starts at 260, island 0..300.
+        assert_eq!(centered_text(0.0, 300.0, 80.0, 60.0, 260.0), 110.0);
+        assert_eq!(centered_text(0.0, 300.0, 200.0, 60.0, 260.0), 60.0);
+        // Would touch the button when centered: pushed left just enough.
+        assert_eq!(centered_text(0.0, 300.0, 150.0, 60.0, 200.0), 60.0);
+        assert_eq!(centered_text(0.0, 300.0, 100.0, 60.0, 190.0), 90.0);
+        // Longer than its room: starts at the cover.
+        assert_eq!(centered_text(0.0, 300.0, 400.0, 60.0, 260.0), 60.0);
     }
 
     #[test]

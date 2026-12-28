@@ -436,6 +436,15 @@ fn icon_matches(app: &TrayApp, tooltip: &str) -> bool {
         })
 }
 
+/// UniKey 4.6 labels its V/E icon with the action only, without its name; after
+/// a switch Explorer gives the old label followed by the new one.
+fn unikey_label(app: &TrayApp, label: &str) -> bool {
+    let label = label.trim();
+    app.exe.starts_with("unikey")
+        && label.starts_with("Click to turn o")
+        && label.ends_with(" Vietnamese mode")
+}
+
 pub fn accessible_input_mode(app: &TrayApp, parse: impl Fn(&str) -> Option<char>) -> Option<char> {
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::System::Com::{
@@ -507,7 +516,7 @@ pub fn accessible_input_mode(app: &TrayApp, parse: impl Fn(&str) -> Option<char>
                         continue;
                     };
                     let name = name.to_string();
-                    if icon_matches(app, &name) {
+                    if icon_matches(app, &name) || unikey_label(app, &name) {
                         let mode = parse(&name).or_else(|| {
                             button
                                 .CurrentHelpText()
@@ -532,11 +541,32 @@ pub fn switch_evkey_mode(app: &TrayApp) -> bool {
     evkey_tray_click(app, windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN)
 }
 
+/// Switches the Vietnamese keyboard as a left click on its tray icon would.
+/// False when this version is not one Azr knows how to click.
+pub fn switch_input_mode(app: &TrayApp) -> bool {
+    switch_evkey_mode(app) || unikey_tray_click(app)
+}
+
+/// UniKey 4.6: its V/E icon is number 0x1ABF and calls back with WM_USER + 1
+/// (0xB93 with WM_USER + 4 is its settings and update icon).
+fn unikey_tray_click(app: &TrayApp) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_USER};
+    app.exe == "unikeynt.exe"
+        && matches!(
+            crate::wins::names::file_version(&app.path),
+            Some((4, 6, _, _))
+        )
+        && post_tray_click(
+            app,
+            w!("UniKey MainWnd"),
+            WM_USER + 1,
+            0x1ABF,
+            WM_LBUTTONDOWN,
+        )
+}
+
 fn evkey_tray_click(app: &TrayApp, event: u32) -> bool {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_USER,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::WM_USER;
 
     // The tray callback is a private app message. Only use it with the
     // verified EVKey x64 build and the window owned by that running process.
@@ -544,26 +574,46 @@ fn evkey_tray_click(app: &TrayApp, event: u32) -> bool {
     {
         return false;
     }
-    let Ok(window) = (unsafe { FindWindowW(w!("EVKey_MainWnd"), PCWSTR::null()) }) else {
+    post_tray_click(app, w!("EVKey_MainWnd"), WM_USER + 1, 1000, event)
+}
+
+/// Posts a tray icon's own click message to the window of the running `app`.
+fn post_tray_click(app: &TrayApp, class: PCWSTR, message: u32, icon: usize, event: u32) -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowThreadProcessId, PostMessageW,
+    };
+
+    let Ok(window) = (unsafe { FindWindowW(class, PCWSTR::null()) }) else {
         return false;
     };
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
     app.pids.contains(&pid)
-        && unsafe {
-            PostMessageW(
-                Some(window),
-                WM_USER + 1,
-                WPARAM(1000),
-                LPARAM(event as isize),
-            )
-        }
-        .is_ok()
+        && unsafe { PostMessageW(Some(window), message, WPARAM(icon), LPARAM(event as isize)) }
+            .is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unikeys_nameless_icon_is_read_only_while_unikey_runs() {
+        let app = |exe: &str| TrayApp {
+            name: "UniKey".into(),
+            exe: exe.into(),
+            path: String::new(),
+            pids: vec![1],
+        };
+        let label = "Click to turn off Vietnamese mode";
+        assert!(!icon_matches(&app("unikeynt.exe"), label));
+        assert!(unikey_label(&app("unikeynt.exe"), label));
+        let both = "Click to turn off Vietnamese mode Click to turn on Vietnamese mode";
+        assert!(unikey_label(&app("unikeynt.exe"), both));
+        assert!(!unikey_label(&app("evkey64.exe"), label));
+        assert!(!unikey_label(&app("unikeynt.exe"), "Vietnamese news"));
+    }
 
     #[test]
     fn rot13_round_trips_paths() {

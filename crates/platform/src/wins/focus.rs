@@ -278,6 +278,15 @@ pub fn force_foreground(target: isize) -> bool {
         let fg = GetForegroundWindow();
         let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(fg, None));
         let mut steps = Steps::new();
+        // Plainly first: while attached, Windows makes Azr wait for the app in
+        // front to repaint as it loses the focus (10-30 ms, measured). Refused
+        // or late, the attached way below does it as before.
+        raise_async(hwnd);
+        if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
+            steps.done("plain");
+            return true;
+        }
+        steps.done("plain refused");
         let attached = other != 0 && other != me && AttachThreadInput(me, other, true).as_bool();
         steps.done("attach");
         raise_async(hwnd);

@@ -39,6 +39,11 @@ pub fn panel_top(monitor_top: i32, bar_height: i32, work_top: i32, work_bottom: 
         .clamp(work_top, (work_bottom - 1).max(work_top))
 }
 
+/// Lower edge of a menu bar `bar_height` px tall on the screen of `work`.
+pub fn bar_bottom(work: RECT, bar_height: i32) -> i32 {
+    panel_top(monitor_top(work), bar_height, work.top, work.bottom)
+}
+
 fn monitor_top(work: RECT) -> i32 {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
@@ -88,7 +93,7 @@ pub fn background() -> (azr_core::settings::Look, f32) {
 pub fn place(popup: &mut Popup, work: RECT, top: i32, dpi: f32, size: (f32, f32)) -> Option<Frame> {
     let margin = (12.0 * dpi).ceil() as i32;
     let side_gap = (azr_core::controls::POPUP_EDGE_GAP * dpi).round() as i32;
-    let y = panel_top(monitor_top(work), top, work.top, work.bottom);
+    let y = bar_bottom(work, top);
     let height_limit = (work.bottom - y - margin).max(1);
     let scale = dpi
         .min(

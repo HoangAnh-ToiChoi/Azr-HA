@@ -830,6 +830,7 @@ impl St {
             p.stage_screen_apps,
         );
         log::line("stage", "aktif");
+        self.warm_queue();
         self.sync_cbt_hook(p.stage_minimize_to_queue);
         // Windows parked by the previous run are queue cards again.
         let apps: Vec<String> = self.parked.iter().map(|(_, a)| a.clone()).collect();
@@ -872,6 +873,27 @@ impl St {
                 SetTimer(Some(self.ctl), T_LIVE_SYNC, 1500, None);
             }
         }
+    }
+
+    /// The first card of a session had to build everything at once, freezing
+    /// Azr as the window flew. Do it once while Azr starts, when nothing moves.
+    fn warm_queue(&mut self) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        let mut first = false;
+        ONCE.call_once(|| first = true);
+        if !first {
+            return;
+        }
+        if self.gfx.is_none() {
+            self.gfx = Gfx::shared(&self.comp).ok();
+        }
+        // The `rebuild` that follows drops the strip again when no card waits.
+        self.ensure_strip();
+        let px = (TITLE_PX * self.dpi()) as i32;
+        winops::send(self.ctl.0 as isize, winops::Op::Warm(px));
+        // Apps already open are the ones whose cards come first.
+        let apps = stage_windows().iter().map(|w| key_of(&w.path)).collect();
+        self.load_icons_ahead(apps);
     }
 
     fn sync_cbt_hook(&mut self, enabled: bool) {
@@ -1676,23 +1698,41 @@ impl St {
 
     /// Size of the small app icon on a queue card.
     fn icon_px(&self) -> i32 {
-        let dpi = self.strip.as_ref().map(|s| s.dpi).unwrap_or(1.0);
-        (prefs::get().stage_size as f32 * 0.22 * dpi) as i32
+        (prefs::get().stage_size as f32 * 0.22 * self.dpi()) as i32
+    }
+
+    /// Scale of the queue, also while it is closed: icons loaded ahead at
+    /// another size were thrown away and loaded again as the card flew.
+    fn dpi(&self) -> f32 {
+        self.strip.as_ref().map_or_else(
+            || azr_platform::cursors::primary_dpi() as f32 / 96.0,
+            |s| s.dpi,
+        )
     }
 
     /// Loads the card icons of the apps on screen in the background, before
     /// they ever go to the queue.
     fn prefetch_icons(&mut self) {
+        let apps = self
+            .model
+            .current
+            .iter()
+            .map(|k| app_of(k).to_string())
+            .collect();
+        self.load_icons_ahead(apps);
+    }
+
+    fn load_icons_ahead(&mut self, apps: Vec<String>) {
         let px = self.icon_px();
-        let mut apps: Vec<String> = Vec::new();
-        for k in &self.model.current {
-            let a = app_of(k).to_string();
-            if !apps.contains(&a) {
-                apps.push(a);
-            }
-        }
+        let title_px = (TITLE_PX * self.dpi()) as i32;
         for app in apps {
-            if !self.icons.contains_key(&app) && self.icon_pending.insert(app.clone()) {
+            if !app.is_empty()
+                && !self.icons.contains_key(&app)
+                && self.icon_pending.insert(app.clone())
+            {
+                if let Some(name) = card_name(&app) {
+                    winops::send(self.ctl.0 as isize, winops::Op::Title(name, title_px));
+                }
                 winops::send(self.ctl.0 as isize, winops::Op::Icon(app, px));
             }
         }
@@ -1967,7 +2007,7 @@ impl St {
                 }
                 let mut label = None;
                 if show_titles {
-                    let title_key = (g[0].clone(), (11.0 * dpi) as i32, tw as i32);
+                    let title_key = (g[0].clone(), (TITLE_PX * dpi) as i32, tw as i32);
                     let rendered = title_cache.get(&title_key).cloned().or_else(|| {
                         let value = title_surface(gfx, &g[0], title_key.1, title_key.2)?;
                         title_cache.insert(title_key, value.clone());
@@ -2841,6 +2881,20 @@ fn bitmap_key(b: &Bitmap) -> u64 {
     k
 }
 
+/// Size of the app name under a queue card, before scaling.
+const TITLE_PX: f32 = 11.0;
+const TITLE_WEIGHT: i32 = 600;
+
+/// The name under a queue card.
+fn card_name(app: &str) -> Option<String> {
+    let stem = std::path::Path::new(app_of(app))
+        .file_stem()?
+        .to_string_lossy()
+        .to_string();
+    let mut chars = stem.chars();
+    Some(chars.next()?.to_uppercase().chain(chars).collect())
+}
+
 fn title_surface(
     gfx: &Gfx,
     app: &str,
@@ -2853,16 +2907,19 @@ fn title_surface(
 )> {
     let _span = crate::stall::Span::new("rebuild.title");
     use azr_platform::text::{measure, render, Style};
-    let stem = std::path::Path::new(app_of(app))
-        .file_stem()?
-        .to_string_lossy()
-        .to_string();
-    let mut chars = stem.chars();
-    let name: String = chars.next()?.to_uppercase().chain(chars).collect();
-    let style = Style { px, weight: 600 };
-    let (tw, th) = measure(&name, &style);
-    let tw = (tw + 2).min(maxw.max(8));
-    let bmp = render(&name, &style, tw, th)?;
+    let name = card_name(app)?;
+    let style = Style {
+        px,
+        weight: TITLE_WEIGHT,
+    };
+    let maxw = maxw.max(8);
+    let bmp = if crate::bar_letters::width(&name, &style) + 2 <= maxw {
+        crate::bar_letters::letters(&name, &style)?
+    } else {
+        // Too long for the card: shortened with dots.
+        render(&name, &style, maxw, measure(&name, &style).1)?
+    };
+    let (tw, th) = (bmp.w as i32, bmp.h as i32);
     let mut data = bmp.bgra.clone();
     for p in data.chunks_exact_mut(4) {
         let a = p[3] as u32;
@@ -3108,6 +3165,7 @@ unsafe extern "system" fn strip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 });
                 if strip_interaction_locked(s.fly.is_some(), s.front_pending.is_some(), reflowing) {
                     s.set_hover(None);
+                    crate::pointer::over(azr_core::pointer::Over::Nothing, false);
                     return;
                 }
                 let Some(st) = s.strip.as_mut() else { return };
@@ -3129,9 +3187,17 @@ unsafe extern "system" fn strip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                         && y < sl.rect.1 + sl.rect.3
                 });
                 s.set_hover(i);
+                crate::pointer::over(
+                    match i {
+                        Some(_) => azr_core::pointer::Over::App,
+                        None => azr_core::pointer::Over::Nothing,
+                    },
+                    false,
+                );
             });
             LRESULT(0)
         }
+        WM_SETCURSOR if crate::pointer::hand_enabled() => LRESULT(1),
         WM_MOUSELEAVE => {
             with(|s| {
                 if let Some(st) = s.strip.as_mut() {

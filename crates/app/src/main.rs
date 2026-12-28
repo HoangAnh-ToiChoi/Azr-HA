@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod admin_helper;
+mod bar_letters;
 mod cc_page;
 mod clock_page;
 mod controlcenter;
@@ -10,6 +11,7 @@ mod dock;
 mod focus_mode;
 mod fullscreen;
 mod fx;
+mod game_typing;
 mod hotcorners;
 mod hud;
 mod ime_field;
@@ -30,12 +32,15 @@ mod now_playing;
 mod page_draw;
 mod panel_shadow;
 mod paths;
+mod pointer;
 mod popup;
 mod power;
 mod prefs;
+mod selecting;
 mod services;
 mod settings_help;
 mod settings_win;
+mod shell_state;
 mod shortcuts;
 mod showdesktop;
 mod single_instance;
@@ -136,6 +141,7 @@ fn parse_args() -> Args {
 
 fn release_all(why: &str) {
     log::line("exit", why);
+    pointer::release();
     azr_platform::shell::appbar::release();
     log::line("exit", "appbar ok");
     fx::restore_all();
@@ -291,9 +297,7 @@ fn main() {
     if let Err(e) = launchpad::init(&host.compositor) {
         log::line("launchpad", &format!("gagal: {e}"));
     }
-    if azr_platform::cursors::recover_leftover(&paths::config_dir().join("cursors_replaced.flag")) {
-        log::line("cursor", "kursor sistem dipulihkan");
-    }
+    pointer::init();
     if let Err(e) = macshortcuts::init() {
         log::line("macshortcuts", &format!("gagal: {e}"));
     }

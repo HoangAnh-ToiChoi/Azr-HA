@@ -958,12 +958,13 @@ fn music_card(
     let art = p.px(64.0);
     let (ax, ay) = (x + pad, y + pad);
     let glow = accent_or(tint);
+    let ring = p.px(4.0);
     p.rect(
         c,
-        ax - p.px(4.0),
-        ay - p.px(2.0),
-        art + p.px(8.0),
-        art + p.px(8.0),
+        ax - ring,
+        ay - ring,
+        art + 2.0 * ring,
+        art + 2.0 * ring,
         p.px(18.0),
         Color {
             A: 60,
@@ -1178,15 +1179,14 @@ fn compact_glance_media(
     let lx = ax + a + p.px(8.0);
     let lw = bx - hit / 2.0 - p.px(6.0) - lx;
     let th = p.px(13.5) * 1.3;
+    let label = azr_core::notch::glance::media_label(m.title, m.artist, crate::prefs::get().lang);
+    let shown = p.fit(&label, 13.5, 700, lw);
+    let shown_w = p.measure(&shown, 13.5, 700);
+    let tx = azr_core::notch::glance::centered_text(f.x0, f.w, shown_w, lx, lx + lw);
     p.text(
         c,
-        &p.fit(
-            &azr_core::notch::glance::media_label(m.title, m.artist, crate::prefs::get().lang),
-            13.5,
-            700,
-            lw,
-        ),
-        lx,
+        &shown,
+        tx,
         cy - th / 2.0,
         13.5,
         700,
@@ -1324,6 +1324,9 @@ fn charge_bolt(p: &mut Painter, c: &ContainerVisual, cx: f32, cy: f32, opacity: 
     p.sym(c, Sym::Bolt, cx, cy, 11.0, GREEN, opacity);
 }
 
+/// Space between the open island's sides and what is in it.
+const OPEN_PAD: f32 = 14.0;
+
 fn header(
     p: &mut Painter,
     c: &ContainerVisual,
@@ -1339,7 +1342,8 @@ fn header(
         .map(|t| (p.measure(tr(t.title()), 12.5, 600) + p.px(28.0)).max(p.px(60.0)))
         .collect();
     let total: f32 = widths.iter().sum::<f32>() + 2.0 * pad;
-    let x = f.x0 + p.px(16.0);
+    // Both ends of the row sit over the edges of the cards below.
+    let x = f.x0 + p.px(OPEN_PAD);
     p.rect(c, x, cy - bh / 2.0, total, bh, bh / 2.0, white(26));
     let mut sx = x + pad;
     let th = p.px(12.5) * 1.3;
@@ -1379,7 +1383,7 @@ fn header(
         });
         sx += w;
     }
-    let gx = f.x0 + f.w - p.px(28.0);
+    let gx = f.x0 + f.w - p.px(OPEN_PAD + 8.0);
     let n0 = kids(c);
     p.sym(c, Sym::Gear, gx, cy, 16.0, WHITE, 0.7);
     regions.push(Region {
@@ -1425,7 +1429,7 @@ fn play(
     live: &mut Live,
 ) {
     let _span = crate::stall::Span::new("notch.play");
-    let (pad, gap) = (p.px(14.0), p.px(10.0));
+    let (pad, gap) = (p.px(OPEN_PAD), p.px(10.0));
     let (top, bottom) = (p.px(48.0), f.h - pad);
     let h = bottom - top;
     let mw = p.px(230.0);

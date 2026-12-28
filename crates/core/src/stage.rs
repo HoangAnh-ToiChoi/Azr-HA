@@ -147,6 +147,14 @@ pub fn refusal_active(age_ms: u64) -> bool {
     age_ms < REFUSAL_TTL_MS
 }
 
+/// A park that returned nothing: is Stage to stop managing the window? Not when
+/// the window already lies in the parking spot and Stage has it in its book (it
+/// was minimized twice): dropping its card would leave it off screen with no
+/// way back.
+pub fn park_refused(in_parking_spot: bool, in_book: bool) -> bool {
+    !(in_parking_spot && in_book)
+}
+
 /// Polls without any new frame before the queue cards count as still.
 pub const LIVE_QUIET_POLLS: u32 = 10;
 
@@ -967,6 +975,15 @@ pub fn strip_wanted(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn minimizing_a_window_already_in_the_queue_keeps_its_card() {
+        assert!(!park_refused(true, true));
+        // Moved back on screen, or never put away by Stage: really refused.
+        assert!(park_refused(false, true));
+        assert!(park_refused(true, false));
+        assert!(park_refused(false, false));
+    }
+
     #[test]
     fn minimizing_three_apps_at_once_does_not_flicker_forever() {
         use super::{minimize_is_echo, minimizes_to_park};

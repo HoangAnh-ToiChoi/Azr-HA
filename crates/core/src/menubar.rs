@@ -71,6 +71,45 @@ pub fn waits_for_name(known: bool, tries: u32) -> bool {
     !known && tries < NAME_TRIES
 }
 
+/// Windows whose bar words are drawn, or being drawn, at a size. Only the
+/// latest are remembered.
+#[derive(Default)]
+pub struct Prepared {
+    windows: std::collections::VecDeque<(isize, i32, bool)>,
+}
+
+impl Prepared {
+    pub const MAX: usize = 48;
+
+    pub fn done(&self, hwnd: isize, px: i32) -> bool {
+        self.windows.contains(&(hwnd, px, true))
+    }
+
+    /// Whether to start drawing: once per window and size.
+    pub fn ask(&mut self, hwnd: isize, px: i32) -> bool {
+        if self
+            .windows
+            .iter()
+            .any(|(w, size, _)| (*w, *size) == (hwnd, px))
+        {
+            return false;
+        }
+        if self.windows.len() >= Self::MAX {
+            self.windows.pop_front();
+        }
+        self.windows.push_back((hwnd, px, false));
+        true
+    }
+
+    pub fn finish(&mut self, hwnd: isize, px: i32) {
+        for entry in &mut self.windows {
+            if (entry.0, entry.1) == (hwnd, px) {
+                entry.2 = true;
+            }
+        }
+    }
+}
+
 pub fn bar_height(dpi: f32, notch_height_dp: Option<f32>) -> f32 {
     (notch_height_dp.unwrap_or(26.0) * dpi).round()
 }
@@ -94,6 +133,31 @@ pub fn tray_menu_metrics() -> TrayMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_back_to_an_app_never_draws_its_menu_words_twice() {
+        let mut p = Prepared::default();
+        assert!(!p.done(7, 23));
+        assert!(p.ask(7, 23));
+        // Still being drawn: the bar waits, nothing is asked again.
+        assert!(!p.ask(7, 23) && !p.done(7, 23));
+        p.finish(7, 23);
+        assert!(p.done(7, 23) && !p.ask(7, 23));
+        // Another scaling needs its own letters.
+        assert!(!p.done(7, 30) && p.ask(7, 30));
+    }
+
+    #[test]
+    fn a_long_session_remembers_only_the_latest_windows() {
+        let mut p = Prepared::default();
+        for hwnd in 0..200 {
+            assert!(p.ask(hwnd, 23));
+        }
+        assert_eq!(p.windows.len(), Prepared::MAX);
+        // Finishing a forgotten window changes nothing.
+        p.finish(0, 23);
+        assert!(!p.done(0, 23));
+    }
 
     #[test]
     fn opening_a_new_app_does_not_freeze_the_bar_to_read_its_name() {

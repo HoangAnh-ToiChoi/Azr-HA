@@ -2090,6 +2090,7 @@ impl Notch {
             .body
             .panel
             .set_params(body::glass_params(self.size.radius));
+        self.body.apply_edge();
         self.body.paint_ears(self.tier);
         if let Some(sh) = &self.shadow {
             sh.set_visible(self.shown && !self.off);

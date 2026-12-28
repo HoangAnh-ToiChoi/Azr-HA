@@ -1,5 +1,6 @@
 use crate::glass_theme::GlassTheme;
 use crate::i18n::Lang;
+use crate::pointer::{self, PointerColor};
 use crate::visibility::policy::Mode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,9 +448,20 @@ pub struct Settings {
     pub glass_theme: GlassTheme,
     /// Dynamic Island follows `glass_theme` instead of `notch_material`.
     pub island_theme: bool,
+    /// Dynamic Island gets the Dock's red-to-blue edge, whatever its material.
+    pub island_edge: bool,
     /// macOS touches of the Dock: same-size icons, hopping until the app opens,
     /// red number of waiting notifications.
     pub dock_mac: bool,
+    /// The macOS-style mouse pointer, in games too, or Windows' own.
+    pub pointer_mac: bool,
+    pub pointer_color: PointerColor,
+    /// Size of the macOS-style pointer, percent of Windows' own.
+    pub pointer_size: u8,
+    /// Hand pointer over the apps in the Dock and in the side queue.
+    pub pointer_hand: bool,
+    /// UniKey/EVKey: English when a game starts, Vietnamese when it closes.
+    pub game_english: bool,
     /// Hide Windows' snap-layouts bar that drops down when dragging a window to the top.
     pub hide_snap_bar: bool,
 }
@@ -556,6 +568,12 @@ impl Default for Settings {
             clock_panel_azr: false,
             glass_theme: GlassTheme::Custom,
             island_theme: false,
+            island_edge: false,
+            pointer_mac: false,
+            pointer_color: PointerColor::Black,
+            pointer_size: 100,
+            pointer_hand: false,
+            game_english: false,
             dock_mac: false,
             hide_snap_bar: false,
         }
@@ -677,12 +695,25 @@ impl Settings {
                     }
                 }
                 "glass_theme" => s.glass_theme = GlassTheme::parse(v).unwrap_or(s.glass_theme),
+                "pointer_mode" => s.pointer_mac = pointer::parse_mac(v).unwrap_or(s.pointer_mac),
+                "pointer_size" => {
+                    s.pointer_size = v
+                        .parse::<u8>()
+                        .map(|n| n.clamp(crate::pointer::PERCENT.0, crate::pointer::PERCENT.1))
+                        .unwrap_or(s.pointer_size)
+                }
+                "pointer_color" => {
+                    s.pointer_color = PointerColor::parse(v).unwrap_or(s.pointer_color)
+                }
+                "pointer_hand" => s.pointer_hand = parse_bool(v).unwrap_or(s.pointer_hand),
                 "dock_mac" => s.dock_mac = parse_bool(v).unwrap_or(s.dock_mac),
                 // Three separate switches for one evening (27/12/2026).
                 "dock_even_icons" | "dock_hop" | "dock_badges" => {
                     s.dock_mac |= parse_bool(v).unwrap_or(false)
                 }
                 "island_theme" => s.island_theme = parse_bool(v).unwrap_or(s.island_theme),
+                "game_english" => s.game_english = parse_bool(v).unwrap_or(s.game_english),
+                "island_edge" => s.island_edge = parse_bool(v).unwrap_or(s.island_edge),
                 "hud_custom" | "azr_update_notice" | "win_a_cc" | "cc_pages" | "stage_tilt"
                 | "win_v_azr" | "win_p_azr" | "clock_panel_azr" | "hide_snap_bar" => {
                     if let Some(b) = parse_bool(v) {
@@ -1231,6 +1262,7 @@ win_p_azr={}
 clock_panel_azr={}
 glass_theme={}
 island_theme={}
+island_edge={}
 dock_mac={}
 hide_snap_bar={}
 ",
@@ -1246,6 +1278,7 @@ hide_snap_bar={}
             self.clock_panel_azr,
             self.glass_theme.key(),
             self.island_theme,
+            self.island_edge,
             self.dock_mac,
             self.hide_snap_bar,
         ));
@@ -1263,6 +1296,14 @@ hide_snap_bar={}
         }
         text.push_str(&format!("dock_hide_delay={}\n", self.dock_hide_delay));
         text.push_str(&format!("main_display={}\n", self.main_display));
+        text.push_str(&format!(
+            "pointer_mode={}\npointer_color={}\npointer_size={}\npointer_hand={}\ngame_english={}\n",
+            pointer::mac_key(self.pointer_mac),
+            self.pointer_color.key(),
+            self.pointer_size,
+            self.pointer_hand,
+            self.game_english
+        ));
         text.push_str(&format!(
             "quick_power_actions={}\n",
             self.quick_power_actions
@@ -1936,6 +1977,27 @@ mod operation_option_tests {
     }
 
     #[test]
+    fn the_island_gets_the_docks_edge_only_when_asked_and_keeps_its_own_look() {
+        for s in [Settings::parse(""), Settings::first_launch()] {
+            assert!(!s.island_edge);
+        }
+        let on = Settings::parse("island_edge=true\nnotch_material=blur");
+        let again = Settings::parse(&on.serialize());
+        assert!(again.island_edge && !again.island_theme);
+        assert_eq!(again.notch_material, Material::Blur);
+        assert!(!Settings::parse("island_edge=maybe").island_edge);
+    }
+
+    #[test]
+    fn games_leave_unikey_alone_until_the_switch_is_on() {
+        for s in [Settings::parse(""), Settings::first_launch()] {
+            assert!(!s.game_english);
+        }
+        let on = Settings::parse(&Settings::parse("game_english=true").serialize());
+        assert!(on.game_english);
+    }
+
+    #[test]
     fn the_dock_behaves_as_before_until_each_extra_is_switched_on() {
         for s in [Settings::parse(""), Settings::first_launch()] {
             assert!(!s.dock_mac);
@@ -2237,5 +2299,30 @@ notch_glance_media=true",
             Behavior::Maximized.reserves(),
             "keeps its space while nothing is maximized"
         );
+    }
+
+    #[test]
+    fn the_mouse_pointer_stays_windows_own_until_chosen_and_the_choice_is_kept() {
+        for s in [
+            Settings::default(),
+            Settings::first_launch(),
+            Settings::parse("pointer_mode=neon"),
+        ] {
+            assert!(!s.pointer_mac);
+        }
+        let on =
+            Settings::parse("pointer_mode=keep_in_game\npointer_color=white\npointer_size=140");
+        let again = Settings::parse(&on.serialize());
+        assert!(again.pointer_mac);
+        assert_eq!(again.pointer_color, PointerColor::White);
+        assert_eq!(again.pointer_size, 140);
+        assert_eq!(Settings::default().pointer_size, 100);
+        // The hand over apps is its own switch, with Windows' pointer too.
+        assert!(!again.pointer_hand);
+        let hand = Settings::parse(&Settings::parse("pointer_hand=true").serialize());
+        assert!(hand.pointer_hand && !hand.pointer_mac);
+        assert!(!Settings::parse("pointer_hand=maybe").pointer_hand);
+        assert_eq!(Settings::parse("pointer_size=3").pointer_size, 50);
+        assert_eq!(Settings::parse("pointer_size=big").pointer_size, 100);
     }
 }

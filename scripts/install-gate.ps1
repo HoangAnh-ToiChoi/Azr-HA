@@ -28,6 +28,8 @@ $games = Get-Process -ErrorAction SilentlyContinue |
         $_.ProcessName -match '^(League of Legends|VALORANT-Win64-Shipping|FortniteClient-Win64-Shipping)$'
     }
 if ($games -and -not $SkipChecks) { Write-Host ('game running: ' + ($games.Name -join ', ') + ' -> not installing'); exit 3 }
+# On a locked screen clicks reach nobody: the test would fail, or pass, for nothing.
+if (-not $SkipChecks -and (Get-Process LogonUI -ErrorAction SilentlyContinue)) { Write-Host 'the screen is locked -> not installing now'; exit 3 }
 # The test moves the mouse and needs the queue and island on screen: never while the
 # user watches something fullscreen (it would disturb them and measure nothing).
 Add-Type @'
