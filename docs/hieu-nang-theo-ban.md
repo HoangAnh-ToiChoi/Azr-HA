@@ -53,3 +53,4 @@ Bản mới tệ hơn bản trước: tìm gốc (dòng `stall`/`span` trong log
 | 2026-12-28 15:39 | Con tro chu mau B, tay xoe tay nam, mot cong tac, 110% | 68.0 MB (đỉnh 88.6) | 0.54 % | 0 lần, lâu nhất 0 ms | menubar.render 253, menubar.shadow 176, observe_now 146 | 2 phút |
 | 2026-12-28 16:05 | Dock ve nhip vip pro 6 | 68.0 MB (đỉnh 68.7) | 0.26 % | 0 lần, lâu nhất 0 ms | menubar.render 231, menubar.shadow 139, observe_now 137 | 1 phút |
 | 2026-12-28 16:33 | Giu con tro chu khi boi den, vien dam | 78.0 MB (đỉnh 81.1) | 0.28 % | 23 lần, lâu nhất 592 ms | poll.fullscreen 591, poll.guard 563, menubar.render 246 | 6 phút |
+| 2026-12-28 16:48 | Tay nam khi keo file, UniKey ve V khi tab ra | 71.2 MB (đỉnh 71.2) | 0.16 % | 0 lần, lâu nhất 0 ms | menubar.render 250, observe_now 186, apply 185 | 2 phút |

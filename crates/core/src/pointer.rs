@@ -81,6 +81,14 @@ pub fn shape(over: Over, held: bool) -> Shape {
     }
 }
 
+/// Whether something dragged out of the program `exe` is a file in the hand:
+/// File Explorer and the desktop. Text, links and tabs keep the arrow, as on a Mac.
+pub fn carries_file(exe: &str) -> bool {
+    exe.rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|file| file.eq_ignore_ascii_case("explorer.exe"))
+}
+
 /// What the machine is doing now.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Scene {
@@ -152,6 +160,19 @@ pub fn side(base: u32, dpi: u32, percent: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragging_a_file_in_a_folder_is_a_closed_hand() {
+        assert!(carries_file(r"C:\Windows\explorer.exe"));
+        assert!(carries_file(r"C:\WINDOWS\Explorer.EXE"));
+    }
+
+    #[test]
+    fn dragging_a_link_or_a_word_in_another_app_keeps_the_arrow() {
+        for exe in [r"C:\Apps\chrome.exe", r"C:\Apps\myexplorer.exe", ""] {
+            assert!(!carries_file(exe), "{exe}");
+        }
+    }
 
     const MAC: bool = true;
     const WINDOWS: bool = false;

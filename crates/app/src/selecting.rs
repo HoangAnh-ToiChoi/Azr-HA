@@ -1,10 +1,11 @@
 //! Keeps the text pointer while text is being selected, also beside the
-//! letters: carries out `azr_core::selecting`. Runs only when the pointer
-//! changes, on its own thread, and does nothing during a game.
+//! letters (`azr_core::selecting`), and shows a closed hand while a file is
+//! carried. Runs only when the pointer changes or a drag begins, on its own
+//! thread, and does nothing during a game.
 
 use azr_core::pointer_art::Kind;
 use azr_core::selecting::{Seen, Selecting};
-use azr_platform::cursors;
+use azr_platform::cursors::{self, Event};
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -16,12 +17,41 @@ pub fn init() {
         .name("azr-selecting".into())
         .spawn(|| {
             let rule = RefCell::new(Selecting::default());
-            cursors::on_change(move |id| changed(&mut rule.borrow_mut(), id));
+            cursors::on_change(move |event| match event {
+                Event::Pointer(id) => changed(&mut rule.borrow_mut(), id),
+                Event::Drag(picture) => dragging(picture),
+            });
         });
 }
 
+fn allowed() -> bool {
+    crate::pointer::in_use() && !crate::fullscreen::gamemode::active()
+}
+
+/// Shows `kind` for as long as the button is held and `more` says so.
+fn hold(kind: Kind, more: impl Fn() -> bool) {
+    crate::pointer::everywhere(Some(kind));
+    while cursors::main_button_down() && more() {
+        std::thread::sleep(LET_GO);
+    }
+    crate::pointer::everywhere(None);
+}
+
+fn dragging(picture: isize) {
+    let pid = crate::fullscreen::gamemode::window_pid(picture);
+    let from = azr_platform::wins::enumerate::exe_path_of_pid(pid).unwrap_or_default();
+    if allowed()
+        && crate::pointer::hand_enabled()
+        && cursors::main_button_down()
+        && azr_core::pointer::carries_file(&from)
+    {
+        // Esc ends a drag with the button still down.
+        hold(Kind::Fist, || cursors::shown(picture));
+    }
+}
+
 fn changed(rule: &mut Selecting, id: u32) {
-    if !crate::pointer::in_use() || crate::fullscreen::gamemode::active() {
+    if !allowed() {
         rule.released();
         return;
     }
@@ -35,10 +65,6 @@ fn changed(rule: &mut Selecting, id: u32) {
     if !rule.changed(seen, cursors::main_button_down()) {
         return;
     }
-    crate::pointer::text_everywhere(true);
-    while cursors::main_button_down() {
-        std::thread::sleep(LET_GO);
-    }
-    crate::pointer::text_everywhere(false);
+    hold(Kind::Text, || true);
     rule.released();
 }

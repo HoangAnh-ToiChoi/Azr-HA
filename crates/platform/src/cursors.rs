@@ -82,48 +82,63 @@ pub fn put(pointers: &[(u32, Vec<u8>)]) -> usize {
         .count()
 }
 
-/// Calls `seen` with the number of the system pointer on screen (0 for an app's
-/// own picture) each time it changes. Sleeps in between.
-pub fn on_change(seen: impl Fn(u32) + 'static) {
+pub enum Event {
+    /// The system pointer now on screen by its number, 0 for an app's own picture.
+    Pointer(u32),
+    /// Something is being dragged: Windows' window with its picture.
+    Drag(isize),
+}
+
+/// Calls `seen` for each of these. Sleeps in between.
+pub fn on_change(seen: impl Fn(Event) + 'static) {
     use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, GetMessageW, EVENT_OBJECT_NAMECHANGE, MSG, OBJID_CURSOR,
-        WINEVENT_OUTOFCONTEXT,
+        DispatchMessageW, GetClassNameW, GetMessageW, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
+        MSG, OBJID_CURSOR, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT,
     };
     thread_local! {
-        static SEEN: std::cell::RefCell<Option<Box<dyn Fn(u32)>>> =
+        static SEEN: std::cell::RefCell<Option<Box<dyn Fn(Event)>>> =
             const { std::cell::RefCell::new(None) };
     }
-    unsafe extern "system" fn event(
+    unsafe extern "system" fn on_event(
         _: HWINEVENTHOOK,
-        _: u32,
-        _: windows::Win32::Foundation::HWND,
+        event: u32,
+        window: windows::Win32::Foundation::HWND,
         object: i32,
         _: i32,
         _: u32,
         _: u32,
     ) {
-        if object == OBJID_CURSOR.0 {
-            SEEN.with(|s| {
-                if let Some(seen) = s.borrow().as_ref() {
-                    seen(on_screen());
-                }
-            });
-        }
+        let event = if event == EVENT_OBJECT_NAMECHANGE && object == OBJID_CURSOR.0 {
+            Event::Pointer(on_screen())
+        } else if event == EVENT_OBJECT_SHOW && object == OBJID_WINDOW.0 {
+            let mut class = [0u16; 32];
+            let n = GetClassNameW(window, &mut class).max(0) as usize;
+            if String::from_utf16_lossy(&class[..n]) != "SysDragImage" {
+                return;
+            }
+            Event::Drag(window.0 as isize)
+        } else {
+            return;
+        };
+        SEEN.with(|s| {
+            if let Some(seen) = s.borrow().as_ref() {
+                seen(event);
+            }
+        });
     }
     SEEN.with(|s| *s.borrow_mut() = Some(Box::new(seen)));
     unsafe {
-        let hook = SetWinEventHook(
-            EVENT_OBJECT_NAMECHANGE,
-            EVENT_OBJECT_NAMECHANGE,
-            None,
-            Some(event),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT,
-        );
-        if hook.is_invalid() {
-            return;
+        for event in [EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW] {
+            let _ = SetWinEventHook(
+                event,
+                event,
+                None,
+                Some(on_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -149,6 +164,12 @@ fn on_screen() -> u32 {
             .find(|id| LoadCursorW(None, *id).is_ok_and(|c| c == now.hCursor))
             .map_or(0, |id| id.0 as usize as u32)
     }
+}
+
+/// Whether that window is still on screen.
+pub fn shown(window: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    unsafe { IsWindowVisible(windows::Win32::Foundation::HWND(window as *mut _)) }.as_bool()
 }
 
 /// Whether the main mouse button is down, for left-handed users too.

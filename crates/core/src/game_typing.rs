@@ -1,6 +1,7 @@
 //! Which language the Vietnamese keyboard (UniKey, EVKey) should be in around
-//! a match: English once the game is in front, Vietnamese after it closes.
-//! One switch each way: in between the user can change it, to chat for example.
+//! a match: English once the game is in front, Vietnamese once it is not, by
+//! Alt+Tab or because it closed. One switch each time: in between the user can
+//! change it, to chat for example.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GameTyping {
@@ -16,17 +17,12 @@ impl GameTyping {
             self.english = false;
             return None;
         }
-        match (self.english, running) {
-            (false, true) if front => {
-                self.english = true;
-                Some('E')
-            }
-            (true, false) => {
-                self.english = false;
-                Some('V')
-            }
-            _ => None,
+        let playing = running && front;
+        if playing == self.english {
+            return None;
         }
+        self.english = playing;
+        Some(if playing { 'E' } else { 'V' })
     }
 }
 
@@ -58,12 +54,30 @@ mod tests {
     }
 
     #[test]
-    fn switching_to_vietnamese_to_chat_or_alt_tabbing_is_not_undone() {
+    fn tabbing_out_of_a_game_brings_vietnamese_back_and_returning_brings_english() {
+        let mut t = GameTyping::default();
+        assert_eq!(t.next(true, true, true), Some('E'));
+        assert_eq!(t.next(true, true, false), Some('V'));
+        assert_eq!(t.next(true, true, false), None);
+        assert_eq!(t.next(true, true, true), Some('E'));
+        assert_eq!(t.next(true, false, false), Some('V'));
+    }
+
+    #[test]
+    fn switching_to_vietnamese_inside_the_game_to_chat_is_not_undone() {
         let mut t = GameTyping::default();
         t.next(true, true, true);
-        for front in [false, true, false, true] {
-            assert_eq!(t.next(true, true, front), None);
+        for _ in 0..3 {
+            assert_eq!(t.next(true, true, true), None);
         }
+    }
+
+    #[test]
+    fn closing_a_game_already_tabbed_out_does_not_switch_a_second_time() {
+        let mut t = GameTyping::default();
+        t.next(true, true, true);
+        assert_eq!(t.next(true, true, false), Some('V'));
+        assert_eq!(t.next(true, false, false), None);
     }
 
     #[test]

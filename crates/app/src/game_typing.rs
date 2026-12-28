@@ -1,6 +1,6 @@
 //! English in a game, Vietnamese after it, for UniKey and EVKey. The rule is in
 //! `azr_core::game_typing`; reading the keyboard's tray icon takes tens of
-//! milliseconds, so it runs on a thread of its own, twice per match.
+//! milliseconds, so it runs on a thread of its own, once per way in or out.
 use crate::fullscreen::gamemode::window_pid;
 use azr_core::game_typing::{must_switch, GameTyping};
 use azr_platform::{keys, log, tray, wins::focus};
@@ -14,7 +14,8 @@ static ORDER: AtomicU32 = AtomicU32::new(0);
 /// UniKey follows the front window, and Explorer the icon, with a short lag.
 const SETTLE: Duration = Duration::from_millis(1_200);
 
-/// Called from the fullscreen poll: only a comparison unless a match starts or ends.
+/// Called from the fullscreen poll: only a comparison unless the game comes to
+/// the front or leaves it.
 pub fn tick(running: bool, game_front: bool, foreground: isize) {
     let enabled = crate::prefs::get().game_english;
     let wanted = STATE

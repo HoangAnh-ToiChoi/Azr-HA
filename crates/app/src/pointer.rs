@@ -30,25 +30,26 @@ static HANDS: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
 /// The hands before those: one may still be on screen, so freed a swap later.
 static OLD_HANDS: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
 
-/// The pictures now in place of Windows' own; `None` while those are in use.
+/// The pictures now in place of Windows' own, and the closed hand; `None` while
+/// Windows' own are in use.
 static IN_USE: Mutex<Option<Vec<(u32, Vec<u8>)>>> = Mutex::new(None);
 
-/// Shows the text pointer where apps show the arrow or the hand, or puts those
-/// two back (`selecting`).
-pub fn text_everywhere(on: bool) {
+/// Shows `kind` where apps show the arrow or the hand (`selecting`); `None`
+/// puts those two back.
+pub fn everywhere(kind: Option<Kind>) {
     let _one = SWAP.lock().unwrap_or_else(|e| e.into_inner());
     if LEAVING.load(Ordering::SeqCst) {
         return;
     }
     let set = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(set) = set.as_ref() else { return };
-    let picture = |id: u32| set.iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone());
+    let picture = |k: Kind| {
+        let id = k.system_id();
+        set.iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone())
+    };
     let pointers: Vec<_> = [Kind::Arrow, Kind::Hand]
-        .iter()
-        .filter_map(|k| {
-            let id = k.system_id();
-            Some((id, picture(if on { Kind::Text.system_id() } else { id })?))
-        })
+        .into_iter()
+        .filter_map(|k| Some((k.system_id(), picture(kind.unwrap_or(k))?)))
         .collect();
     cursors::put(&pointers);
 }
@@ -139,15 +140,17 @@ pub fn tick(game: bool, busy: bool) {
                 may_be_reset();
                 "left alone, a game started".to_string()
             }
-            Some((look, set, hands)) => {
+            Some((look, mut set, hands)) => {
                 let done = cursors::replace(&flag(), &set);
-                set_hands(hands.map(|bits| cursors::make(&bits)));
+                set_hands([0, 1].map(|i: usize| cursors::make(&hands[i])));
                 if done == set.len() {
                     FAILED.store(0, Ordering::Relaxed);
                 } else if FAILED.fetch_add(1, Ordering::Relaxed) < RETRIES {
                     may_be_reset();
                 }
                 let all = set.len();
+                let [_, fist] = hands;
+                set.push((Kind::Fist.system_id(), fist));
                 // None taken: still Windows' own, and nothing to put back.
                 *IN_USE.lock().unwrap_or_else(|e| e.into_inner()) = (done > 0).then_some(set);
                 format!(
