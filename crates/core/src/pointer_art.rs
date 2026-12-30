@@ -87,7 +87,7 @@ impl Kind {
     /// The clicking point on the 32 grid.
     fn hot(self) -> P {
         match self {
-            Self::Arrow => (7.0, 4.0),
+            Self::Arrow => (7.15, 4.3),
             Self::No | Self::Working => SMALL_ARROW,
             Self::Hand => HAND_TIP,
             Self::Location | Self::Person => SMALL_HAND,
@@ -120,8 +120,8 @@ const RIM: f32 = 1.0;
 const ROUND: f32 = 1.0;
 /// Half the thickness of the text pointer.
 const BEAM: f32 = 0.96;
-/// Its outline is a little stronger than the others': it stands on empty pages.
-const BEAM_RIM: f32 = 1.35;
+/// Rim of the arrow and of the text pointer, thinner than the others'.
+const THIN_RIM: f32 = 0.7;
 const HEAD_ROUND: f32 = 0.7;
 const FRAMES: usize = 24;
 /// Sixtieths of a second each frame stays: one turn in 1.2 s.
@@ -313,7 +313,7 @@ fn beam(px: f32) -> Vec<Shape> {
 
 /// The text pointer's outline, in whole pixels so that it is dark all through.
 fn beam_rim(px: f32) -> f32 {
-    ((BEAM_RIM / px).round() * px).max(RIM)
+    (THIN_RIM / px).round().max(1.0) * px
 }
 
 /// Upper head of the resize pointers; the lower one is it turned round.
@@ -432,7 +432,10 @@ fn layers(kind: Kind, color: PointerColor, turn: f32, px: f32) -> Vec<Layer> {
         ]
     };
     match kind {
-        Kind::Arrow => two(&arrow, ROUND),
+        Kind::Arrow => vec![
+            Layer::Ink(arrow(), ROUND + THIN_RIM, rim),
+            Layer::Ink(arrow(), ROUND, body),
+        ],
         Kind::Hand => hand_of(1.0, HAND_TIP),
         Kind::Open => gloved(open_hand, folds(13.8, 19.5, 24.0)),
         Kind::Fist => gloved(fist, folds(13.4, 16.8, 21.0)),
@@ -725,9 +728,9 @@ mod tests {
                 };
                 let stem = solid(body);
                 assert_eq!(stem, wide, "at {side}");
-                // Two full pixels on each side: one and a soft half looked faint
-                // in an empty text box.
-                assert!(solid(rim) >= 4, "thin rim at {side}: {}", solid(rim));
+                // Whole pixels, one on each side at 175 %: two looked heavy.
+                let each = if side < 96 { 1 } else { 2 };
+                assert_eq!(solid(rim), 2 * each, "rim at {side}");
             }
         }
     }

@@ -253,6 +253,14 @@ pub fn opener(file: &str, verb: &str, exists: bool) -> Opener {
     }
 }
 
+/// Edge's stand-in for web apps from the Store (Facebook): it starts the Edge
+/// that owns the window, so it is found as the app behind it, but it cannot be
+/// pinned or started. The window carries the id of the real app.
+pub fn hosts_store_web_app(path: &str) -> bool {
+    let file = path.rsplit('\\').next().unwrap_or(path);
+    file.eq_ignore_ascii_case("pwahelper.exe")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,6 +508,16 @@ mod tests {
     fn no_installed_apps_still_returns_the_exe() {
         let exe = r"D:\Riot Games\League of Legends\Game\a.exe";
         assert_eq!(go(exe, "A", &[]), vec![open(exe)]);
+    }
+
+    #[test]
+    fn facebook_from_the_store_is_its_own_app_and_browsers_stay_browsers() {
+        assert!(hosts_store_web_app(
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\pwahelper.exe"
+        ));
+        assert!(!hosts_store_web_app(r"C:\Edge\msedge.exe"));
+        assert!(!hosts_store_web_app("chrome.exe"));
+        assert!(!hosts_store_web_app(""));
     }
 
     #[test]

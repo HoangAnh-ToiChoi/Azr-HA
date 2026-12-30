@@ -221,6 +221,10 @@ unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
             Some(id) => super::identity::shell_path(&id),
             None => format!("{path}?{title}"),
         };
+    } else if azr_core::launch_target::hosts_store_web_app(&path) {
+        if let Some(id) = super::identity::aumid(hwnd.0 as isize) {
+            path = super::identity::shell_path(&id);
+        }
     }
     let name = super::names::friendly(&path);
     ctx.out.push(Win {
