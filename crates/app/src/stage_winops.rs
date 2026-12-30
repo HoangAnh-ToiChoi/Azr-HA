@@ -77,7 +77,8 @@ fn sender(ctl: isize) -> &'static Mutex<Sender<Op>> {
                             post_done();
                         }
                         Op::Shot(hwnd, app) => {
-                            let b = azr_platform::wins::snapshot::capture(hwnd, 3).map(|s| s.bmp);
+                            let b = azr_platform::wins::snapshot::capture(hwnd, 3)
+                                .map(|s| crate::window_dots::dress(hwnd, s).bmp);
                             SHOTS
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
@@ -110,6 +111,8 @@ fn sender(ctl: isize) -> &'static Mutex<Sender<Op>> {
                         // Windows lets only the UI thread take the foreground:
                         // hand it back there, after the moves queued before it.
                         Op::Front(hwnd) => {
+                            // Before the flying picture goes away.
+                            crate::window_dots::arrived(hwnd);
                             let ctl = HWND(CTL.load(Ordering::Relaxed) as *mut _);
                             unsafe {
                                 let _ = PostMessageW(

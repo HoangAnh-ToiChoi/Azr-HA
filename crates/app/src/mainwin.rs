@@ -13,6 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub const WM_TRAY: u32 = WM_APP + 1;
 pub const ID_QUIT: usize = 2;
 const WM_UPDATE_NOTICE: u32 = WM_APP + 2;
+const WM_STAGE_HINT: u32 = WM_APP + 3;
+const WM_FULL_HINT: u32 = WM_APP + 4;
 pub const TIMER_NOTICE_HIDE: usize = 3;
 pub const TIMER_NOTICE_FINISH: usize = 4;
 
@@ -132,6 +134,25 @@ pub fn notify_update(version: &str) -> bool {
     }
 }
 
+/// Stage put an app away while nobody has been told yet where they go.
+pub fn notify_stage_hint() {
+    post(WM_STAGE_HINT);
+}
+
+/// A window without a full screen of its own fills the screen: say how to leave.
+pub fn notify_full_screen_hint() {
+    post(WM_FULL_HINT);
+}
+
+fn post(message: u32) {
+    let handle = MAIN_WINDOW.load(Ordering::Relaxed);
+    if handle != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(handle as *mut _)), message, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 fn remove_tray(hwnd: HWND) {
     let nid = tray_data(hwnd);
     unsafe {
@@ -246,6 +267,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             {
                 crate::notification::show_update(&version, hwnd);
             }
+            LRESULT(0)
+        }
+        WM_FULL_HINT => {
+            crate::notification::show_full_screen_hint(hwnd);
+            LRESULT(0)
+        }
+        WM_STAGE_HINT => {
+            crate::notification::show_stage_hint(hwnd);
             LRESULT(0)
         }
         WM_COMMAND => {

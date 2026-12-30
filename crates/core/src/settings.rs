@@ -410,6 +410,8 @@ pub struct Settings {
     pub launchpad_icon: u8,
     /// Apps shown together on the main screen while windowed (1..=3).
     pub stage_screen_apps: u8,
+    /// Each monitor has its own Stage: a switch on one leaves the others alone.
+    pub stage_per_screen: bool,
     /// Minimize button sends the app to the right queue instead of the Dock.
     pub stage_minimize_to_queue: bool,
     /// Minimizing one window of an app that still has another on screen sends
@@ -462,6 +464,12 @@ pub struct Settings {
     pub pointer_hand: bool,
     /// UniKey/EVKey: English when a game starts, Vietnamese when it closes.
     pub game_english: bool,
+    /// Mac-style dots over the window buttons of the app in front.
+    pub window_dots: bool,
+    /// Notification windows apps draw themselves (Zalo) go to the top right.
+    pub app_notices_top: bool,
+    /// The first time Stage puts an app away, Azr says where it went.
+    pub stage_hint: bool,
     /// Hide Windows' snap-layouts bar that drops down when dragging a window to the top.
     pub hide_snap_bar: bool,
 }
@@ -550,6 +558,7 @@ impl Default for Settings {
             shortcuts: [None; 3],
             launchpad_icon: 0,
             stage_screen_apps: 1,
+            stage_per_screen: true,
             stage_minimize_to_queue: true,
             stage_minimize_window_alone: true,
             stage_overflow_to_dock: false,
@@ -574,6 +583,9 @@ impl Default for Settings {
             pointer_size: 100,
             pointer_hand: false,
             game_english: false,
+            window_dots: false,
+            app_notices_top: true,
+            stage_hint: false,
             dock_mac: false,
             hide_snap_bar: false,
         }
@@ -636,9 +648,9 @@ impl Settings {
             game_mode_pause_stage: true,
             stage_minimize_to_queue: true,
             stage_minimize_window_alone: true,
-            stage_overflow_to_dock: false,
+            stage_overflow_to_dock: true,
             stage_sequential: true,
-            stage_strip_pinned: false,
+            stage_strip_pinned: true,
             stage_desktop_click: true,
             stage_preview_mode: StagePreviewMode::HoverLive,
             widget_style: 1,
@@ -650,6 +662,15 @@ impl Settings {
             win_v_azr: true,
             hide_snap_bar: true,
             clipboard_history: true,
+            // Ready to use: nobody finds a switch they do not know of.
+            stage: true,
+            stage_hint: true,
+            window_dots: true,
+            dock_mac: true,
+            cc_pages: true,
+            win_p_azr: true,
+            clock_panel_azr: true,
+            game_english: true,
             ..Self::default()
         }
     }
@@ -678,6 +699,11 @@ impl Settings {
                         .ok()
                         .filter(|n| (1..=3).contains(n))
                         .unwrap_or(1);
+                }
+                "stage_per_screen" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.stage_per_screen = b;
+                    }
                 }
                 "stage_minimize_to_queue" => {
                     if let Some(b) = parse_bool(v) {
@@ -712,6 +738,9 @@ impl Settings {
                     s.dock_mac |= parse_bool(v).unwrap_or(false)
                 }
                 "island_theme" => s.island_theme = parse_bool(v).unwrap_or(s.island_theme),
+                "window_dots" => s.window_dots = parse_bool(v).unwrap_or(s.window_dots),
+                "stage_hint" => s.stage_hint = parse_bool(v).unwrap_or(s.stage_hint),
+                "app_notices_top" => s.app_notices_top = parse_bool(v).unwrap_or(s.app_notices_top),
                 "game_english" => s.game_english = parse_bool(v).unwrap_or(s.game_english),
                 "island_edge" => s.island_edge = parse_bool(v).unwrap_or(s.island_edge),
                 "hud_custom" | "azr_update_notice" | "win_a_cc" | "cc_pages" | "stage_tilt"
@@ -1234,6 +1263,7 @@ impl Settings {
         ));
         text.push_str(&format!(
             "stage_screen_apps={}
+stage_per_screen={}
 stage_minimize_to_queue={}
 stage_minimize_window_alone={}
 stage_overflow_to_dock={}
@@ -1242,6 +1272,7 @@ stage_sequential={}
 stage_strip_pinned={}
 ",
             self.stage_screen_apps,
+            self.stage_per_screen,
             self.stage_minimize_to_queue,
             self.stage_minimize_window_alone,
             self.stage_overflow_to_dock,
@@ -1297,12 +1328,15 @@ hide_snap_bar={}
         text.push_str(&format!("dock_hide_delay={}\n", self.dock_hide_delay));
         text.push_str(&format!("main_display={}\n", self.main_display));
         text.push_str(&format!(
-            "pointer_mode={}\npointer_color={}\npointer_size={}\npointer_hand={}\ngame_english={}\n",
+            "pointer_mode={}\npointer_color={}\npointer_size={}\npointer_hand={}\ngame_english={}\nwindow_dots={}\napp_notices_top={}\nstage_hint={}\n",
             pointer::mac_key(self.pointer_mac),
             self.pointer_color.key(),
             self.pointer_size,
             self.pointer_hand,
-            self.game_english
+            self.game_english,
+            self.window_dots,
+            self.app_notices_top,
+            self.stage_hint
         ));
         text.push_str(&format!(
             "quick_power_actions={}\n",
@@ -1932,14 +1966,14 @@ mod operation_option_tests {
                 s.stage_minimize_window_alone,
                 "only the selected window moves"
             );
-            assert!(
-                !s.stage_overflow_to_dock,
-                "full queue still returns to screen"
-            );
             assert!(s.stage_sequential && s.stage_desktop_click && s.game_mode_pause_stage);
             assert_ne!(s.notch, Behavior::Maximized, "top bar mode is unchanged");
         }
         for s in [Settings::default(), Settings::parse("")] {
+            assert!(
+                !s.stage_overflow_to_dock,
+                "full queue still returns to screen"
+            );
             assert!(
                 !s.notch_glance_media,
                 "greeting mode keeps the small music tile"
@@ -1989,19 +2023,50 @@ mod operation_option_tests {
     }
 
     #[test]
-    fn games_leave_unikey_alone_until_the_switch_is_on() {
-        for s in [Settings::parse(""), Settings::first_launch()] {
-            assert!(!s.game_english);
+    fn a_new_user_gets_the_good_parts_without_looking_for_switches() {
+        let s = Settings::first_launch();
+        assert!(s.window_dots && s.dock_mac && s.game_english);
+        assert!(s.win_a_cc && s.cc_pages && s.win_v_azr && s.clipboard_history);
+        assert!(s.win_p_azr && s.clock_panel_azr && s.hud_custom && s.hide_snap_bar);
+        assert!(s.stage_overflow_to_dock && s.stage_strip_pinned);
+        // Leaves the PC, or shares files over the network: still asks first.
+        assert!(!s.lyrics_online && !s.notch_send);
+    }
+
+    #[test]
+    fn turning_on_stage_brings_the_separate_screens_and_zalo_goes_up_by_itself() {
+        for s in [
+            Settings::parse(""),
+            Settings::parse("stage=true"),
+            Settings::first_launch(),
+        ] {
+            assert!(s.stage_per_screen && s.app_notices_top);
         }
+        let off = Settings::parse("stage_per_screen=false\napp_notices_top=false");
+        let off = Settings::parse(&off.serialize());
+        assert!(
+            !off.stage_per_screen && !off.app_notices_top,
+            "a choice stays"
+        );
+    }
+
+    #[test]
+    fn an_update_leaves_the_windows_buttons_of_someone_who_uses_azr_already() {
+        assert!(!Settings::parse("").window_dots);
+        let on = Settings::parse(&Settings::parse("window_dots=true").serialize());
+        assert!(on.window_dots);
+    }
+
+    #[test]
+    fn an_update_leaves_unikey_alone_in_games_until_the_switch_is_on() {
+        assert!(!Settings::parse("").game_english);
         let on = Settings::parse(&Settings::parse("game_english=true").serialize());
         assert!(on.game_english);
     }
 
     #[test]
-    fn the_dock_behaves_as_before_until_each_extra_is_switched_on() {
-        for s in [Settings::parse(""), Settings::first_launch()] {
-            assert!(!s.dock_mac);
-        }
+    fn an_update_leaves_the_dock_as_before_until_its_extras_are_switched_on() {
+        assert!(!Settings::parse("").dock_mac);
         let on = Settings::parse("dock_mac=true");
         let again = Settings::parse(&on.serialize());
         assert!(again.dock_mac);
@@ -2041,23 +2106,22 @@ mod operation_option_tests {
     }
 
     #[test]
-    fn win_p_stays_with_windows_until_the_user_asks() {
-        assert!(!Settings::parse("").win_p_azr && !Settings::first_launch().win_p_azr);
+    fn an_update_leaves_win_p_with_windows_until_the_user_asks() {
+        assert!(!Settings::parse("").win_p_azr);
         let on = Settings::parse("win_p_azr=true");
         assert!(on.win_p_azr && Settings::parse(&on.serialize()).win_p_azr);
     }
 
     #[test]
-    fn clicking_the_clock_opens_windows_panel_unless_the_option_is_on() {
+    fn an_update_leaves_the_clock_with_windows_panel_until_the_option_is_on() {
         assert!(!Settings::parse("").clock_panel_azr);
-        assert!(!Settings::first_launch().clock_panel_azr);
         let on = Settings::parse("clock_panel_azr=true");
         assert!(on.clock_panel_azr && Settings::parse(&on.serialize()).clock_panel_azr);
     }
 
     #[test]
-    fn control_center_pages_stay_off_until_the_user_asks() {
-        assert!(!Settings::parse("").cc_pages && !Settings::first_launch().cc_pages);
+    fn an_update_leaves_control_center_pages_off_until_the_user_asks() {
+        assert!(!Settings::parse("").cc_pages);
         let on = Settings::parse("cc_pages=true");
         assert!(on.cc_pages && Settings::parse(&on.serialize()).cc_pages);
     }
@@ -2198,9 +2262,21 @@ stage_tilt=true
     }
 
     #[test]
-    fn new_install_keeps_window_manager_off_and_nothing_personal() {
+    fn a_new_user_starts_with_stage_and_is_told_once_where_apps_go() {
+        let mut s = Settings::first_launch();
+        assert!(s.stage && s.stage_hint);
+        s.stage_hint = false;
+        assert!(!Settings::parse(&s.serialize()).stage_hint, "said once");
+        // Someone who uses Azr already chose for themselves, and knows.
+        for old in ["", "stage=true", "stage=false"] {
+            assert!(!Settings::parse(old).stage_hint);
+        }
+        assert!(!Settings::parse("").stage);
+    }
+
+    #[test]
+    fn new_install_uses_the_queue_and_nothing_personal() {
         let s = Settings::first_launch();
-        assert!(!s.stage, "Stage Manager stays off");
         assert!(s.stage_minimize_to_queue && s.stage_sequential);
         assert_eq!(s.stage_screen_apps, 1);
         assert!(
@@ -2324,5 +2400,14 @@ notch_glance_media=true",
         assert!(!Settings::parse("pointer_hand=maybe").pointer_hand);
         assert_eq!(Settings::parse("pointer_size=3").pointer_size, 50);
         assert_eq!(Settings::parse("pointer_size=big").pointer_size, 100);
+    }
+
+    #[test]
+    fn a_stage_per_screen_turned_off_or_on_is_remembered() {
+        let mut s = Settings::first_launch();
+        for chosen in [false, true] {
+            s.stage_per_screen = chosen;
+            assert_eq!(Settings::parse(&s.serialize()).stage_per_screen, chosen);
+        }
     }
 }

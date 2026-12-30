@@ -3,6 +3,7 @@ mod bind;
 mod custom_icons;
 #[path = "../dock_launch.rs"]
 mod dock_launch;
+mod downloads;
 mod extras;
 pub mod menu;
 mod pins;
@@ -106,6 +107,7 @@ const CMD_ADD: usize = 8;
 const CMD_TRASH_OPEN: usize = 9;
 const CMD_TRASH_EMPTY: usize = 10;
 const CMD_STACK_FOLDER: usize = 11;
+const CMD_STACK_CLEAR: usize = 14;
 const CMD_FORGET: usize = 12;
 const CMD_FORCE_QUIT: usize = 13;
 const CMD_STACK: usize = 100;
@@ -1130,6 +1132,7 @@ impl Dock {
         );
         let icon = self.m.icon;
         let p = crate::prefs::get();
+        let own_icons = crate::stall::Span::new("dock.own_icons");
         if (p.launchpad_icon != 0 || !icons::is_themed(LAUNCHPAD_KEY))
             && !self.surfaces.contains_key(LAUNCHPAD_KEY)
         {
@@ -1151,6 +1154,8 @@ impl Dock {
         if !icons::is_themed(TRASH_PATH) && !self.surfaces.contains_key(TRASH_PATH) {
             self.make_trash_surface();
         }
+        drop(own_icons);
+        let views = crate::stall::Span::new("dock.views");
         let faces: Vec<(String, bool)> = self.entries.iter().map(|e| self.face_of(e)).collect();
         let plan = if keep && self.built_for == Some(look) {
             let on_dock: Vec<(String, bool)> = old
@@ -1192,6 +1197,7 @@ impl Dock {
             self.entries.truncate(self.views.len());
             self.slots.truncate(self.views.len());
         }
+        drop(views);
         self.draw_badges(true);
         self.hover = None;
         {
@@ -2404,10 +2410,10 @@ impl Dock {
         self.recent_docs.clear();
         self.menu_open = true;
         self.hide_popups();
-        let files = azr_platform::downloads::latest(10);
+        let files = downloads::list();
         let mut items = Vec::new();
         self.stack_files.clear();
-        for (name, path) in files.iter().rev() {
+        for azr_core::downloads_list::Entry { name, path, .. } in files.iter().rev() {
             let mut label: String = name.chars().take(48).collect();
             if name.chars().count() > 48 {
                 label.push('…');
@@ -2419,14 +2425,16 @@ impl Dock {
             ));
             self.stack_files.push(path.clone());
         }
-        if !items.is_empty() {
-            items.push(menu::Item::separator());
-        }
-        items.push(menu::Item::action(
+        let mut folder = menu::Item::action(
             CMD_STACK_FOLDER,
             crate::prefs::tr("Open Downloads folder"),
             true,
-        ));
+        );
+        if !items.is_empty() {
+            items.push(menu::Item::separator());
+            folder = folder.with_end_button(azr_core::symbols::Sym::XCircle, CMD_STACK_CLEAR);
+        }
+        items.push(folder);
         self.pending_menu = Some(MenuInfo {
             item: None,
             trash: false,
@@ -2650,6 +2658,7 @@ impl Dock {
                     launch::open(path);
                 }
             }
+            CMD_STACK_CLEAR => downloads::clear(),
             CMD_STACK_FOLDER => {
                 if let Some(d) = azr_platform::downloads::folder() {
                     launch::open(&d.to_string_lossy());

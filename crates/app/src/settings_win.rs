@@ -28,7 +28,6 @@ use windows::UI::Composition::{
     CompositionDrawingSurface, CompositionStretch, Compositor, ContainerVisual,
 };
 const WM_MOUSELEAVE: u32 = 0x02A3;
-use windows_core::Interface;
 use windows_numerics::{Vector2, Vector3};
 
 const WM_CLOSE_SELF: u32 = WM_APP + 50;
@@ -208,6 +207,8 @@ enum Action {
     IslandTheme,
     IslandEdge,
     GameEnglish,
+    WindowDots,
+    AppNoticesTop,
     DockSurface(u8),
     IconBackground(u8),
     MacIconCorners,
@@ -248,6 +249,7 @@ enum Action {
     StageStripPinned(bool),
     StageIcons(u8),
     StageScreenApps(u8),
+    StagePerScreen,
     StageOverflowDock(bool),
     StageTilt,
     LaunchpadIcon(u8),
@@ -786,56 +788,6 @@ impl Win {
                 clip.SetGeometry(&g)?;
                 v.SetClip(&clip)?;
             }
-            parent.Children()?.InsertAtTop(&v)
-        };
-        let _ = make();
-    }
-
-    fn glass_knob(&self, parent: &ContainerVisual, x: f32, y: f32, w: f32, h: f32) {
-        let d = self.dpi;
-        self.rect(
-            parent,
-            x - 1.0 * d,
-            y + 1.0 * d,
-            w + 2.0 * d,
-            h + 2.0 * d,
-            h / 2.0 + d,
-            Color {
-                A: 46,
-                R: 0,
-                G: 0,
-                B: 0,
-            },
-        );
-        let make = || -> windows_core::Result<()> {
-            let geo = self.comp.CreateRoundedRectangleGeometry()?;
-            geo.SetOffset(Vector2 { X: 0.5, Y: 0.5 })?;
-            geo.SetSize(Vector2 {
-                X: (w - 1.0).max(0.0),
-                Y: (h - 1.0).max(0.0),
-            })?;
-            geo.SetCornerRadius(Vector2 {
-                X: h / 2.0,
-                Y: h / 2.0,
-            })?;
-            let shape = self.comp.CreateSpriteShapeWithGeometry(&geo)?;
-            shape.SetFillBrush(&self.comp.CreateColorBrushWithColor(Color {
-                A: 92,
-                R: 255,
-                G: 255,
-                B: 255,
-            })?)?;
-            shape.SetStrokeBrush(&self.comp.CreateColorBrushWithColor(Color {
-                A: 190,
-                R: 255,
-                G: 255,
-                B: 255,
-            })?)?;
-            shape.SetStrokeThickness(1.0)?;
-            let v = self.comp.CreateShapeVisual()?;
-            v.SetSize(Vector2 { X: w, Y: h })?;
-            v.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 })?;
-            v.Shapes()?.Append(&shape)?;
             parent.Children()?.InsertAtTop(&v)
         };
         let _ = make();
@@ -1928,6 +1880,21 @@ impl Win {
                         ),
                     ],
                 ),
+                (
+                    Some(prefs::tr("Notifications")),
+                    vec![
+                        RowDef::Toggle(
+                            prefs::tr("Zalo messages at the top right"),
+                            s.app_notices_top,
+                            Action::AppNoticesTop,
+                        ),
+                        RowDef::Toggle(
+                            prefs::tr("Azr update notifications"),
+                            s.azr_update_notice,
+                            Action::UpdateNotice,
+                        ),
+                    ],
+                ),
                 (Some(prefs::tr("Display")), {
                     let mut options = vec![(
                         prefs::tr("Windows main display").to_owned(),
@@ -1955,6 +1922,11 @@ impl Win {
                     Some(prefs::tr("Windows")),
                     vec![
                         RowDef::Toggle(
+                            prefs::tr("Mac dots on windows"),
+                            s.window_dots,
+                            Action::WindowDots,
+                        ),
+                        RowDef::Toggle(
                             prefs::tr("Azr minimize and restore effects"),
                             s.anim,
                             Action::Anim,
@@ -1963,6 +1935,11 @@ impl Win {
                             prefs::tr("Soft shadow under the active window"),
                             s.win_shadow,
                             Action::WinShadow,
+                        ),
+                        RowDef::Toggle(
+                            prefs::tr("Hide snap layouts when dragging to the top"),
+                            s.hide_snap_bar,
+                            Action::HideSnapBar,
                         ),
                     ],
                 ),
@@ -2305,11 +2282,6 @@ impl Win {
                                 Action::HudCustom,
                             ),
                             RowDef::Toggle(
-                                prefs::tr("Azr update notifications"),
-                                s.azr_update_notice,
-                                Action::UpdateNotice,
-                            ),
-                            RowDef::Toggle(
                                 prefs::tr("Win+A opens Control Center"),
                                 s.win_a_cc,
                                 Action::WinACc,
@@ -2347,11 +2319,6 @@ impl Win {
                                 prefs::tr("Clicking the clock opens Azr's calendar"),
                                 s.clock_panel_azr,
                                 Action::ClockPanelAzr,
-                            ),
-                            RowDef::Toggle(
-                                prefs::tr("Hide snap layouts when dragging to the top"),
-                                s.hide_snap_bar,
-                                Action::HideSnapBar,
                             ),
                         ]);
                         rows
@@ -2565,116 +2532,129 @@ impl Win {
                     ),
                 ]
             }
-            5 => vec![
-                (Some(prefs::tr("Custom shortcuts")), {
-                    let mut rows = vec![
-                        self.shortcut_row("Overview", ShortcutCommand::Overview),
-                        RowDef::Toggle(
-                            prefs::tr("Switch app windows with Alt+`"),
-                            s.mac_shortcuts,
-                            Action::MacKeys,
-                        ),
-                        RowDef::Toggle(
-                            prefs::tr("Use Azr window switcher for Alt+Tab"),
-                            s.overview_alt_tab,
-                            Action::SwitcherOn,
-                        ),
-                    ];
-                    rows.extend(self.shortcut_help_row());
-                    rows
-                }),
-                (
-                    None,
-                    vec![
-                        RowDef::Toggle(
+            5 => {
+                let mut groups = vec![
+                    (Some(prefs::tr("Custom shortcuts")), {
+                        let mut rows = vec![
+                            self.shortcut_row("Overview", ShortcutCommand::Overview),
+                            RowDef::Toggle(
+                                prefs::tr("Switch app windows with Alt+`"),
+                                s.mac_shortcuts,
+                                Action::MacKeys,
+                            ),
+                            RowDef::Toggle(
+                                prefs::tr("Use Azr window switcher for Alt+Tab"),
+                                s.overview_alt_tab,
+                                Action::SwitcherOn,
+                            ),
+                        ];
+                        rows.extend(self.shortcut_help_row());
+                        rows
+                    }),
+                    (None, {
+                        let mut rows = vec![RowDef::Toggle(
                             prefs::tr("Enable window manager"),
                             s.stage,
                             Action::StageOn,
-                        ),
-                        RowDef::Segments(
-                            prefs::tr("Apps on the main screen"),
-                            vec![
-                                ("1", Action::StageScreenApps(1)),
-                                ("2", Action::StageScreenApps(2)),
-                                ("3", Action::StageScreenApps(3)),
-                            ],
-                            s.stage_screen_apps.clamp(1, 3) as usize - 1,
-                        ),
-                        RowDef::Segments(
-                            prefs::tr("When the queue is full"),
-                            vec![
-                                (
-                                    prefs::tr("Back to the screen"),
-                                    Action::StageOverflowDock(false),
+                        )];
+                        if s.stage {
+                            rows.extend([
+                                RowDef::Segments(
+                                    prefs::tr("Apps on the main screen"),
+                                    vec![
+                                        ("1", Action::StageScreenApps(1)),
+                                        ("2", Action::StageScreenApps(2)),
+                                        ("3", Action::StageScreenApps(3)),
+                                    ],
+                                    s.stage_screen_apps.clamp(1, 3) as usize - 1,
                                 ),
-                                (
-                                    prefs::tr("Down to the Dock"),
-                                    Action::StageOverflowDock(true),
+                                RowDef::Toggle(
+                                    prefs::tr("A Stage for each screen"),
+                                    s.stage_per_screen,
+                                    Action::StagePerScreen,
                                 ),
-                            ],
-                            s.stage_overflow_to_dock as usize,
-                        ),
-                        RowDef::Toggle(
-                            prefs::tr("Pause media of background apps"),
-                            s.stage_media,
-                            Action::StageFlag(2),
-                        ),
-                    ],
-                ),
-                (
-                    Some(prefs::tr("Window list")),
-                    vec![
-                        RowDef::Toggle(
-                            prefs::tr("Show window title on hover"),
-                            s.stage_titles,
-                            Action::StageFlag(3),
-                        ),
-                        RowDef::Toggle(
-                            prefs::tr("Tilt queue cards in 3D"),
-                            s.stage_tilt,
-                            Action::StageTilt,
-                        ),
-                        RowDef::Segments(
-                            prefs::tr("Stage window thumbnail mode"),
-                            vec![
-                                (prefs::tr("No image"), Action::StagePreview(0)),
-                                (prefs::tr("Static image"), Action::StagePreview(1)),
-                                (prefs::tr("Live preview"), Action::StagePreview(2)),
-                            ],
-                            s.stage_preview_mode.index(),
-                        ),
-                        RowDef::Segments(
-                            prefs::tr("Window list position"),
-                            vec![
-                                (prefs::tr("Left"), Action::StageRight(false)),
-                                (prefs::tr("Right"), Action::StageRight(true)),
-                            ],
-                            if s.stage_right { 1 } else { 0 },
-                        ),
-                        RowDef::Segments(
-                            prefs::tr("Right-hand window strip"),
-                            vec![
-                                (prefs::tr("Auto-hide"), Action::StageStripPinned(false)),
-                                (prefs::tr("Keep windows"), Action::StageStripPinned(true)),
-                            ],
-                            if s.stage_strip_pinned { 1 } else { 0 },
-                        ),
-                        RowDef::Segments(
-                            prefs::tr("Desktop icons"),
-                            vec![
-                                (prefs::tr("Hidden"), Action::StageIcons(0)),
-                                (prefs::tr("Automatic"), Action::StageIcons(1)),
-                                (prefs::tr("Shown"), Action::StageIcons(2)),
-                            ],
-                            s.stage_icons as usize,
-                        ),
-                        RowDef::Slider(prefs::tr("Card size"), s.stage_size, 8),
-                        RowDef::Slider(prefs::tr("Card spacing"), s.stage_gap, 9),
-                        RowDef::Slider(prefs::tr("Number of cards"), s.stage_count, 10),
-                        RowDef::Slider(prefs::tr("Animation speed"), s.stage_speed, 11),
-                    ],
-                ),
-            ],
+                                RowDef::Segments(
+                                    prefs::tr("When the queue is full"),
+                                    vec![
+                                        (
+                                            prefs::tr("Back to the screen"),
+                                            Action::StageOverflowDock(false),
+                                        ),
+                                        (
+                                            prefs::tr("Down to the Dock"),
+                                            Action::StageOverflowDock(true),
+                                        ),
+                                    ],
+                                    s.stage_overflow_to_dock as usize,
+                                ),
+                                RowDef::Toggle(
+                                    prefs::tr("Pause media of background apps"),
+                                    s.stage_media,
+                                    Action::StageFlag(2),
+                                ),
+                            ]);
+                        }
+                        rows
+                    }),
+                ];
+                // What belongs to the window manager shows with it.
+                if s.stage {
+                    groups.push((
+                        Some(prefs::tr("Window list")),
+                        vec![
+                            RowDef::Toggle(
+                                prefs::tr("Show window title on hover"),
+                                s.stage_titles,
+                                Action::StageFlag(3),
+                            ),
+                            RowDef::Toggle(
+                                prefs::tr("Tilt queue cards in 3D"),
+                                s.stage_tilt,
+                                Action::StageTilt,
+                            ),
+                            RowDef::Segments(
+                                prefs::tr("Stage window thumbnail mode"),
+                                vec![
+                                    (prefs::tr("No image"), Action::StagePreview(0)),
+                                    (prefs::tr("Static image"), Action::StagePreview(1)),
+                                    (prefs::tr("Live preview"), Action::StagePreview(2)),
+                                ],
+                                s.stage_preview_mode.index(),
+                            ),
+                            RowDef::Segments(
+                                prefs::tr("Window list position"),
+                                vec![
+                                    (prefs::tr("Left"), Action::StageRight(false)),
+                                    (prefs::tr("Right"), Action::StageRight(true)),
+                                ],
+                                if s.stage_right { 1 } else { 0 },
+                            ),
+                            RowDef::Segments(
+                                prefs::tr("Right-hand window strip"),
+                                vec![
+                                    (prefs::tr("Auto-hide"), Action::StageStripPinned(false)),
+                                    (prefs::tr("Keep windows"), Action::StageStripPinned(true)),
+                                ],
+                                if s.stage_strip_pinned { 1 } else { 0 },
+                            ),
+                            RowDef::Segments(
+                                prefs::tr("Desktop icons"),
+                                vec![
+                                    (prefs::tr("Hidden"), Action::StageIcons(0)),
+                                    (prefs::tr("Automatic"), Action::StageIcons(1)),
+                                    (prefs::tr("Shown"), Action::StageIcons(2)),
+                                ],
+                                s.stage_icons as usize,
+                            ),
+                            RowDef::Slider(prefs::tr("Card size"), s.stage_size, 8),
+                            RowDef::Slider(prefs::tr("Card spacing"), s.stage_gap, 9),
+                            RowDef::Slider(prefs::tr("Number of cards"), s.stage_count, 10),
+                            RowDef::Slider(prefs::tr("Animation speed"), s.stage_speed, 11),
+                        ],
+                    ));
+                }
+                groups
+            }
             6 => {
                 let names = ["Top left", "Top right", "Bottom left", "Bottom right"];
                 let mut rows = vec![RowDef::Corners(s.hot)];
@@ -4112,6 +4092,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     prefs::update(|s| s.stage_strip_pinned = pinned)
                 }
                 Some(Action::StageScreenApps(n)) => prefs::update(|s| s.stage_screen_apps = n),
+                Some(Action::StagePerScreen) => {
+                    prefs::update(|s| s.stage_per_screen = !s.stage_per_screen)
+                }
                 Some(Action::StageOverflowDock(to_dock)) => {
                     prefs::update(|s| s.stage_overflow_to_dock = to_dock)
                 }
@@ -4163,6 +4146,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Action::PointerMac) => prefs::update(|s| s.pointer_mac = !s.pointer_mac),
                 Some(Action::PointerColor(c)) => prefs::update(|s| s.pointer_color = c),
                 Some(Action::PointerHand) => prefs::update(|s| s.pointer_hand = !s.pointer_hand),
+                Some(Action::WindowDots) => prefs::update(|s| s.window_dots = !s.window_dots),
+                Some(Action::AppNoticesTop) => {
+                    prefs::update(|s| s.app_notices_top = !s.app_notices_top)
+                }
                 Some(Action::GameEnglish) => prefs::update(|s| s.game_english = !s.game_english),
                 Some(Action::IslandEdge) => prefs::update(|s| s.island_edge = !s.island_edge),
                 Some(Action::IslandTheme) => prefs::update(|s| s.island_theme = true),

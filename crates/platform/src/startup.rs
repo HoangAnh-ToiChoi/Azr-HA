@@ -44,10 +44,6 @@ pub fn current() -> Option<String> {
     }
 }
 
-pub fn is_enabled() -> bool {
-    current().is_some()
-}
-
 pub fn command_for(exe: &Path) -> String {
     format!("\"{}\"", exe.display())
 }

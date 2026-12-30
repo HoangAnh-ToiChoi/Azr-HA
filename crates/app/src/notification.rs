@@ -1,4 +1,4 @@
-//! Azr-owned update toast. Windows and other apps keep using Shell notifications.
+//! Azr-owned toast: updates, and the first word about Stage. Windows and other apps keep using Shell notifications.
 
 use crate::popup::Popup;
 use crate::prefs::{self, Role};
@@ -19,6 +19,8 @@ use windows_core::{Interface, HSTRING};
 use windows_numerics::{Vector2, Vector3};
 
 const AUTO_HIDE_MS: u32 = 5_000;
+/// Longer: it has to be read and looked for on the screen.
+const HINT_MS: u32 = 9_000;
 
 struct Notice {
     compositor: Compositor,
@@ -117,6 +119,46 @@ pub fn show_update(version: &str, main: HWND) {
     if !prefs::get().azr_update_notice || crate::fullscreen::game_holds_screen() {
         return;
     }
+    let body = if prefs::get().lang == azr_core::i18n::Lang::Vi {
+        format!("Có phiên bản mới: {version}")
+    } else {
+        format!("A new version is available: {version}")
+    };
+    show("Azr", &body, AUTO_HIDE_MS, main);
+}
+
+/// Said once, the first time Stage puts an app away: a new user would think
+/// their window is gone.
+pub fn show_stage_hint(main: HWND) {
+    let p = prefs::get();
+    if !p.stage_hint || crate::fullscreen::game_holds_screen() {
+        return;
+    }
+    let body = if p.stage_right {
+        "It is in the list on the right. Click it to return."
+    } else {
+        "It is in the list on the left. Click it to return."
+    };
+    prefs::update(|s| s.stage_hint = false);
+    show(
+        &prefs::tr("That app is still open"),
+        &prefs::tr(body),
+        HINT_MS,
+        main,
+    );
+}
+
+/// The bar is away in full screen, and the dots only come out at the corner.
+pub fn show_full_screen_hint(main: HWND) {
+    show(
+        &prefs::tr("Enter Full Screen"),
+        &prefs::tr("Move to the top right corner to leave."),
+        AUTO_HIDE_MS,
+        main,
+    );
+}
+
+fn show(title: &str, body: &str, hide_after: u32, main: HWND) {
     unsafe {
         let _ = KillTimer(Some(main), crate::mainwin::TIMER_NOTICE_HIDE);
         let _ = KillTimer(Some(main), crate::mainwin::TIMER_NOTICE_FINISH);
@@ -135,14 +177,9 @@ pub fn show_update(version: &str, main: HWND) {
         if place(&mut notice.popup, dpi).is_err() {
             return;
         }
-        let body = if prefs::get().lang == azr_core::i18n::Lang::Vi {
-            format!("Có phiên bản mới: {version}")
-        } else {
-            format!("A new version is available: {version}")
-        };
         add_text(
             notice,
-            "Azr",
+            title,
             (17.0 * dpi) as i32,
             650,
             18.0 * dpi,
@@ -150,7 +187,7 @@ pub fn show_update(version: &str, main: HWND) {
         );
         add_text(
             notice,
-            &body,
+            body,
             (14.0 * dpi) as i32,
             450,
             55.0 * dpi,
@@ -165,7 +202,7 @@ pub fn show_update(version: &str, main: HWND) {
         let _ = SetTimer(
             Some(main),
             crate::mainwin::TIMER_NOTICE_HIDE,
-            AUTO_HIDE_MS,
+            hide_after,
             None,
         );
     }

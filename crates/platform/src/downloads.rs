@@ -1,3 +1,4 @@
+use azr_core::downloads_list::Entry;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -42,25 +43,33 @@ fn skip(name: &str) -> bool {
             .any(|e| l.ends_with(e))
 }
 
-pub fn latest(n: usize) -> Vec<(String, String)> {
-    let Some(dir) = folder() else {
+/// The finished files in the folder.
+pub fn files() -> Vec<Entry> {
+    let Some(entries) = folder().and_then(|d| std::fs::read_dir(d).ok()) else {
         return Vec::new();
     };
-    let Ok(rd) = std::fs::read_dir(&dir) else {
-        return Vec::new();
+    let ms = |t: std::io::Result<SystemTime>| {
+        t.ok()
+            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64)
     };
-    let mut v: Vec<(SystemTime, String, String)> = Vec::new();
-    for e in rd.flatten().take(3000) {
-        let name = e.file_name().to_string_lossy().to_string();
-        if skip(&name) {
-            continue;
-        }
-        let Ok(md) = e.metadata() else { continue };
-        let t = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        v.push((t, name, e.path().to_string_lossy().to_string()));
-    }
-    v.sort_by(|a, b| b.0.cmp(&a.0));
-    v.into_iter().take(n).map(|(_, n, p)| (n, p)).collect()
+    entries
+        .flatten()
+        .take(3000)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            if skip(&name) {
+                return None;
+            }
+            let about = e.metadata().ok()?;
+            Some(Entry {
+                name,
+                path: e.path().to_string_lossy().to_string(),
+                modified: ms(about.modified()),
+                created: ms(about.created()),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

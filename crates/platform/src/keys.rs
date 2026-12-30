@@ -8,26 +8,6 @@ pub const SHIFT: u16 = 0x10;
 pub const ALT: u16 = 0x12;
 pub const WIN: u16 = 0x5B;
 
-pub fn input_language() -> String {
-    use windows::Win32::Globalization::LCIDToLocaleName;
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    let mut locale = [0u16; 85];
-    let length = unsafe {
-        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
-        let lang = GetKeyboardLayout(thread).0 as usize as u16;
-        LCIDToLocaleName(u32::from(lang), Some(&mut locale), 0)
-    };
-    if length < 2 {
-        return String::new();
-    }
-    String::from_utf16_lossy(&locale[..length as usize - 1])
-        .split('-')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase()
-}
-
 pub fn input_utility() -> Option<crate::tray::TrayApp> {
     crate::tray::running_input_app()
 }

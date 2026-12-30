@@ -188,23 +188,6 @@ pub fn sync() {
     });
 }
 
-pub fn shutdown() {
-    CONTROLLER.with(|slot| {
-        if let Some(controller) = slot.borrow_mut().take() {
-            for chord in &HOOK_CHORDS {
-                chord.store(0, Ordering::Relaxed);
-            }
-            HOOK_HELD.store(0, Ordering::Relaxed);
-            sync_hook();
-            for binding in controller.bindings.into_iter().flatten() {
-                unsafe {
-                    let _ = UnregisterHotKey(Some(controller.hwnd), binding.id);
-                }
-            }
-        }
-    });
-}
-
 fn apply(next: Settings, command: Command) -> bool {
     let chord = effective(&next, command);
     if Command::ALL

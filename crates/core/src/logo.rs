@@ -323,6 +323,12 @@ pub fn render_grip(
     out
 }
 
+/// Whether Wi-Fi is on, after a signal reading. A PC that is connected over
+/// Wi-Fi has it on, whatever was heard about the switch before.
+pub fn radio_on(told: Option<bool>, bars5: Option<u8>) -> Option<bool> {
+    told.map(|on| on || bars5.is_some())
+}
+
 pub fn wifi_level(bars5: Option<u8>) -> u8 {
     match bars5 {
         None => 0,
@@ -334,6 +340,15 @@ pub fn wifi_level(bars5: Option<u8>) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wifi_switched_back_on_in_windows_is_shown_as_connected() {
+        assert_eq!(radio_on(Some(false), Some(5)), Some(true));
+        assert_eq!(radio_on(Some(false), None), Some(false));
+        assert_eq!(radio_on(Some(true), None), Some(true));
+        // A PC without Wi-Fi gets no sign.
+        assert_eq!(radio_on(None, None), None);
+    }
+
     #[test]
     fn wifi_level_dims_upper_bands() {
         use super::*;

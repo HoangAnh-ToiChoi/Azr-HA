@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
-    EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS,
+    GetDesktopWindow, GetForegroundWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE,
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_REORDER,
+    EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
 static FOCUS: Mutex<Option<HashMap<isize, i64>>> = Mutex::new(None);
@@ -122,6 +122,14 @@ unsafe extern "system" fn callback(
         return;
     }
     if event == EVENT_OBJECT_LOCATIONCHANGE && hwnd != GetForegroundWindow() {
+        let notice = *ON_NOTICE_MOVE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(moved) = notice {
+            moved(hwnd.0 as isize);
+        }
+        let moved = *ON_MOVE_BEHIND.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(moved) = moved.filter(|_| is_top_level(hwnd)) {
+            moved(hwnd.0 as isize);
+        }
         return;
     }
     if event == EVENT_SYSTEM_FOREGROUND {
@@ -141,6 +149,69 @@ pub fn install_fx(cb: fn(u32, isize)) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(cb);
+}
+
+static ON_REORDER: Mutex<Option<fn()>> = Mutex::new(None);
+fn is_top_level(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
+    unsafe { GetAncestor(hwnd, GA_ROOT) == hwnd }
+}
+
+static ON_MOVE_BEHIND: Mutex<Option<fn(isize)>> = Mutex::new(None);
+
+/// Tells when a window that does not have the focus moves or changes size.
+/// For one listener; `None` ends it.
+pub fn watch_moves_behind(moved: Option<fn(isize)>) {
+    *ON_MOVE_BEHIND.lock().unwrap_or_else(|e| e.into_inner()) = moved;
+}
+
+static ON_NOTICE_MOVE: Mutex<Option<fn(isize)>> = Mutex::new(None);
+
+/// Tells when anything that does not have the focus moves, shown or not. For
+/// the one listener that places notification windows; it must be cheap.
+pub fn watch_notices(moved: fn(isize)) {
+    *ON_NOTICE_MOVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(moved);
+}
+
+/// Tells when windows change places above and below each other, which an app
+/// can do without coming to the front or moving. For one listener, on the
+/// thread that asked, which needs a message loop; ends when dropped.
+pub struct OrderWatch(HWINEVENTHOOK);
+
+impl OrderWatch {
+    pub fn new(on_change: fn()) -> Self {
+        *ON_REORDER.lock().unwrap_or_else(|e| e.into_inner()) = Some(on_change);
+        let event = EVENT_OBJECT_REORDER;
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        Self(unsafe { SetWinEventHook(event, event, None, Some(reordered), 0, 0, flags) })
+    }
+}
+
+impl Drop for OrderWatch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnhookWinEvent(self.0);
+        }
+    }
+}
+
+unsafe extern "system" fn reordered(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    // Told on the desktop; the many others are about the inside of a window.
+    if hwnd != GetDesktopWindow() {
+        return;
+    }
+    let on_change = *ON_REORDER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(on_change) = on_change {
+        on_change();
+    }
 }
 
 pub const EV_FOREGROUND: u32 = EVENT_SYSTEM_FOREGROUND;

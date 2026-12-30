@@ -1,11 +1,9 @@
 use crate::motion;
 use crate::popup::Popup;
 use crate::services::{self, WM_BRIGHT, WM_VOLUME};
-use crate::strip::Strip;
 use azr_core::hud::keys::Combo;
 use azr_core::hud::slider;
 use azr_core::hud::timeline::Timeline;
-use azr_platform::icons::Bitmap;
 use azr_platform::text::{self, Style};
 use azr_platform::wins::tracker;
 use azr_platform::{audio, brightness, log, osd, sys};
@@ -30,10 +28,6 @@ use windows_numerics::{Vector2, Vector3};
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const HUD_MOUSE: u32 = WM_APP + 30;
-const STRIP_L_ENTER: u32 = WM_APP + 31;
-const STRIP_L_LEAVE: u32 = WM_APP + 32;
-const STRIP_R_ENTER: u32 = WM_APP + 33;
-const STRIP_R_LEAVE: u32 = WM_APP + 34;
 const K_MOVE: usize = 0;
 const K_DOWN: usize = 1;
 const K_UP: usize = 2;
@@ -44,7 +38,6 @@ const HUD_WIN_A: u32 = WM_APP + 35;
 /// Windows' own level bar just came up.
 const HUD_WINDOWS_BAR: u32 = WM_APP + 36;
 const T_HIDE0: usize = 1;
-const T_DWELL0: usize = 3;
 const T_RECONF: usize = 5;
 const T_FIN0: usize = 6;
 
@@ -103,13 +96,9 @@ struct Bar {
     pct: SpriteVisual,
     pct_text: String,
     fill: SpriteVisual,
-    icon: SpriteVisual,
-    icon2: SpriteVisual,
     time: Timeline,
     shown: bool,
-    edge: bool,
     over: bool,
-    strip: Option<Strip>,
 }
 
 pub struct Hud {
@@ -181,16 +170,6 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 
 static CTL: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-fn glyph_for(kind: Kind, level: f32, muted: bool) -> &'static str {
-    match kind {
-        Kind::Brightness => "\u{E706}",
-        Kind::Volume if muted || level <= 0.0 => "\u{E74F}",
-        Kind::Volume if level < 0.34 => "\u{E993}",
-        Kind::Volume if level < 0.67 => "\u{E994}",
-        Kind::Volume => "\u{E995}",
-    }
-}
-
 impl Hud {
     pub fn create(host: &Host, glass: Option<Tier>) -> windows_core::Result<HWND> {
         unsafe {
@@ -202,10 +181,6 @@ impl Hud {
                     | WM_BRIGHT
                     | HUD_MOUSE
                     | WM_TIMER
-                    | STRIP_L_ENTER
-                    | STRIP_L_LEAVE
-                    | STRIP_R_ENTER
-                    | STRIP_R_LEAVE
                     | WM_DISPLAYCHANGE
                     | HUD_WIN_A
                     | HUD_WINDOWS_BAR
@@ -380,18 +355,6 @@ impl Hud {
                 let icon2 = mk(sr, bw as f32 - 16.0 * dpi - isz as f32)?;
                 popup.content.Children()?.InsertAtTop(&icon)?;
                 popup.content.Children()?.InsertAtTop(&icon2)?;
-                let (enter, leave) = if i == 0 {
-                    (STRIP_L_ENTER, STRIP_L_LEAVE)
-                } else {
-                    (STRIP_R_ENTER, STRIP_R_LEAVE)
-                };
-                let _ = (enter, leave);
-                let strip: Option<Strip> = None;
-                if let Some(s) = &strip {
-                    let sx = if i == 0 { 0 } else { screen.0 - 2 };
-                    s.place(sx, (screen.1 - bh) / 2, 2, bh);
-                    s.set_visible(true);
-                }
                 bars.push(Bar {
                     kind,
                     popup,
@@ -400,13 +363,9 @@ impl Hud {
                     pct: pv,
                     pct_text: String::new(),
                     fill,
-                    icon,
-                    icon2,
                     time: Timeline::default(),
                     shown: false,
-                    edge: false,
                     over: false,
-                    strip,
                 });
             }
             let mut hud = Box::new(Hud {
@@ -713,7 +672,7 @@ impl Hud {
     }
 
     fn hold(&mut self, i: usize) {
-        let held = self.dragging == Some(i) || self.bars[i].over || self.bars[i].edge;
+        let held = self.dragging == Some(i) || self.bars[i].over;
         let now = self.now();
         self.bars[i].time.hold(held, now);
         if !held {
@@ -831,20 +790,6 @@ impl Hud {
                     _ => {}
                 }
             }
-            STRIP_L_ENTER | STRIP_R_ENTER => {
-                let i = if m == STRIP_L_ENTER { 0 } else { 1 };
-                unsafe {
-                    SetTimer(Some(self.hwnd), T_DWELL0 + i, 200, None);
-                }
-            }
-            STRIP_L_LEAVE | STRIP_R_LEAVE => {
-                let i = if m == STRIP_L_LEAVE { 0 } else { 1 };
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd), T_DWELL0 + i);
-                }
-                self.bars[i].edge = false;
-                self.hold(i);
-            }
             WM_TIMER => {
                 let id = w.0;
                 unsafe {
@@ -857,13 +802,6 @@ impl Hud {
                         if i < self.bars.len() && !self.bars[i].shown {
                             self.bars[i].popup.hide();
                         }
-                    }
-                    T_DWELL0 | 4 => {
-                        let i = id - T_DWELL0;
-                        self.bars[i].edge = true;
-                        self.update_values(false);
-                        self.show(i);
-                        self.hold(i);
                     }
                     T_RECONF => {}
                     _ => {}
@@ -895,37 +833,4 @@ impl Hud {
             _ => {}
         }
     }
-}
-
-fn center(b: &Bitmap) -> Option<Bitmap> {
-    let (w, h) = (b.w as usize, b.h as usize);
-    let (mut minx, mut miny, mut maxx, mut maxy) = (w, h, 0usize, 0usize);
-    for y in 0..h {
-        for x in 0..w {
-            if b.bgra[(y * w + x) * 4 + 3] > 8 {
-                minx = minx.min(x);
-                maxx = maxx.max(x);
-                miny = miny.min(y);
-                maxy = maxy.max(y);
-            }
-        }
-    }
-    if minx > maxx || miny > maxy {
-        return None;
-    }
-    let (gw, gh) = (maxx - minx + 1, maxy - miny + 1);
-    let mut out = vec![0u8; w * h * 4];
-    let (ox, oy) = ((w - gw) / 2, (h - gh) / 2);
-    for y in 0..gh {
-        for x in 0..gw {
-            let s = ((miny + y) * w + minx + x) * 4;
-            let d = ((oy + y) * w + ox + x) * 4;
-            out[d..d + 4].copy_from_slice(&b.bgra[s..s + 4]);
-        }
-    }
-    Some(Bitmap {
-        w: b.w,
-        h: b.h,
-        bgra: out,
-    })
 }

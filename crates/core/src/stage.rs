@@ -289,6 +289,16 @@ pub fn shoot_before_park(painted_blank_before: bool, taken_this_switch: usize) -
     !painted_blank_before && taken_this_switch < SHOTS_PER_SWITCH
 }
 
+/// Whether a card without a picture is photographed now. `failed`: how often it
+/// came out blank or not at all, and how long ago the last time was. A window
+/// that never paints would otherwise be photographed without end.
+pub fn shoot_again(failed: Option<(u32, u64)>) -> bool {
+    failed.is_none_or(|(times, ago_ms)| {
+        let wait = 3_000u64 << times.saturating_sub(1).min(5);
+        ago_ms >= wait.min(60_000)
+    })
+}
+
 /// A window picture that shows nothing: at least 90 % of the sampled pixels
 /// share one colour (a white Chrome page that was not painting, with only its
 /// tab strip different). Such a card shows the dark placeholder instead.
@@ -475,6 +485,19 @@ pub fn dock_minimize_echo(
     !intent_matched
         && ms_since_dock_minimize
             .is_some_and(|ms| ms < DOCK_MINIMIZE_QUIET_MS && input_age_ms >= ms)
+}
+
+/// Is this window still in the queue? One that a game or a display change
+/// pulled on screen is, until it was put back once (`put_back`). If it is on
+/// screen again after that, it is there to stay: the user sees and clicks it,
+/// whatever the record says. One minimized while queued stays.
+pub fn still_queued(recorded: bool, off_screen: bool, minimized: bool, put_back: bool) -> bool {
+    off_screen || (recorded && (minimized || !put_back))
+}
+
+/// The window enters the queue anew: it may be put back once more.
+pub fn queued_anew(tried: &mut Vec<isize>, hwnd: isize) {
+    tried.retain(|h| *h != hwnd);
 }
 
 /// Parked windows (`(hwnd, alive, still_parked)`) that something (a game's
@@ -684,7 +707,7 @@ impl Stage {
     }
 
     /// Another card of `key`'s app is on screen (a split window and its app).
-    fn sibling_on_screen(&self, key: &str) -> bool {
+    pub(crate) fn sibling_on_screen(&self, key: &str) -> bool {
         self.current.iter().any(|a| a != key && same_app(a, key))
     }
 

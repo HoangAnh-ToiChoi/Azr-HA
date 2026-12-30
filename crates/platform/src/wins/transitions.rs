@@ -38,12 +38,3 @@ pub fn restore_all() {
         set_disabled(hwnd, false);
     }
 }
-
-/// How many windows are currently switched off (for tests/diagnostics).
-pub fn touched_count() -> usize {
-    TOUCHED
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|s| s.len()))
-        .unwrap_or(0)
-}

@@ -132,6 +132,7 @@ impl Gfx {
         tex: &ID3D11Texture2D,
         w: u32,
         h: u32,
+        patch: Option<&Patch>,
     ) -> Result<()> {
         let cur = surface.SizeInt32()?;
         if cur.Width != w as i32 || cur.Height != h as i32 {
@@ -162,6 +163,23 @@ impl Gfx {
                 0,
                 Some(&src),
             );
+            if let Some(p) = patch.filter(|p| p.fits(w, h)) {
+                let (x, y) = (
+                    offset.x as u32 + w - p.from_right,
+                    offset.y as u32 + p.from_top,
+                );
+                let region = D3D11_BOX {
+                    left: x,
+                    top: y,
+                    front: 0,
+                    right: x + p.w,
+                    bottom: y + p.h,
+                    back: 1,
+                };
+                let pixels = p.bgra.as_ptr() as *const _;
+                self.ctx
+                    .UpdateSubresource(&dest, 0, Some(&region), pixels, p.w * 4, 0);
+            }
             interop.EndDraw()?;
         }
         Ok(())
@@ -259,4 +277,23 @@ fn create_device_on(
         device.ok_or(windows_core::Error::empty())?,
         ctx.ok_or(windows_core::Error::empty())?,
     ))
+}
+
+/// Pixels laid over the top right corner of a live picture (premultiplied).
+pub struct Patch {
+    pub from_right: u32,
+    pub from_top: u32,
+    pub w: u32,
+    pub h: u32,
+    pub bgra: Vec<u32>,
+}
+
+impl Patch {
+    fn fits(&self, w: u32, h: u32) -> bool {
+        self.w > 0
+            && self.w <= self.from_right
+            && self.from_right <= w
+            && self.from_top + self.h <= h
+            && self.bgra.len() == (self.w * self.h) as usize
+    }
 }

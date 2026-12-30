@@ -29,6 +29,8 @@ mod after_game;
 mod fx_flight;
 #[path = "stage_minimize.rs"]
 mod minimize;
+#[path = "stage_screens.rs"]
+mod screens;
 #[path = "stage_cbt_hook.rs"]
 mod stage_cbt_hook;
 #[path = "stage_window_cards.rs"]
@@ -181,7 +183,8 @@ impl ShotWorker {
             .name("stage-previews".into())
             .spawn(move || {
                 while let Ok((app, hwnd)) = work.recv() {
-                    let bitmap = snapshot::capture(hwnd, 3).map(|shot| shot.bmp);
+                    let bitmap = snapshot::capture(hwnd, 3)
+                        .map(|shot| crate::window_dots::dress(hwnd, shot).bmp);
                     if done.send((app, hwnd, bitmap)).is_err() {
                         break;
                     }
@@ -242,6 +245,8 @@ struct St {
         ),
     >,
     shot_worker: Option<ShotWorker>,
+    /// Cards that came out blank: how often, and when last.
+    shot_failed: HashMap<String, (u32, std::time::Instant)>,
     shot_pending: HashMap<String, isize>,
     /// Windows whose pre-park capture came back blank: not retried.
     no_shot: std::collections::HashSet<isize>,
@@ -260,7 +265,6 @@ struct St {
     /// foregrounded, so Stage does not expose the desktop during the handoff.
     front_pending: Option<isize>,
     hold: Vec<String>,
-    sig: String,
     peek: bool,
     /// Our own "give focus back" went to the desktop: that echo is not a click.
     release_echo: Option<std::time::Instant>,
@@ -432,6 +436,7 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 placeholder_surf: None,
                 title_surf: HashMap::new(),
                 shot_worker: None,
+                shot_failed: HashMap::new(),
                 shot_pending: HashMap::new(),
                 no_shot: Default::default(),
                 shot_rebuild_pending: false,
@@ -445,7 +450,6 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 dying: None,
                 front_pending: None,
                 hold: Vec::new(),
-                sig: String::new(),
                 peek: false,
                 release_echo: None,
                 last_fg: 0,
@@ -583,10 +587,6 @@ pub fn shutdown() {
 
 pub fn is_active() -> bool {
     with(|s| s.active).unwrap_or(false)
-}
-
-pub fn shot_for(app: &str) -> Option<Bitmap> {
-    with(|s| s.shots.get(&key_of(app)).cloned()).flatten()
 }
 
 /// True while Stage is sliding `path`'s app onto the screen. Only that app's
@@ -1065,7 +1065,8 @@ impl St {
             if echo || !prefs::get().stage_desktop_click {
                 return;
             }
-            let ch = self.model.desktop();
+            let away = self.elsewhere_of_desktop(&wins);
+            let ch = self.model.desktop_beside(&away);
             self.apply(ch, &wins, 0);
             return;
         }
@@ -1074,7 +1075,13 @@ impl St {
         };
         let split = self.model.split_windows();
         let app = self.card_of(w, &split);
-        let parked = park::is_parked(fg) || self.parked.iter().any(|(p, _)| p.hwnd == fg);
+        let recorded = self.parked.iter().any(|(p, _)| p.hwnd == fg);
+        let parked = rules::still_queued(
+            recorded,
+            park::is_parked(fg),
+            focus::is_minimized(fg),
+            self.repark_tried.contains(&fg),
+        );
         let intent = peek_intent().map(|(hwnd, age_ms)| Intent {
             hwnd,
             app: wins
@@ -1123,11 +1130,19 @@ impl St {
         // Only an Azr action (Dock, card, Alt+Tab, Launchpad) counts: mouse moves
         // and the click that closed the game must not tidy the screen.
         let explicit = matched;
-        match rules::quiet_observe(
+        let decision = rules::quiet_observe(
             rules::observe_decision(&facts, matched),
             self.quiet,
             explicit,
-        ) {
+        );
+        if recorded && !parked && decision == Observed::Process {
+            log::line(
+                "stage",
+                &format!("{fg} is back on screen, not queued any more"),
+            );
+            self.parked.retain(|(p, _)| p.hwnd != fg);
+        }
+        match decision {
             Observed::Ignore => {}
             Observed::GiveFocusBack => self.give_focus_back(fg, &wins),
             Observed::Adopt => self.model.adopt_on_screen(&app),
@@ -1446,6 +1461,9 @@ impl St {
         }
         self.apply_icons();
         self.check_overlap();
+        if !ch.park.is_empty() && prefs::get().stage_hint {
+            crate::mainwin::notify_stage_hint();
+        }
     }
 
     fn unpark_apps(&mut self, apps: &[String]) {
@@ -1497,6 +1515,7 @@ impl St {
             })
             .collect();
         let go = || -> windows_core::Result<Popup> {
+            let window = crate::stall::Span::new("fly.window");
             let mut popup = Popup::new(
                 &comp,
                 w!("AzrStageFly"),
@@ -1511,10 +1530,14 @@ impl St {
                 sh as f32 / 2.0,
                 1400.0,
             ))?;
+            drop(window);
             for (((bmp, from, to), fl), hit) in items.iter().zip(&flights).zip(&cached) {
                 let surf = match hit {
                     Some(s) => s.clone(),
-                    None => gfx.surface_from_bgra(bmp.w, bmp.h, &bmp.bgra)?,
+                    None => {
+                        let _s = crate::stall::Span::new("fly.upload");
+                        gfx.surface_from_bgra(bmp.w, bmp.h, &bmp.bgra)?
+                    }
                 };
                 let brush = comp.CreateSurfaceBrushWithSurface(&surf)?;
                 brush.SetStretch(CompositionStretch::Fill)?;
@@ -1572,6 +1595,7 @@ impl St {
                     (v3(sx, sy), v3(1.0, 1.0)),
                 )?;
             }
+            let _s = crate::stall::Span::new("fly.show");
             popup.show();
             Ok(popup)
         };
@@ -2308,7 +2332,8 @@ impl St {
                 Ok(Ok(opened)) if candidates.iter().any(|(a, _)| *a == app) => {
                     let _s = crate::stall::Span::new("live.finish");
                     match opened.finish(lg) {
-                        Ok(c) => {
+                        Ok(mut c) => {
+                            c.patch = crate::window_dots::patch(hwnd);
                             log::line("stage", &format!("live capture started for {app}"));
                             self.live.insert(app, c);
                             self.live_quiet = 0;
@@ -2718,10 +2743,13 @@ impl St {
         while let Ok((app, hwnd, bitmap)) = worker.results.try_recv() {
             self.shot_pending.remove(&app);
             let minimizing = self.min.capture_pending.remove(&hwnd).as_deref() == Some(&app);
-            let Some(bitmap) = bitmap else { continue };
-            if blank(&bitmap) {
+            let Some(bitmap) = bitmap.filter(|b| !blank(b)) else {
+                let now = std::time::Instant::now();
+                let failed = self.shot_failed.entry(app).or_insert((0, now));
+                *failed = (failed.0 + 1, now);
                 continue;
-            }
+            };
+            self.shot_failed.remove(&app);
             let parked = self
                 .parked
                 .iter()
@@ -2784,11 +2812,23 @@ impl St {
             }
             self.shots.insert(app, bitmap);
         }
-        if queue && self.fly.is_none() {
+        let (model, failed) = (&self.model, &mut self.shot_failed);
+        let shots = &self.shots;
+        failed.retain(|app, _| {
+            !shots.contains_key(app)
+                && (model.current.contains(app) || model.strip.iter().any(|g| g.contains(app)))
+        });
+        let waits = |app: &String| {
+            let failed = failed.get(app);
+            !rules::shoot_again(failed.map(|(n, at)| (*n, at.elapsed().as_millis() as u64)))
+        };
+        let retry = failed.keys().any(|app| !waits(app));
+        if (queue || retry) && self.fly.is_none() {
             let wins = stage_windows();
             let split = self.model.split_windows();
             for app in &self.model.current {
-                if self.shots.contains_key(app) || self.shot_pending.contains_key(app) {
+                if self.shots.contains_key(app) || self.shot_pending.contains_key(app) || waits(app)
+                {
                     continue;
                 }
                 if let Some(w) = wins
@@ -2801,7 +2841,8 @@ impl St {
                 }
             }
             for app in self.model.strip.iter().flat_map(|g| g.iter()) {
-                if self.shots.contains_key(app) || self.shot_pending.contains_key(app) {
+                if self.shots.contains_key(app) || self.shot_pending.contains_key(app) || waits(app)
+                {
                     continue;
                 }
                 if let Some((parked, _)) = self.parked.iter().find(|(_, key)| key == app) {

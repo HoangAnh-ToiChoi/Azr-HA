@@ -768,6 +768,7 @@ impl Fx {
             .spawn(move || {
                 let shot = snapshot::capture(h, 1).filter(|shot| !crate::stage::blank(&shot.bmp));
                 *result.lock().unwrap_or_else(|e| e.into_inner()) = shot.map(|shot| {
+                    let shot = crate::window_dots::dress(h, shot);
                     let print = window_picture::fingerprint(&shot.bmp.bgra);
                     (h, shot, print)
                 });
@@ -1157,6 +1158,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 T_RESTORE => {
                     if let Some((t, dock)) = fx.pending_restore {
+                        if let Some(s) = fx.snap.as_ref().filter(|s| s.hwnd == t) {
+                            crate::window_dots::coming(t, s.rect);
+                        }
                         let ok = focus::activate(t, dock);
                         log::line("fx", &format!("restore hwnd={t} ok={ok}"));
                     }

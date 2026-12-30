@@ -346,6 +346,26 @@ pub fn stored() -> usize {
     texts + IMAGES.lock().unwrap().len()
 }
 
+/// Forgets one kept text. What is on the clipboard now stays there.
+pub fn forget_text(text: &str) {
+    drop_text(&mut HISTORY.lock().unwrap(), text);
+}
+
+fn drop_text(history: &mut Vec<Entry>, text: &str) {
+    history.retain(|e| e.text != text);
+}
+
+/// Forgets one kept picture, its file included.
+pub fn forget_image(id: u64) {
+    drop_image(&mut IMAGES.lock().unwrap(), id);
+}
+
+fn drop_image(images: &mut Vec<Image>, id: u64) {
+    if let Some(i) = images.iter().position(|img| img.id == id) {
+        remove_image_file(&images.remove(i));
+    }
+}
+
 pub fn clear() {
     HISTORY.lock().unwrap().clear();
     let mut images = IMAGES.lock().unwrap();
@@ -693,6 +713,47 @@ mod tests {
             assert_eq!(read_text(HWND::default()).as_deref(), Some("boleh-uji"));
             put(lama.as_deref().unwrap_or(""), None);
         }
+    }
+
+    #[test]
+    fn deleting_one_copied_text_keeps_the_others_in_order() {
+        let mut h = Vec::new();
+        for (i, t) in ["a", "ab", "c"].iter().enumerate() {
+            push(&mut h, t, 1000 + i as i64);
+        }
+        drop_text(&mut h, "a");
+        let left = |h: &[Entry]| h.iter().map(|e| e.text.clone()).collect::<Vec<_>>();
+        assert_eq!(left(&h), ["c", "ab"]);
+        drop_text(&mut h, "not there");
+        assert_eq!(left(&h), ["c", "ab"]);
+        push(&mut h, "a", 1010);
+        assert_eq!(left(&h), ["a", "c", "ab"], "copied again, it is back");
+    }
+
+    #[test]
+    fn deleting_one_picture_removes_only_its_file() {
+        let dir = std::env::temp_dir().join(format!("azr-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut list: Vec<Image> = (1..=3u64)
+            .map(|id| {
+                let file = dir.join(format!("{id}.dib"));
+                std::fs::write(&file, [0]).unwrap();
+                Image {
+                    id,
+                    at: 1000,
+                    w: 1,
+                    h: 1,
+                    thumb: Arc::new(vec![0; 4]),
+                    original: Some(file),
+                }
+            })
+            .collect();
+        drop_image(&mut list, 2);
+        drop_image(&mut list, 9);
+        assert_eq!(list.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 3]);
+        let there = |id: u64| dir.join(format!("{id}.dib")).exists();
+        assert!(there(1) && !there(2) && there(3));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

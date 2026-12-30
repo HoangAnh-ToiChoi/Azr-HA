@@ -3,8 +3,8 @@ use std::path::Path;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MonitorFromWindow,
-    HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, HDC, HMONITOR,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -72,10 +72,6 @@ fn areas(mon: HMONITOR) -> Option<(Ltrb, Ltrb)> {
     }
 }
 
-fn areas_of_window(w: HWND) -> Option<(Ltrb, Ltrb)> {
-    areas(unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) })
-}
-
 fn areas_of_rect(r: Ltrb) -> Option<(Ltrb, Ltrb)> {
     areas(unsafe { MonitorFromRect(&to_rect(r), MONITOR_DEFAULTTONEAREST) })
 }
@@ -83,6 +79,31 @@ fn areas_of_rect(r: Ltrb) -> Option<(Ltrb, Ltrb)> {
 /// Work area (screen coordinates) of the monitor nearest to `r`.
 pub fn work_area_of(r: azr_core::winrect::Rect) -> Option<azr_core::winrect::Rect> {
     areas_of_rect(r).map(|(work, _)| work)
+}
+
+/// Whether the window comes back to a full screen. One that filled the screen
+/// but has its title bar again gets a place with the bar in reach.
+pub fn returns_full_screen(p: &mut Parked) -> bool {
+    let Some((work, _)) = areas_of_rect(p.rect) else {
+        return false;
+    };
+    if p.maximized || !azr_core::winrect::fills_screen(p.rect, work) {
+        return false;
+    }
+    let home = back_to(h(p.hwnd), p.rect, work);
+    let full = home == p.rect;
+    p.rect = home;
+    full
+}
+
+/// [`way_back`], but one that has its title bar again needs it in reach.
+fn back_to(w: HWND, saved: Ltrb, work: Ltrb) -> Ltrb {
+    let style = unsafe { GetWindowLongW(w, GWL_STYLE) } as u32;
+    if style & WS_CAPTION.0 == WS_CAPTION.0 && azr_core::winrect::fills_screen(saved, work) {
+        azr_core::winrect::keep_title_bar_reachable(saved, work)
+    } else {
+        way_back(saved, work)
+    }
 }
 
 fn placement(w: HWND) -> Option<WINDOWPLACEMENT> {
@@ -528,7 +549,7 @@ pub fn unpark(p: &Parked) {
             return;
         }
         let rect = match areas_of_rect(p.rect) {
-            Some((work, _)) => way_back(p.rect, work),
+            Some((work, _)) => back_to(w, p.rect, work),
             None => p.rect,
         };
         crate::log::line(
@@ -581,7 +602,7 @@ pub fn unpark_minimized(p: &Parked) {
             return;
         }
         let rect = match areas_of_rect(p.rect) {
-            Some((work, _)) => way_back(p.rect, work),
+            Some((work, _)) => back_to(w, p.rect, work),
             None => p.rect,
         };
         crate::log::line(

@@ -54,3 +54,15 @@ Bản mới tệ hơn bản trước: tìm gốc (dòng `stall`/`span` trong log
 | 2026-12-28 16:05 | Dock ve nhip vip pro 6 | 68.0 MB (đỉnh 68.7) | 0.26 % | 0 lần, lâu nhất 0 ms | menubar.render 231, menubar.shadow 139, observe_now 137 | 1 phút |
 | 2026-12-28 16:33 | Giu con tro chu khi boi den, vien dam | 78.0 MB (đỉnh 81.1) | 0.28 % | 23 lần, lâu nhất 592 ms | poll.fullscreen 591, poll.guard 563, menubar.render 246 | 6 phút |
 | 2026-12-28 16:48 | Tay nam khi keo file, UniKey ve V khi tab ra | 71.2 MB (đỉnh 71.2) | 0.16 % | 0 lần, lâu nhất 0 ms | menubar.render 250, observe_now 186, apply 185 | 2 phút |
+| 2026-12-29 15:25 | ba cham 29-12 (bat) | 82.6 MB (đỉnh 82.6) | 0.20 % | 1 lần, lâu nhất 41 ms | menubar.render 312, menubar.shadow 200, rebuild 159 | 5 phút |
+| 2026-12-29 16:02 | ba cham kieu macOS, vao truoc cua so | 71.6 MB (đỉnh 71.7) | 0.27 % | 1 lần, lâu nhất 26 ms | menubar.render 236, menubar.shadow 158, rebuild 98 | 2 phút |
+| 2026-12-29 17:28 | ba cham theo Chrome, nut xanh phong to | 74.7 MB (đỉnh 74.7) | 0.20 % | 0 lần, lâu nhất 0 ms | menubar.render 249, menubar.shadow 176, rebuild 152 | 2 phút |
+| 2026-12-30 09:05 | sua focus Zed, vet trang, thanh menu | 73.9 MB (đỉnh 73.9) | 0.27 % | 0 lần, lâu nhất 0 ms | menubar.render 252, menubar.shadow 178, observe_now 115 | 3 phút |
+| 2026-12-30 09:58 | ba cham cho cua so mo khong focus (SkipChecks) | 84.4 MB (đỉnh 86.3) | 3.95 % | 2 lần, lâu nhất 39 ms | menubar.render 259, menubar.shadow 173, rebuild 149 | 1 phút |
+| 2026-12-30 09:59 | ba cham cho cua so mo khong focus (do lai) | 84.8 MB (đỉnh 108.0) | 0.54 % | 4 lần, lâu nhất 58 ms | menubar.render 259, menubar.shadow 173, rebuild 149 | 2 phút |
+| 2026-12-30 10:26 | ba cham cho moi cua so, wifi, tai ve | 74.9 MB (đỉnh 75.0) | 0.19 % | 1 lần, lâu nhất 99 ms | menubar.render 249, menubar.shadow 162, observe_now 88 | 2 phút |
+| 2026-12-30 18:46 | ba cham khong ket duoi day, don code thua, het chup lap | 67.0 MB (đỉnh 67.1) | 0.15 % | 1 lần, lâu nhất 40 ms | menubar.render 428, menubar.shadow 284, menubar.items 142 | 2 phút |
+| 2026-12-30 19:52 | Stage tung man, Zalo len goc phai, menu chi hien lenh chay duoc, bat san cai hay | 34.6 MB (đỉnh 41.5) | 0.12 % | 1 lần, lâu nhất 38 ms | menubar.render 261, observe_now 230, apply 228 | 2 phút |
+| 2026-12-30 20:02 | Menu: bam sang menu khac khong tat, co duong thoat toan man hinh | 74.6 MB (đỉnh 74.6) | 0.11 % | 0 lần, lâu nhất 0 ms | menubar.render 369, menubar.shadow 202, menubar.items 165 | 2 phút |
+| 2026-12-30 20:28 | The dong giu 1 khung dem, Explorer F11 khong con la game | 34.7 MB (đỉnh 34.8) | 0.14 % | 0 lần, lâu nhất 0 ms | menubar.render 236, observe_now 194, apply 192 | 2 phút |
+| 2026-12-30 20:55 | Ghi log Caps Lock trong game | 73.1 MB (đỉnh 73.1) | 0.14 % | 0 lần, lâu nhất 0 ms | menubar.render 246, menubar.shadow 170, observe_now 167 | 2 phút |

@@ -90,11 +90,19 @@ pub fn opened_out_of_reach(r: Rect, screen: Rect) -> bool {
     touches && !mostly_inside(r, screen)
 }
 
+/// A window in full screen, menu bar covered: pushed below the bar it would
+/// lose its bottom. Browsers leave out the last pixel.
+pub fn fills_screen(r: Rect, work: Rect) -> bool {
+    r.0 <= work.0 && r.1 < work.1 && r.2 >= work.2 && r.3 >= work.3 - 1
+}
+
 /// Where a window comes back to: its saved place with the title bar in reach,
 /// or the middle of the screen when that place was never a real one.
 pub fn way_back(saved: Rect, work: Rect) -> Rect {
     let real_screen = work.2 > work.0 && work.3 > work.1;
-    if real_screen && thrown_above(saved, work) {
+    if real_screen && fills_screen(saved, work) {
+        saved
+    } else if real_screen && thrown_above(saved, work) {
         rescue_rect(saved, work)
     } else {
         keep_title_bar_reachable(saved, work)
@@ -599,5 +607,15 @@ mod tests {
         let work = (-1920, 0, 0, 1040);
         let r = rescue_rect((-4000, 100, -3000, 600), work);
         assert_eq!(r, (-1460, 270, -460, 770));
+    }
+
+    #[test]
+    fn chrome_in_full_screen_comes_back_from_the_queue_in_full_screen() {
+        let work = (0, 52, 2560, 1440);
+        assert_eq!(way_back((0, 0, 2560, 1439), work), (0, 0, 2560, 1439));
+        assert_eq!(way_back((0, 0, 2560, 1440), work), (0, 0, 2560, 1440));
+        // Only wide, or only under the bar: an ordinary window, moved down.
+        assert_eq!(way_back((0, 20, 2560, 900), work).1, 52);
+        assert_eq!(way_back((100, 20, 2300, 1440), work).1, 52);
     }
 }

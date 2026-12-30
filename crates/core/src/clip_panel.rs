@@ -134,6 +134,29 @@ pub fn row_height_dp(lines: usize, is_image: bool) -> f32 {
     }
 }
 
+/// Room kept free at the right of a row for its buttons, in dp. Only the row
+/// under the pointer has a second one, which deletes it.
+pub fn buttons_room_dp(pointed: bool) -> f32 {
+    if pointed {
+        96.0
+    } else {
+        64.0
+    }
+}
+
+/// Whether a click at `x` in a row still belongs to the delete button just
+/// pressed: the rows moved, and pasting is not what a second press meant.
+/// `w`: the panel's width, both in dp.
+pub fn is_repeat_delete(just_deleted: bool, x: f32, w: f32) -> bool {
+    just_deleted && (w - 84.0..=w - 50.0).contains(&x)
+}
+
+/// The row to select once row `gone` was deleted and `left` rows remain: the
+/// next one moves up under the pointer, so several can go one after another.
+pub fn select_after_delete(gone: usize, left: usize) -> usize {
+    gone.min(left.saturating_sub(1))
+}
+
 /// What the × in the panel header does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum XAction {
@@ -195,6 +218,26 @@ mod tests {
     fn the_x_button_clears_everything_the_user_copied() {
         assert_eq!(x_action(1), XAction::ClearAll);
         assert_eq!(x_action(25), XAction::ClearAll);
+    }
+
+    #[test]
+    fn deleting_one_copied_row_selects_the_next_one() {
+        assert_eq!(select_after_delete(1, 4), 1);
+        assert_eq!(select_after_delete(4, 4), 3, "the last row was deleted");
+        assert_eq!(select_after_delete(0, 0), 0, "nothing left");
+    }
+
+    #[test]
+    fn pressing_delete_twice_never_pastes_the_row_that_moved_there() {
+        assert!(is_repeat_delete(true, 360.0 - 67.0, 360.0));
+        assert!(!is_repeat_delete(true, 100.0, 360.0), "a click on the text");
+        assert!(!is_repeat_delete(false, 360.0 - 67.0, 360.0));
+    }
+
+    #[test]
+    fn only_the_row_under_the_pointer_gives_up_room_for_its_delete_button() {
+        assert_eq!(buttons_room_dp(false), 64.0);
+        assert!(buttons_room_dp(true) > buttons_room_dp(false));
     }
 
     #[test]

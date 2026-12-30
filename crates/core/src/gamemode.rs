@@ -89,7 +89,13 @@ pub fn game_process(pid: u32, detected: u32, arrived: u32) -> bool {
 /// fullscreen flag lags after Alt+Tab, so one of these can be in front while
 /// it still reads "D3D fullscreen"; it must never become the game.
 pub fn browser_like(class: &str) -> bool {
-    matches!(class, "Chrome_WidgetWin_1" | "MozillaWindowClass")
+    matches!(
+        class,
+        "Chrome_WidgetWin_1"
+            | "MozillaWindowClass"
+            | "CabinetWClass"
+            | "CASCADIA_HOSTING_WINDOW_CLASS"
+    )
 }
 
 /// The game processes seen so far. Game mode is on while any of them lives.
@@ -201,6 +207,14 @@ mod tests {
     fn chrome_never_becomes_the_fullscreen_game() {
         assert!(browser_like("Chrome_WidgetWin_1"));
         assert!(!browser_like("RiotWindowClass"));
+    }
+
+    /// File Explorer never quits: taken for a game once, it stayed one until
+    /// Azr was restarted, without dots and with the typing switched to English.
+    #[test]
+    fn f11_in_file_explorer_or_the_terminal_is_no_game() {
+        assert!(browser_like("CabinetWClass"));
+        assert!(browser_like("CASCADIA_HOSTING_WINDOW_CLASS"));
     }
 
     #[test]

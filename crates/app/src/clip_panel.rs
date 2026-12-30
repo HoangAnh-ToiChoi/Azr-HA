@@ -129,6 +129,69 @@ pub(super) fn clear_all(s: &mut Spot) {
     s.render();
 }
 
+/// Deletes the one row `i`, pressed at `at`; the list stays where it was
+/// scrolled to and the row now under the pointer gets the button.
+pub(super) fn delete_row(s: &mut Spot, i: usize, at: (f32, f32)) {
+    let Some(row) = s.rows.get(i).filter(|r| r.kind == RKind::Clip) else {
+        return;
+    };
+    match image_id(&row.path) {
+        Some(id) => clipboard::forget_image(id),
+        None => clipboard::forget_text(&row.path),
+    }
+    let scrolled = s.pscroll;
+    s.rebuild_rows();
+    s.sel = rules::select_after_delete(i, s.rows.len());
+    s.pscroll = scrolled;
+    s.just_deleted = true;
+    s.render();
+    let under = s.hits.iter().find_map(|(r, k)| match k {
+        HitKind::Row(i) if hit(*r, at.0, at.1) => Some(*i),
+        _ => None,
+    });
+    if let Some(i) = under.filter(|i| *i != s.sel) {
+        s.sel = i;
+        s.render();
+    }
+}
+
+/// A row click that was meant for the delete button (see `rules`).
+pub(super) fn is_repeat_delete(s: &Spot, x: f32, row: (f32, f32, f32, f32)) -> bool {
+    rules::is_repeat_delete(s.just_deleted, (x - row.0) / s.dpi, row.2 / s.dpi)
+}
+
+/// The pointer moved on: a click is a click again.
+pub(super) fn moved(s: &mut Spot, x: f32, y: f32) {
+    let row = s
+        .hits
+        .iter()
+        .find(|(r, k)| matches!(k, HitKind::Row(_)) && hit(*r, x, y));
+    if !row.is_some_and(|(r, _)| is_repeat_delete(s, x, *r)) {
+        s.just_deleted = false;
+    }
+}
+
+/// The buttons at the right of row `i`: copy, and delete under the pointer.
+pub(super) fn row_buttons(
+    s: &mut Spot,
+    area: &ContainerVisual,
+    i: usize,
+    (w, cy): (f32, f32),
+    fg: [u8; 3],
+) {
+    let (d, pointed) = (s.dpi, i == s.sel);
+    let mut button = |x: f32, glyph: &str, kind: HitKind| {
+        let r = (x, cy - 13.0 * d, 26.0 * d, 26.0 * d);
+        s.rect(area, r, 13.0 * d, tint(fg, 30));
+        s.glyph(area, glyph, x + 13.0 * d, cy, 12.0 * d, fg, 0.8);
+        s.hits.push((r, kind));
+    };
+    button(w - 48.0 * d, "\u{E8C8}", HitKind::CopyRow(i));
+    if pointed {
+        button(w - 80.0 * d, "\u{E74D}", HitKind::DeleteRow(i));
+    }
+}
+
 /// The panel floats over busy windows, so it uses an almost opaque dark card with light text.
 pub(super) fn readable(look: azr_core::settings::Look) -> azr_core::settings::Look {
     crate::prefs::theme_panel().unwrap_or_else(|| crate::prefs::clipboard_panel_look(look))
@@ -270,12 +333,13 @@ pub(super) fn draw_row(
     area: &ContainerVisual,
     row: &Row,
     meta: &str,
-    (w, ry): (f32, f32),
+    (w, ry, pointed): (f32, f32, bool),
     fg: [u8; 3],
 ) {
     let d = s.dpi;
     let left = 22.0 * d;
-    let max_w = w - left - 64.0 * d;
+    let room = rules::buttons_room_dp(pointed) * d;
+    let max_w = w - left - room;
     let px = |v: f32| (v * d).round() as i32;
     // Card behind the row, lighter than the panel: ~9% of fg on dark, ~5% on light.
     let light_text = fg.iter().map(|c| *c as u32).sum::<u32>() > 384;
@@ -305,7 +369,7 @@ pub(super) fn draw_row(
             );
         }
         let x = left + bw + 14.0 * d;
-        s.text(area, meta, x, cy, px(12.0), 400, fg, 0.72, w - x - 64.0 * d);
+        s.text(area, meta, x, cy, px(12.0), 400, fg, 0.72, w - x - room);
         return;
     }
     let lines = rules::preview_lines(&row.path, PREVIEW_LINES, PREVIEW_CHARS);

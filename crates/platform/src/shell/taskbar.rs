@@ -217,10 +217,6 @@ fn write_marker(path: &Path, m: &Marker) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-pub fn marker_exists(path: &Path) -> bool {
-    path.exists()
-}
-
 pub fn restore_marker(m: &Marker) -> bool {
     let Some(p) = primary() else { return false };
     HIDDEN.store(false, Ordering::Relaxed);

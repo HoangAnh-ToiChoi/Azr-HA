@@ -7,7 +7,6 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub const WM_VOLUME: u32 = WM_APP + 20;
 pub const WM_BRIGHT: u32 = WM_APP + 21;
-pub const WM_RADIO: u32 = WM_APP + 22;
 
 static HUD: AtomicIsize = AtomicIsize::new(0);
 static ISLAND: AtomicIsize = AtomicIsize::new(0);

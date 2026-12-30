@@ -342,6 +342,9 @@ unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
     if code >= 0 {
         let key = &*(lp.0 as *const KBDLLHOOKSTRUCT);
         let wanted = WANTED.load(Ordering::Relaxed);
+        if key.vkCode == crate::caps_trace::VK_CAPITAL && !is_up(wp) {
+            crate::caps_trace::pressed();
+        }
         if input_switch_key(key.vkCode, is_up(wp)) {
             crate::menubar::hint_input();
         }

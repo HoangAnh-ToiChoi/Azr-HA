@@ -173,7 +173,10 @@ pub fn poll() {
     let browser_front = azr_core::gamemode::browser_like(&class);
     let (pid, geometry, d3d, busy) = if shell {
         (0, false, false, false)
-    } else if browser_front {
+    } else if !azr_core::window_dots::may_be_game(
+        browser_front,
+        crate::window_dots::stretched(candidate),
+    ) {
         (pid, geometry, false, false)
     } else {
         (pid, geometry, d3d, busy)
@@ -196,13 +199,17 @@ pub fn poll() {
         |window| window.zoomed,
     );
     let browser = overlap::browser_class(&class);
-    gamemode::tick(
-        candidate,
-        ACTIVE_GAME_PID.load(Ordering::Relaxed),
-        d3d,
-        &class,
-    );
+    {
+        let _s = crate::stall::Span::new("poll.game");
+        gamemode::tick(
+            candidate,
+            ACTIVE_GAME_PID.load(Ordering::Relaxed),
+            d3d,
+            &class,
+        );
+    }
     crate::pointer::tick(gamemode::active(), display_guard::busy());
+    let after = crate::stall::Span::new("poll.state");
     let tracked = STATE
         .lock()
         .map(|g| g.as_ref().map_or(0, |s| s.tracked_pid()))
@@ -235,6 +242,7 @@ pub fn poll() {
         });
         (mode, st.monitor(), st.game_pid())
     };
+    drop(after);
     ACTIVE_GAME_PID.store(game_pid, Ordering::Relaxed);
     let prev_mode = mode_from(MODE.swap(mode as u8, Ordering::Relaxed));
     let prev = ACTIVE_MONITOR.swap(mon, Ordering::Relaxed);

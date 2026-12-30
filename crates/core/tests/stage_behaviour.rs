@@ -3,8 +3,8 @@
 //! the window-position maths used when a window leaves and re-enters the screen.
 
 use azr_core::stage::{
-    adoptable, input_is_intent, intent_matches, observe_decision, reconcile_targets, Fg, Intent,
-    Observed, INTENT_TTL_MS,
+    adoptable, input_is_intent, intent_matches, observe_decision, queued_anew, reconcile_targets,
+    reconcile_targets_once, still_queued, Fg, Intent, Observed, INTENT_TTL_MS,
 };
 use azr_core::stage::{
     card_depth, card_turn, dock_activation_may_minimize, dock_click,
@@ -1253,4 +1253,56 @@ fn auto_hide_strip_hides_when_a_window_covers_it() {
 fn auto_hide_strip_peeks_when_hovered() {
     assert!(strip_wanted(false, true, false, true, false));
     assert!(!strip_wanted(false, true, false, true, true));
+}
+
+// ---- A queued window that something else brought back on the main screen ----
+
+#[test]
+fn clicking_a_queued_window_that_is_back_on_screen_keeps_the_focus_on_it() {
+    // Zed, 30/12: put back once, on screen again, still in Stage's record.
+    // Each click on it sent the focus to the desktop.
+    let parked = still_queued(true, false, false, true);
+    assert!(!parked);
+    let zed = Fg {
+        parked,
+        on_screen: true,
+        ..queued_fg()
+    };
+    assert_eq!(observe_decision(&zed, false), Observed::Process);
+}
+
+#[test]
+fn a_window_off_screen_or_minimized_in_the_queue_is_still_queued() {
+    // At its parked spot, with or without a record.
+    for put_back in [false, true] {
+        assert!(still_queued(true, true, false, put_back));
+        assert!(still_queued(false, true, false, put_back));
+        // Minimized by Windows while queued: its card stays.
+        assert!(still_queued(true, false, true, put_back));
+        // Never queued.
+        assert!(!still_queued(false, false, false, put_back));
+        assert!(!still_queued(false, false, true, put_back));
+    }
+}
+
+#[test]
+fn a_queued_window_a_game_pulled_on_screen_does_not_switch_the_stage() {
+    // Not put back yet: that comes next, right after the focus went back.
+    let pulled = Fg {
+        parked: still_queued(true, false, false, false),
+        on_screen: true,
+        ..queued_fg()
+    };
+    assert_eq!(observe_decision(&pulled, false), Observed::GiveFocusBack);
+}
+
+#[test]
+fn a_window_queued_again_may_be_put_back_again() {
+    // Put back once; then the user took it out and queued it anew.
+    let mut tried = vec![7, 8];
+    queued_anew(&mut tried, 7);
+    assert_eq!(
+        reconcile_targets_once(&[(7, true, false), (8, true, false)], &tried),
+        vec![7]
+    );
 }

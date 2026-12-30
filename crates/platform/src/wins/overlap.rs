@@ -175,11 +175,6 @@ pub fn foreground_fullscreen(fg: isize) -> bool {
     on_monitor(fg, monitor, None).is_some_and(|window| window.fullscreen)
 }
 
-pub fn foreground_exclusive_candidate(fg: isize) -> bool {
-    let monitor = unsafe { MonitorFromWindow(HWND(fg as *mut _), MONITOR_DEFAULTTONULL) };
-    on_monitor(fg, monitor, None).is_some_and(|window| window.exclusive_candidate)
-}
-
 /// True when the foreground window is maximized (a maximized browser is not a game).
 pub fn foreground_zoomed(fg: isize) -> bool {
     fg != 0 && unsafe { IsZoomed(HWND(fg as *mut _)).as_bool() }
@@ -191,10 +186,6 @@ pub fn browser_class(class: &str) -> bool {
         class,
         "Chrome_WidgetWin_1" | "MozillaWindowClass" | "ApplicationFrameWindow"
     )
-}
-
-pub fn foreground_is_browser(fg: isize) -> bool {
-    fg != 0 && browser_class(&class_of(HWND(fg as *mut _)))
 }
 
 /// What tells a game covering its monitor from an ordinary window.

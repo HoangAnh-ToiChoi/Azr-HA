@@ -3,7 +3,14 @@
 Fork riêng của Azr: app Rust cho Windows 11, phủ Dock, thanh menu, Dynamic Island, Launchpad, Alt+Tab, Stage Manager kiểu macOS.
 Mục tiêu của fork: **đổi cách vận hành** (hành vi cửa sổ, phím, toàn màn hình). Màu sắc và hiệu ứng không phải trọng tâm, đừng sửa nếu không được yêu cầu.
 
-**Không thay cách cũ:** hành vi mới luôn là **tuỳ chọn trong Cài đặt**, mặc định giữ đúng như Azr hiện tại. Chỉ lỗi thật (lệch vị trí, văng khỏi màn hình, không kéo được…) mới sửa thẳng. Dòng cài đặt mới dùng đúng kiểu dòng sẵn có trong `settings_win.rs`.
+**Bật sẵn cái hay (sếp chốt 30/12/2026):** người dùng không có thời gian đi tìm công tắc. Hành vi mới vẫn có **dòng tắt trong Cài đặt**, nhưng:
+- Người mới (`Settings::first_launch`): bật sẵn mọi thứ tiện và an toàn.
+- Tính năng con đi theo tính năng mẹ: bật Stage là có luôn "Mỗi màn hình một sân khấu riêng", không bắt bật lần hai.
+- Người đang dùng rồi cập nhật: lựa chọn đã lưu giữ nguyên. Khoá chưa có trong file (`Settings::default`) chỉ bật sẵn khi không làm đổi giao diện họ đang quen.
+- Vẫn tắt sẵn, phải hỏi: gửi dữ liệu ra mạng (`lyrics_online`), chia sẻ file (`notch_send`), thứ thuần gu thẩm mỹ.
+- Không hàng trưng: mục nào bấm không có tác dụng thì làm cho chạy hoặc ẩn đi.
+
+Lỗi thật (lệch vị trí, văng khỏi màn hình, không kéo được…) sửa thẳng. Dòng cài đặt mới dùng đúng kiểu dòng sẵn có trong `settings_win.rs`.
 
 Người dùng (gọi là "sếp") biết React/Express, không viết Rust. Báo cáo theo thứ tự: người dùng thấy gì trước, kỹ thuật sau.
 

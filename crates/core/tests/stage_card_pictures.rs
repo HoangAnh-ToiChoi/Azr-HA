@@ -28,3 +28,17 @@ fn no_more_than_two_pictures_per_switch() {
     assert!(!shoot_before_park(false, SHOTS_PER_SWITCH));
     assert!(!shoot_before_park(false, SHOTS_PER_SWITCH + 5));
 }
+
+#[test]
+fn a_card_whose_window_never_paints_is_not_photographed_without_end() {
+    use azr_core::stage::shoot_again;
+    assert!(shoot_again(None));
+    // It just came out blank.
+    assert!(!shoot_again(Some((1, 0))));
+    assert!(shoot_again(Some((1, 3_000))));
+    // Less and less often, but never given up.
+    assert!(!shoot_again(Some((3, 11_000))));
+    assert!(shoot_again(Some((3, 12_000))));
+    assert!(!shoot_again(Some((500, 59_000))));
+    assert!(shoot_again(Some((500, 60_000))));
+}

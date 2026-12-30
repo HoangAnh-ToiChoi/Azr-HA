@@ -177,7 +177,8 @@ impl St {
         if self.model.screen_apps > 1 {
             self.sync_maximized();
         }
-        self.model.focus_ex(app, running, maximized)
+        let away = self.elsewhere(app, hwnd);
+        self.model.focus_beside(app, running, maximized, &away)
     }
 
     /// Tells the model which on-screen apps really have a maximized window now.
@@ -308,6 +309,10 @@ impl St {
         let Some(s) = self.strip.as_ref() else {
             return q;
         };
+        // A window in full screen covers the strip; nudged, it would be cut off.
+        if park::returns_full_screen(&mut q) {
+            return q;
+        }
         let sw = azr_platform::sys::screen_size().0;
         let edge = (s.w + 8.0 * s.dpi) as i32;
         if !q.maximized && s.right && q.rect.2 > sw - edge {
@@ -385,7 +390,8 @@ impl St {
             self.shots.insert(app.clone(), bitmap);
         }
         let before = self.model.clone();
-        let ch = self.model.minimize(&app);
+        let away = self.elsewhere(&app, hwnd);
+        let ch = self.model.minimize_beside(&app, &away);
         if ch.park.is_empty() {
             // A fast restore/minimize can reach us while this card is already
             // in the queue. Keep the existing card and move the HWND out of
@@ -739,6 +745,7 @@ impl St {
         if self.parked.iter().any(|(old, _)| old.hwnd == hwnd) {
             return;
         }
+        rules::queued_anew(&mut self.repark_tried, hwnd);
         self.parked.push((p, app.to_string()));
         if prefs::get().stage_preview_mode != azr_core::settings::StagePreviewMode::None
             && !self.shots.contains_key(app)

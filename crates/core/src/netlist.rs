@@ -12,6 +12,11 @@ impl Network {
     pub fn known(&self) -> bool {
         self.profile.is_some()
     }
+
+    /// The lock says "asks for a password": the network in use no longer does.
+    pub fn shows_lock(&self) -> bool {
+        self.secured && !self.connected
+    }
 }
 
 pub fn merge(raw: Vec<Network>) -> Vec<Network> {
@@ -233,5 +238,17 @@ mod tests {
             None,
             "terlalu pendek"
         );
+    }
+
+    #[test]
+    fn the_network_in_use_has_no_lock_the_others_keep_theirs() {
+        let net = |secured, connected| Network {
+            secured,
+            connected,
+            ..Default::default()
+        };
+        assert!(!net(true, true).shows_lock());
+        assert!(net(true, false).shows_lock());
+        assert!(!net(false, false).shows_lock());
     }
 }

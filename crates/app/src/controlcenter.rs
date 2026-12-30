@@ -137,7 +137,6 @@ struct Panel {
     cell: f32,
     gap: f32,
     mods: Vec<Mod>,
-    slots: Vec<Rect>,
     edit_btn: Rect,
     panels: Vec<GlassPanel>,
     drag: Option<(usize, f32, f32)>,
@@ -1193,7 +1192,6 @@ impl Cc {
             m.cont = mc.clone();
             mods.push(m);
         }
-        let mut slots = Vec::new();
         if self.edit {
             for row in 0..rows {
                 for col in 0..4 {
@@ -1217,7 +1215,6 @@ impl Cc {
                             B: 255,
                         },
                     );
-                    slots.push(r);
                 }
             }
         }
@@ -1289,7 +1286,6 @@ impl Cc {
             cell,
             gap,
             mods,
-            slots,
             edit_btn,
             panels,
             drag: None,
@@ -2820,21 +2816,6 @@ impl Cc {
             self.build_flip(from, Some(kind), None);
             self.refresh_gallery();
         }
-    }
-
-    fn move_to(&mut self, from: Kind, over: Kind) {
-        let (Some(a), Some(b)) = (
-            self.layout.iter().position(|k| *k == from),
-            self.layout.iter().position(|k| *k == over),
-        ) else {
-            return;
-        };
-        if a == b {
-            return;
-        }
-        let k = self.layout.remove(a);
-        self.layout.insert(b, k);
-        self.build();
     }
 
     fn open_gallery(&mut self) {

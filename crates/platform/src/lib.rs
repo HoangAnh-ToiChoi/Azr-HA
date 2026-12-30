@@ -34,6 +34,7 @@ pub mod quiet;
 pub mod radio;
 pub mod recent;
 pub mod recycle;
+pub mod screen_look;
 pub mod sendsrv;
 pub mod shell;
 pub mod startup;

@@ -1,9 +1,12 @@
+pub mod caption;
 pub mod elevation;
 pub mod enumerate;
 pub mod focus;
+pub mod full_screen;
 pub mod identity;
 pub mod maximized;
 pub mod names;
+pub mod notice;
 pub mod overlap;
 pub mod park;
 pub mod snapshot;

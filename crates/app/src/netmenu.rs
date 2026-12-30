@@ -352,7 +352,11 @@ impl Net {
                     let row = |i: usize, n: &azr_core::netlist::Network| {
                         let it = Item::action(ID_NET0 + i, &n.ssid, true)
                             .with_lead(signal_sym(n.signal), n.connected)
-                            .with_trail(if n.secured { vec![Sym::Lock] } else { vec![] });
+                            .with_trail(if n.shows_lock() {
+                                vec![Sym::Lock]
+                            } else {
+                                vec![]
+                            });
                         if n.connected && bars(n.signal) <= 1 {
                             it.with_accel(prefs::tr("Weak signal"))
                         } else {

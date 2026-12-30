@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 
 mod admin_helper;
+mod app_notices;
 mod bar_letters;
+mod caps_trace;
 mod cc_page;
 mod clock_page;
 mod controlcenter;
@@ -55,6 +57,7 @@ mod topmost;
 mod trayapps;
 mod updates;
 mod widgets;
+mod window_dots;
 mod window_home;
 mod winmove_log;
 
@@ -321,6 +324,8 @@ fn main() {
     if let Err(e) = topmost::init() {
         log::line("topmost", &format!("gagal: {e}"));
     }
+    window_dots::init();
+    app_notices::init();
     if let Err(e) = hotcorners::init() {
         log::line("hotcorner", &format!("gagal: {e}"));
     }
@@ -384,6 +389,7 @@ fn main() {
     launchpad::shutdown();
     switcher::shutdown();
     stage::shutdown();
+    window_dots::release_full_screens();
     azr_platform::clipboard::shutdown();
     macshortcuts::shutdown();
     release_all("exit");

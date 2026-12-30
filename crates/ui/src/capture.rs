@@ -1,4 +1,4 @@
-use crate::gfx::Gfx;
+use crate::gfx::{Gfx, Patch};
 use std::time::Instant;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
@@ -13,9 +13,10 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::UI::Composition::CompositionDrawingSurface;
 use windows_core::{Interface, Result};
 
-// Keep two frames available so the UI can take the newest frame without
-// starving a free-threaded capture while several Stage cards are live.
-const FRAME_POOL_BUFFERS: i32 = 2;
+// Every buffer is as large as the window (12 MB for one of 2400x1260), for
+// each card, also while the window stands still. `poll` hands the frame back
+// at once, so the next one always finds the buffer free.
+const FRAME_POOL_BUFFERS: i32 = 1;
 
 /// Asked once: the WinRT activation behind it is slow and the answer never changes.
 pub fn supported() -> bool {
@@ -31,6 +32,8 @@ pub struct Capture {
     size: SizeInt32,
     pub surface: CompositionDrawingSurface,
     pub has_frame: bool,
+    /// Drawn over every frame.
+    pub patch: Option<Patch>,
     frame_count: u64,
     last_frame_at: Option<Instant>,
 }
@@ -151,6 +154,7 @@ impl Opened {
             size: self.size,
             surface,
             has_frame: false,
+            patch: None,
             frame_count: 0,
             last_frame_at: None,
         })
@@ -204,7 +208,8 @@ impl Capture {
             let surf = frame.Surface()?;
             let access: IDirect3DDxgiInterfaceAccess = surf.cast()?;
             let tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
-            gfx.copy_into(&self.surface, &tex, cs.Width as u32, cs.Height as u32)?;
+            let (w, h) = (cs.Width as u32, cs.Height as u32);
+            gfx.copy_into(&self.surface, &tex, w, h, self.patch.as_ref())?;
             Ok(true)
         })()
         .unwrap_or(false);

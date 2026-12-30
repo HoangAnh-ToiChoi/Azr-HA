@@ -1,6 +1,4 @@
-use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Local {
@@ -27,10 +25,4 @@ pub fn local_now() -> Local {
 pub fn ms_to_next_minute() -> u32 {
     let n = local_now();
     ((60 - n.second) * 1000).max(500)
-}
-
-pub fn chime() {
-    unsafe {
-        let _ = MessageBeep(MB_ICONASTERISK);
-    }
 }

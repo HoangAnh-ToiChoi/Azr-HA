@@ -135,6 +135,7 @@ enum HitKind {
     MoreItem,
     Close,
     CopyRow(usize),
+    DeleteRow(usize),
     FType(usize),
 }
 
@@ -227,6 +228,8 @@ struct Spot {
     more_open: bool,
     /// The pointer is on the clipboard panel's × (see `clip_panel::hover_x`).
     x_hover: bool,
+    /// A copied row was just deleted and the pointer has not left its button.
+    just_deleted: bool,
     headers: Vec<(usize, String)>,
     recents: Arc<Mutex<Vec<(String, String)>>>,
     thumbs: Arc<Mutex<HashMap<String, Bitmap>>>,
@@ -444,10 +447,6 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
 
 pub fn shortcut_label() -> Option<String> {
     crate::shortcuts::active_label(azr_core::shortcuts::Command::Search)
-}
-
-pub fn shutdown() {
-    crate::shortcuts::shutdown();
 }
 
 pub fn toggle() {
@@ -735,6 +734,7 @@ fn create(comp: &Compositor, compact: bool) -> windows_core::Result<Box<Spot>> {
         cell_y: vec![],
         more_open: false,
         x_hover: false,
+        just_deleted: false,
         headers: vec![],
         recents: Arc::new(Mutex::new(vec![])),
         thumbs: Arc::new(Mutex::new(HashMap::new())),
@@ -2654,7 +2654,7 @@ impl Spot {
                 }
                 RKind::Clip => {
                     let meta = clip_meta.as_deref().unwrap_or_default();
-                    clip_panel::draw_row(self, area, &row, meta, (w, ry), fg);
+                    clip_panel::draw_row(self, area, &row, meta, (w, ry, i == self.sel), fg);
                 }
             }
             let tx = 22.0 * d + ic + 14.0 * d;
@@ -2708,20 +2708,7 @@ impl Spot {
                 self.text(area, &label, r.0 + 9.0 * d, icy, cpx, 500, fg, 0.75, cw);
             }
             if matches!(row.kind, RKind::Clip) {
-                let r: Rect = (w - 48.0 * d, icy - 13.0 * d, 26.0 * d, 26.0 * d);
-                self.rect(
-                    area,
-                    r,
-                    13.0 * d,
-                    Color {
-                        A: 30,
-                        R: fg[0],
-                        G: fg[1],
-                        B: fg[2],
-                    },
-                );
-                self.glyph(area, "\u{E8C8}", r.0 + 13.0 * d, icy, 12.0 * d, fg, 0.8);
-                self.hits.push((r, HitKind::CopyRow(i)));
+                clip_panel::row_buttons(self, area, i, (w, icy), fg);
             }
             self.hits.push(((0.0, ry, w, row_h), HitKind::Row(i)));
             y += row_h;
@@ -3425,6 +3412,7 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                     return;
                 }
+                clip_panel::moved(s, x, y);
                 clip_panel::hover_x(s, Some((x, y)));
                 let h = s
                     .hits
@@ -3491,7 +3479,7 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let (x, y) = ((lp.0 as i16) as f32, ((lp.0 >> 16) as i16) as f32);
             let run = with_spot(|s| {
                 s.dismiss_app_menu();
-                let Some(k) = s.hits.iter().find(|(r, _)| hit(*r, x, y)).map(|(_, k)| *k) else {
+                let Some((rect, k)) = s.hits.iter().find(|(r, _)| hit(*r, x, y)).copied() else {
                     return Run::Nothing;
                 };
                 match k {
@@ -3517,6 +3505,7 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         s.select_app_grid(None);
                         Run::Nothing
                     }
+                    HitKind::Row(_) if clip_panel::is_repeat_delete(s, x, rect) => Run::Nothing,
                     HitKind::Row(i) | HitKind::Cell(i) => {
                         s.sel = i;
                         s.take_run()
@@ -3547,6 +3536,10 @@ unsafe extern "system" fn spot_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         s.ftype = if s.ftype == Some(i) { None } else { Some(i) };
                         s.rebuild_rows();
                         s.render();
+                        Run::Nothing
+                    }
+                    HitKind::DeleteRow(i) => {
+                        clip_panel::delete_row(s, i, (x, y));
                         Run::Nothing
                     }
                     HitKind::CopyRow(i) => s

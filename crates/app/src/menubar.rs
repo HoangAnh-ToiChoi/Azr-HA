@@ -89,7 +89,8 @@ struct Bar {
     capsule: SpriteVisual,
     bg: SpriteVisual,
     hair: SpriteVisual,
-    cache: HashMap<String, (CompositionDrawingSurface, i32, i32)>,
+    /// Pictures by content, size and color, so a new look needs no clearing.
+    cache: azr_core::recent_cache::RecentCache<(CompositionDrawingSurface, i32, i32)>,
     /// Time the current draw spent on letters and on uploads, and new texts.
     draw_cost: (std::time::Duration, std::time::Duration, u32),
     left: Vec<Placed>,
@@ -99,6 +100,12 @@ struct Bar {
     menu: Menu,
     open: Option<u32>,
     menu_target: Option<(isize, u32)>,
+    /// The program of `menu_target`, and whether Azr may control it.
+    menu_app: Option<(String, bool)>,
+    /// The window the app name on the bar comes from.
+    named_hwnd: isize,
+    /// When the pointer alone opened the menu that is open.
+    by_pointer: Option<std::time::Instant>,
     hover: Option<u32>,
     tracking: bool,
     wifi: Option<bool>,
@@ -489,7 +496,7 @@ fn create(comp: &Compositor) -> windows_core::Result<Box<Bar>> {
         capsule,
         bg,
         hair,
-        cache: HashMap::new(),
+        cache: Default::default(),
         draw_cost: Default::default(),
         left: vec![],
         right: vec![],
@@ -498,6 +505,9 @@ fn create(comp: &Compositor) -> windows_core::Result<Box<Bar>> {
         menu,
         open: None,
         menu_target: None,
+        menu_app: None,
+        named_hwnd: 0,
+        by_pointer: None,
         hover: None,
         tracking: false,
         wifi: None,
@@ -579,6 +589,9 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
+
+/// More pictures than this and those not on the bar any more go.
+const CACHED_PICTURES: usize = 120;
 
 impl Bar {
     fn fg(&self) -> [u8; 3] {
@@ -733,7 +746,6 @@ impl Bar {
             return;
         }
         if self.update_text_color() {
-            self.cache.clear();
             self.render();
         }
     }
@@ -741,7 +753,6 @@ impl Bar {
     fn apply_look(&mut self) {
         self.update_text_color();
         self.apply_bg();
-        self.cache.clear();
     }
 
     fn check_fullscreen(&mut self) {
@@ -795,6 +806,7 @@ impl Bar {
         let Some(name) = bar_letters::app_name(fg) else {
             return changed;
         };
+        self.named_hwnd = fg;
         if name == self.app {
             return changed;
         }
@@ -1051,9 +1063,6 @@ impl Bar {
         let surf = self.gfx.surface_from_bgra(w, h, &data).ok()?;
         self.draw_cost.1 += t.elapsed();
         self.draw_cost.2 += 1;
-        if self.cache.len() > 120 {
-            self.cache.clear();
-        }
         let v = (surf, w as i32, h as i32);
         self.cache.insert(key, v.clone());
         Some(v)
@@ -1447,6 +1456,7 @@ impl Bar {
         }
         let began = std::time::Instant::now();
         self.draw_cost = Default::default();
+        self.cache.next_round(CACHED_PICTURES);
         if let Ok(k) = self.layer.Children() {
             let _ = k.RemoveAll();
         }
@@ -1865,10 +1875,22 @@ impl Bar {
             } else {
                 fg
             };
-            self.menu_target = enumerate::list(std::process::id())
-                .iter()
-                .find(|w| w.hwnd == hwnd)
-                .map(|w| (w.hwnd, window_pid(w.hwnd)));
+            let wins = enumerate::list(std::process::id());
+            let named = self.named_hwnd;
+            let target = azr_core::app_menu::target(
+                wins.iter().any(|w| w.hwnd == hwnd).then_some(hwnd),
+                named,
+                wins.iter().any(|w| w.hwnd == named)
+                    && !focus::is_minimized(named)
+                    && !azr_platform::wins::park::is_parked(named),
+            );
+            let target = target.and_then(|t| wins.iter().find(|w| w.hwnd == t));
+            self.menu_target = target.map(|w| (w.hwnd, window_pid(w.hwnd)));
+            self.menu_app = target.map(|w| {
+                let theirs = azr_platform::wins::elevation::window_is_elevated(w.hwnd)
+                    && !azr_platform::wins::elevation::current_is_elevated();
+                (w.path.clone(), !theirs)
+            });
         }
         self.tray_context = None;
         if id == TRAY {
@@ -2071,48 +2093,38 @@ impl Bar {
             ],
             APP => {
                 let name = self.app_label();
-                vec![
-                    a(200, &format!("{} {}", prefs::tr("About"), name)),
-                    Item::separator(),
-                    a(201, &format!("{} {}", prefs::tr("Hide"), name)).with_accel("Ctrl+Alt+H"),
-                    a(202, &prefs::tr("Hide Others")),
-                    a(203, &prefs::tr("Show All")),
-                    Item::separator(),
-                    a(204, &format!("{} {}", prefs::tr("Quit"), name)).with_accel("Ctrl+Alt+Q"),
-                ]
+                let mut rows = Vec::new();
+                match &self.menu_app {
+                    None => rows.push(Item::heading(&prefs::tr("No app window on screen"))),
+                    Some((_, controlled)) => {
+                        rows.push(a(200, &format!("{} {}", prefs::tr("About"), name)));
+                        rows.push(Item::separator());
+                        if *controlled {
+                            rows.push(
+                                a(201, &format!("{} {}", prefs::tr("Hide"), name))
+                                    .with_accel("Ctrl+Alt+H"),
+                            );
+                        }
+                        rows.push(a(202, &prefs::tr("Hide Others")));
+                    }
+                }
+                rows.push(a(203, &prefs::tr("Show All")));
+                if self
+                    .menu_app
+                    .as_ref()
+                    .is_some_and(|(_, controlled)| *controlled)
+                {
+                    rows.push(Item::separator());
+                    rows.push(
+                        a(204, &format!("{} {}", prefs::tr("Quit"), name)).with_accel("Ctrl+Alt+Q"),
+                    );
+                }
+                rows
             }
-            M_FILE => vec![
-                a(300, &prefs::tr("New")).with_accel("Ctrl+N"),
-                a(301, &prefs::tr("Open…")).with_accel("Ctrl+O"),
-                Item::separator(),
-                a(302, &prefs::tr("Save")).with_accel("Ctrl+S"),
-                a(303, &prefs::tr("Close Window")).with_accel("Alt+F4"),
-                Item::separator(),
-                a(304, &prefs::tr("Print…")).with_accel("Ctrl+P"),
-            ],
-            M_EDIT => vec![
-                a(400, &prefs::tr("Undo")).with_accel("Ctrl+Z"),
-                a(401, &prefs::tr("Redo")).with_accel("Ctrl+Y"),
-                Item::separator(),
-                a(402, &prefs::tr("Cut")).with_accel("Ctrl+X"),
-                a(403, &prefs::tr("Copy")).with_accel("Ctrl+C"),
-                a(404, &prefs::tr("Paste")).with_accel("Ctrl+V"),
-                a(405, &prefs::tr("Select All")).with_accel("Ctrl+A"),
-                Item::separator(),
-                a(406, &prefs::tr("Find…")).with_accel("Ctrl+F"),
-            ],
-            M_VIEW => vec![
-                a(500, &prefs::tr("Enter Full Screen")).with_accel("F11"),
-                Item::separator(),
-                a(501, &prefs::tr("Zoom In")).with_accel("Ctrl++"),
-                a(502, &prefs::tr("Zoom Out")).with_accel("Ctrl+-"),
-                a(503, &prefs::tr("Actual Size")).with_accel("Ctrl+0"),
-            ],
-            M_WIN => vec![
-                a(600, &prefs::tr("Minimize")),
-                a(601, &prefs::tr("Maximize / Restore")),
-                a(303, &prefs::tr("Close Window")).with_accel("Alt+F4"),
-            ],
+            M_FILE => self.app_rows(&[&[300, 301], &[302, 303], &[304]]),
+            M_EDIT => self.app_rows(&[&[400, 401], &[402, 403, 404, 405], &[406]]),
+            M_VIEW => self.app_rows(&[&[500], &[501, 502, 503]]),
+            M_WIN => self.app_rows(&[&[600, 601, 303]]),
             M_HELP => vec![a(700, &prefs::tr("Azr Help and Feedback"))],
             TRAY => {
                 let mut items = Vec::new();
@@ -2136,6 +2148,39 @@ impl Bar {
             }
             _ => vec![],
         }
+    }
+
+    /// Rows for the app in front, in groups: only what it answers to.
+    fn app_rows(&self, groups: &[&[usize]]) -> Vec<Item> {
+        use azr_core::app_menu::{keys, kind, label, offered};
+        let Some((path, controlled)) = &self.menu_app else {
+            return vec![Item::heading(&prefs::tr("No app window on screen"))];
+        };
+        if !controlled {
+            return vec![Item::heading(&prefs::tr(
+                "This app runs as administrator: Azr cannot control it",
+            ))];
+        }
+        let kind = kind(path);
+        let own_key = azr_core::window_dots::full_by(path) == azr_core::window_dots::FullBy::Key;
+        let full = azr_core::app_menu::offers_full_screen(own_key, prefs::get().window_dots);
+        let mut rows = Vec::new();
+        for group in offered(groups, |id| {
+            matches!(id, 303 | 600 | 601) || (id == 500 && full) || keys(kind, id).is_some()
+        }) {
+            if !rows.is_empty() {
+                rows.push(Item::separator());
+            }
+            for id in group {
+                let accel = match id {
+                    303 => "Alt+F4".to_string(),
+                    500 if own_key => "F11".to_string(),
+                    _ => keys(kind, id).map(label).unwrap_or_default(),
+                };
+                rows.push(Item::action(id, &prefs::tr(command_name(id)), true).with_accel(&accel));
+            }
+        }
+        rows
     }
 
     fn show_tray_context(&mut self, index: usize) {
@@ -2178,10 +2223,14 @@ impl Bar {
 
     fn click(&mut self, id: u32) {
         if Self::has_menu(id) {
-            if self.open == Some(id) {
-                self.close_menu();
-            } else {
+            let since = self
+                .by_pointer
+                .take()
+                .map(|t| t.elapsed().as_millis() as u64);
+            if self.open != Some(id) {
                 self.open_menu(id);
+            } else if azr_core::app_menu::click_closes(since) {
+                self.close_menu();
             }
             return;
         }
@@ -2228,6 +2277,7 @@ impl Bar {
         }
         let tray_context = self.tray_context;
         let target = self.menu_target;
+        let app = self.menu_app.clone();
         self.close_menu();
         if matches!(cmd, TRAY_CONTEXT_OPEN | TRAY_CONTEXT_CLOSE) {
             if let Some(app) = tray_context.and_then(|i| self.tray_list.get(i)) {
@@ -2272,10 +2322,13 @@ impl Bar {
                 }
                 _ => {}
             }
-            let fg = focus::foreground();
-            if fg != hwnd
-                && (window_pid(fg) != std::process::id() || !focus::force_foreground(hwnd))
-            {
+            // The keys go to whoever has the focus: that may be nobody, or
+            // Azr, right after Stage moved windows.
+            if focus::foreground() != hwnd && !focus::force_foreground(hwnd) {
+                log::line(
+                    "menubar",
+                    &format!("command {cmd}: the app did not take the focus"),
+                );
                 return;
             }
         }
@@ -2322,26 +2375,26 @@ impl Bar {
             809 => crate::launchpad::toggle(),
             810 => crate::settings_win::open(&self.comp),
             811 => launch::open("ms-settings:"),
-            200 => crate::settings_win::open(&self.comp),
+            200 => {
+                if let Some((path, _)) = &app {
+                    launch::file_properties(path);
+                }
+            }
             201 => self.hide_app(false),
             202 => self.hide_app(true),
             203 => self.show_all(),
             204 => crate::macshortcuts::quit_foreground_app(),
-            300 => keys::chord(&[keys::CTRL, 0x4E]),
-            301 => keys::chord(&[keys::CTRL, 0x4F]),
-            302 => keys::chord(&[keys::CTRL, 0x53]),
-            304 => keys::chord(&[keys::CTRL, 0x50]),
-            400 => keys::chord(&[keys::CTRL, 0x5A]),
-            401 => keys::chord(&[keys::CTRL, 0x59]),
-            402 => keys::chord(&[keys::CTRL, 0x58]),
-            403 => keys::chord(&[keys::CTRL, 0x43]),
-            404 => keys::chord(&[keys::CTRL, 0x56]),
-            405 => keys::chord(&[keys::CTRL, 0x41]),
-            406 => keys::chord(&[keys::CTRL, 0x46]),
-            500 => keys::chord(&[0x7A]),
-            501 => keys::chord(&[keys::CTRL, 0xBB]),
-            502 => keys::chord(&[keys::CTRL, 0xBD]),
-            503 => keys::chord(&[keys::CTRL, 0x30]),
+            500 => {
+                if let Some((hwnd, _)) = target {
+                    crate::window_dots::menu_full_screen(hwnd);
+                }
+            }
+            300..=599 => {
+                let kind = azr_core::app_menu::kind(app.as_ref().map_or("", |a| &a.0));
+                if let Some(chord) = azr_core::app_menu::keys(kind, cmd) {
+                    keys::chord(chord);
+                }
+            }
             700 => launch::open("https://github.com/HoangAnh-ToiChoi/Azr-HA/issues"),
             _ => {}
         }
@@ -2376,6 +2429,30 @@ impl Bar {
                 }
             }
         }
+    }
+}
+
+/// The English name of a command for the app in front.
+fn command_name(id: usize) -> &'static str {
+    match id {
+        300 => "New",
+        301 => "Open…",
+        302 => "Save",
+        303 => "Close Window",
+        304 => "Print…",
+        400 => "Undo",
+        401 => "Redo",
+        402 => "Cut",
+        403 => "Copy",
+        404 => "Paste",
+        405 => "Select All",
+        406 => "Find…",
+        500 => "Enter Full Screen",
+        501 => "Zoom In",
+        502 => "Zoom Out",
+        503 => "Actual Size",
+        600 => "Minimize",
+        _ => "Maximize / Restore",
     }
 }
 
@@ -2575,6 +2652,7 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if let (Some(open), Some(hover)) = (b.open, b.hover) {
                     if open != hover && Bar::has_menu(hover) {
                         b.open_menu(hover);
+                        b.by_pointer = Some(std::time::Instant::now());
                     }
                 }
             });
@@ -2644,6 +2722,12 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let wifi_visibility_changed = b.wifi.is_some() != s.wifi.is_some();
                 b.wifi = s.wifi;
                 b.bt = s.bluetooth;
+                if s.wifi == Some(false) {
+                    b.wifi_bars = None;
+                } else {
+                    // Just switched on: do not wait for the next reading.
+                    let _ = PostMessageW(Some(hwnd), WM_TIMER, WPARAM(T_SIG), LPARAM(0));
+                }
                 if wifi_visibility_changed {
                     b.relayout();
                 }
@@ -2686,6 +2770,12 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let bars = SIG_BARS.load(Ordering::Relaxed);
             let v = (bars != 255).then_some(bars);
             with_bar(|b| {
+                // The switch is said to be off, yet the PC is connected: ask again.
+                if azr_core::logo::radio_on(b.wifi, v) != b.wifi {
+                    if let Some(r) = &b.radios {
+                        let _ = r.commands.send(radio::Cmd::Refresh);
+                    }
+                }
                 if v != b.wifi_bars {
                     b.wifi_bars = v;
                     b.render();

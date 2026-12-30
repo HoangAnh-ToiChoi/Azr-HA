@@ -32,6 +32,8 @@ pub struct Item {
     pub title: bool,
     pub lead: Option<(azr_core::symbols::Sym, bool)>,
     pub trail: Vec<azr_core::symbols::Sym>,
+    /// What a click on the sign at the end of the row does instead.
+    pub end_button: Option<usize>,
     pub keep_open: bool,
 }
 
@@ -51,6 +53,7 @@ impl Item {
             title: false,
             lead: None,
             trail: Vec::new(),
+            end_button: None,
             keep_open: false,
         }
     }
@@ -80,6 +83,11 @@ impl Item {
     }
     pub fn with_trail(mut self, s: Vec<azr_core::symbols::Sym>) -> Item {
         self.trail = s;
+        self
+    }
+    pub fn with_end_button(mut self, s: azr_core::symbols::Sym, id: usize) -> Item {
+        self.trail = vec![s];
+        self.end_button = Some(id);
         self
     }
     pub fn keep_open(mut self) -> Item {
@@ -289,11 +297,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let picked = LIVE.with(|c| {
                 c.borrow().get(&key).and_then(|live| {
                     row_at(live, x, y).and_then(|i| {
-                        let item = &live.rows[i].2;
+                        let (_, height, item) = &live.rows[i];
+                        // As wide as the row is high: easier to hit than the sign.
+                        let at_end = x >= live.size.0 - live.pad - height;
                         let id = if m == WM_RBUTTONUP {
                             item.right_action?
                         } else {
-                            item.id
+                            item.end_button.filter(|_| at_end).unwrap_or(item.id)
                         };
                         Some((live.target, id, item.keep_open || live.owner_hides))
                     })

@@ -1,6 +1,6 @@
 # Stage riêng từng màn hình
 
-Ngày: 20/12/2026 · Trạng thái: **chờ sếp duyệt** · Chưa sửa code.
+Ngày: 20/12/2026 · Trạng thái: **sếp duyệt 30/12/2026** · Đã viết code, chưa thử trên hai màn thật.
 
 ## 1. Người dùng thấy gì
 
@@ -65,3 +65,9 @@ Mỗi lần focus tra thêm `MonitorFromWindow` cho vài cửa sổ (micro giây
 ## 3. Sếp chốt
 - **Q1.** App có cửa sổ ở cả hai màn (Chrome mở 2 cửa sổ, mỗi màn một cái): sếp mở app khác ở màn 1 thì Chrome có bị cất không? Ghost đề xuất: **chỉ cất cửa sổ Chrome ở màn 1** nếu "Thu nhỏ từng cửa sổ" đang bật. Tắt thì Chrome ở yên (để không kéo mất cửa sổ ở màn 2).
 - **Q2.** Hàng phải chỉ ở màn chính (như bây giờ), hay mỗi màn một hàng? Ghost đề xuất: **chỉ màn chính**, làm mỗi màn một hàng là việc lớn hơn nhiều.
+
+## 4. Khi làm (30/12/2026)
+- Q1, Q2 theo đề xuất ở trên.
+- Luật nằm ở `crates/core/src/stage_screens.rs`: tạm nhấc app màn khác ra khỏi `current`, chạy luật cũ, rồi đặt lại (thay cho `focus_on_screen`).
+- Thêm so với bản đầu: **thu nhỏ** và **bấm nền desktop** cũng chỉ dọn màn đang thao tác. Luật cũ cất cả nhóm trên mọi màn.
+- Màn của app trong hàng phải là màn nó sẽ quay về (`Parked.rect`). Bấm nền desktop thì lấy màn có con trỏ.
