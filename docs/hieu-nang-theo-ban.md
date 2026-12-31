@@ -66,3 +66,10 @@ Bản mới tệ hơn bản trước: tìm gốc (dòng `stall`/`span` trong log
 | 2026-12-30 20:02 | Menu: bam sang menu khac khong tat, co duong thoat toan man hinh | 74.6 MB (đỉnh 74.6) | 0.11 % | 0 lần, lâu nhất 0 ms | menubar.render 369, menubar.shadow 202, menubar.items 165 | 2 phút |
 | 2026-12-30 20:28 | The dong giu 1 khung dem, Explorer F11 khong con la game | 34.7 MB (đỉnh 34.8) | 0.14 % | 0 lần, lâu nhất 0 ms | menubar.render 236, observe_now 194, apply 192 | 2 phút |
 | 2026-12-30 20:55 | Ghi log Caps Lock trong game | 73.1 MB (đỉnh 73.1) | 0.14 % | 0 lần, lâu nhất 0 ms | menubar.render 246, menubar.shadow 170, observe_now 167 | 2 phút |
+| 2026-12-31 01:53 | Dock thu mo muot, bam anh xem truoc | 75.9 MB (đỉnh 75.9) | 0.27 % | 4 lần, lâu nhất 37 ms | menubar.render 371, observe_now 253, apply 249 | 3 phút |
+| 2026-12-31 02:18 | Doi chung ban 02:06, Riot dang mo | 66.7 MB (đỉnh 76.7) | 0.39 % | 0 lần, lâu nhất 0 ms | menubar.render 400, menubar.shadow 262, rebuild 213 | 1 phút |
+| 2026-12-31 02:24 | App cu di truoc, Lien Minh giu nut goc | 74.1 MB (đỉnh 74.2) | 0.46 % | 3 lần, lâu nhất 33 ms | menubar.render 399, menubar.shadow 261, rebuild 214 | 3 phút |
+| 2026-12-31 13:52 | Het treo vi game, tra cua so ve cho, Alt+Tab hien ngay | 74.2 MB (đỉnh 93.6) | 0.45 % | 1 lần, lâu nhất 25 ms | menubar.render 284, menubar.shadow 197, observe_now 194 | 1 phút |
+| 2026-12-31 14:13 | Tab vao lai game, cua so khong vo sau game | 29.0 MB (đỉnh 54.0) | 0.25 % | 1 lần, lâu nhất 140 ms | menubar.render 98, menubar.shadow 69, dock.rebuild 46 | 1 phút |
+| 2026-12-31 15:25 | bang Alt+Tab trong tran | 30.8 MB (đỉnh 32.0) | 0.26 % | 0 lần, lâu nhất 0 ms | menubar.render 239, menubar.shadow 175, menubar.items 62 | 1 phút |
+| 2026-12-31 15:37 | het treo khi liet ke cua so | 67.3 MB (đỉnh 67.5) | 0.29 % | 0 lần, lâu nhất 0 ms | menubar.render 250, menubar.shadow 171, observe_now 156 | 1 phút |

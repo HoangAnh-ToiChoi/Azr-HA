@@ -14,6 +14,11 @@ pub fn marker() -> PathBuf {
     config_dir().join("taskbar_hidden.flag")
 }
 
+/// Where windows live, left for the process that waits while a game runs.
+pub fn window_homes() -> PathBuf {
+    config_dir().join("window_homes.txt")
+}
+
 pub fn log() -> PathBuf {
     config_dir().join("Azr.log")
 }

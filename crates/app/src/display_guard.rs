@@ -27,6 +27,11 @@ pub fn arrived_pid() -> u32 {
     ARRIVED_PID.load(Ordering::Relaxed)
 }
 
+/// A game known from before this run.
+pub fn remember_game(pid: u32) {
+    ARRIVED_PID.store(pid, Ordering::Relaxed);
+}
+
 fn arrival() -> Arrival {
     ARRIVAL
         .lock()

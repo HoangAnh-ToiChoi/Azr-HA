@@ -4,7 +4,8 @@
 
 use crate::{motion, prefs};
 use azr_core::winrect::{
-    hold_over_leaving, swap_schedule, swap_total_ms, Flight, Leg, COVER_HOLD_MS,
+    hold_over_leaving, quick_leave_ms, room_lead_ms, swap_schedule, swap_total_ms, Flight, Leg,
+    COVER_HOLD_MS, QUICK_HOLD_MS,
 };
 use azr_platform::wins::transitions;
 use windows::core::{Interface, HSTRING};
@@ -16,7 +17,17 @@ use windows_numerics::Vector3;
 
 /// Timing of the `n` slides of a swap; the last one is the arriving app when
 /// `arriving` (the others are leaving apps).
-pub(super) fn flights(n: usize, arriving: bool) -> Vec<Flight> {
+pub(super) fn flights(n: usize, arriving: bool, quick: bool) -> Vec<Flight> {
+    if quick && !arriving {
+        let duration_ms = quick_leave_ms(motion::stage_ms(motion::STAGE_SWAP_MS));
+        return vec![
+            Flight {
+                delay_ms: if duration_ms > 0 { QUICK_HOLD_MS } else { 0 },
+                duration_ms,
+            };
+            n
+        ];
+    }
     let legs: Vec<Leg> = (0..n)
         .map(|i| {
             if arriving && i + 1 == n {
@@ -35,8 +46,13 @@ pub(super) fn flights(n: usize, arriving: bool) -> Vec<Flight> {
 }
 
 /// Time until the whole swap (`n` slides) has landed.
-pub(super) fn total_ms(n: usize, arriving: bool) -> u32 {
-    swap_total_ms(&flights(n, arriving))
+pub(super) fn total_ms(n: usize, arriving: bool, quick: bool) -> u32 {
+    swap_total_ms(&flights(n, arriving, quick))
+}
+
+/// How long a window growing out of the Dock waits for the leaving app.
+pub(super) fn room_lead() -> u32 {
+    room_lead_ms(motion::stage_ms(motion::STAGE_SWAP_MS))
 }
 
 fn ts(ms: u32) -> TimeSpan {

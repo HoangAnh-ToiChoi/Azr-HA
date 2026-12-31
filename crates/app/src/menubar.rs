@@ -2413,9 +2413,7 @@ impl Bar {
         for w in &wins {
             let same = w.path.to_lowercase() == cur;
             if same != others && !focus::is_minimized(w.hwnd) {
-                unsafe {
-                    let _ = ShowWindow(HWND(w.hwnd as *mut _), SW_MINIMIZE);
-                }
+                focus::ask_show(HWND(w.hwnd as *mut _), SW_MINIMIZE);
                 self.hidden.push(w.hwnd);
             }
         }
@@ -2424,9 +2422,7 @@ impl Bar {
     fn show_all(&mut self) {
         for h in std::mem::take(&mut self.hidden) {
             if focus::is_alive(h) && focus::is_minimized(h) {
-                unsafe {
-                    let _ = ShowWindow(HWND(h as *mut _), SW_SHOWNOACTIVATE);
-                }
+                focus::ask_show(HWND(h as *mut _), SW_SHOWNOACTIVATE);
             }
         }
     }

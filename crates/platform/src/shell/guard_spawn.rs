@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -17,31 +18,37 @@ pub fn spawn_once(guard_exe: &Path, parent_pid: u32, marker: &Path) -> std::io::
     if *started {
         return Ok(());
     }
-    let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
     let embedded = !guard_exe.is_file();
     let executable = if embedded {
         std::env::current_exe()?
     } else {
         guard_exe.to_owned()
     };
-    let run = |flags: u32| {
-        let mut command = Command::new(&executable);
-        if embedded {
-            command.arg("--taskbar-guard");
-        }
-        command
-            .arg(parent_pid.to_string())
-            .arg(marker)
-            .creation_flags(flags)
-            .spawn()
-    };
-    run(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|e| {
-        crate::log::line(
-            "guard",
-            &format!("breakaway from job refused ({e}); guard stays in Azr's job"),
-        );
-        run(base)
-    })?;
+    let (pid, marker) = (parent_pid.to_string(), marker.as_os_str());
+    let mut args: Vec<&OsStr> = vec![pid.as_ref(), marker];
+    if embedded {
+        args.insert(0, "--taskbar-guard".as_ref());
+    }
+    spawn_detached(&executable, &args)?;
     *started = true;
     Ok(())
+}
+
+/// Starts a process that outlives Azr, also when Azr runs in a job that takes
+/// its processes along.
+pub fn spawn_detached(executable: &Path, args: &[&OsStr]) -> std::io::Result<()> {
+    let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+    let run = |flags: u32| {
+        let mut command = Command::new(executable);
+        command.args(args).creation_flags(flags).spawn()
+    };
+    run(base | CREATE_BREAKAWAY_FROM_JOB)
+        .or_else(|e| {
+            crate::log::line(
+                "guard",
+                &format!("breakaway from job refused ({e}); it stays in Azr's job"),
+            );
+            run(base)
+        })
+        .map(|_| ())
 }

@@ -46,6 +46,12 @@ const WM_SHOT_READY: u32 = WM_APP + 114;
 const WM_MIN: u32 = WM_APP + 115;
 const WM_PARKED: u32 = WM_APP + 116;
 const WM_FRONT: u32 = WM_APP + 117;
+/// Take the focus back from a queued window ([`St::give_focus_back`]).
+const WM_GIVE_BACK: u32 = WM_APP + 119;
+/// Start the flight laid out by [`St::queue_fly`].
+const WM_FLY: u32 = WM_APP + 120;
+/// A window is growing out of its Dock icon (hwnd in wparam).
+const WM_MAKE_ROOM: u32 = WM_APP + 121;
 const WM_CBT_MINIMIZE: u32 = WM_APP + 118;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const T_FG: usize = 1;
@@ -145,6 +151,17 @@ struct StripUi {
     /// targets yet. Ignore clicks until the queue settles rather than replaying
     /// stale coordinates against a different app.
     reflow_until: Option<std::time::Instant>,
+}
+
+/// A flight laid out but not started: laying the queue out and starting the
+/// flight in one message froze Azr for 27-29 ms.
+struct FlyNext {
+    items: Vec<(Bitmap, Rect, Rect)>,
+    show: Vec<String>,
+    activate: isize,
+    spare: Option<Popup>,
+    /// Only making room for a window from the Dock (`quick_leave_ms`).
+    quick: bool,
 }
 
 struct Fly {
@@ -259,8 +276,18 @@ struct St {
     icon_pending: std::collections::HashSet<String>,
     strip: Option<StripUi>,
     edge: Option<crate::strip::Strip>,
+    /// The window (and screen edge) of an emptied queue, hidden, for the next
+    /// card: making and destroying them froze Azr as cards came and went.
+    spare_strip: Option<(StripUi, Option<crate::strip::Strip>)>,
     fly: Option<Fly>,
+    fly_next: Option<FlyNext>,
+    /// The apps that last made room for a window from the Dock.
+    room_left: Vec<String>,
+    /// The next flight only makes room for a window from the Dock.
+    quick_leave: bool,
     dying: Option<Popup>,
+    /// The emptied, hidden window of the last flight, for the next one.
+    spare_fly: Option<Popup>,
     /// The departing fly image stays visible until the restored HWND is
     /// foregrounded, so Stage does not expose the desktop during the handoff.
     front_pending: Option<isize>,
@@ -443,6 +470,11 @@ pub fn init(comp: &Compositor) -> windows_core::Result<()> {
                 icons: HashMap::new(),
                 icon_pending: std::collections::HashSet::new(),
                 strip: None,
+                spare_strip: None,
+                spare_fly: None,
+                fly_next: None,
+                quick_leave: false,
+                room_left: Vec::new(),
                 edge: None,
                 fly: None,
                 repark_tried: Vec::new(),
@@ -594,9 +626,8 @@ pub fn is_active() -> bool {
 pub fn is_sliding(path: &str) -> bool {
     let app = key_of(path);
     with(|s| {
-        s.fly
-            .as_ref()
-            .is_some_and(|f| f.show.iter().any(|k| app_of(k) == app))
+        s.fly_show()
+            .is_some_and(|show| show.iter().any(|k| app_of(k) == app))
     })
     .unwrap_or(false)
 }
@@ -667,6 +698,55 @@ fn dock_minimize_age_ms() -> Option<u64> {
 fn disturbance_age_ms() -> Option<u64> {
     let at = DISTURBED_AT.load(std::sync::atomic::Ordering::Relaxed);
     (at != 0).then(|| tick_ms().saturating_sub(at))
+}
+
+/// A window is growing out of its Dock icon: the app on screen leaves for the
+/// queue now, not once that window is there. Posted, so the click stays short.
+/// Returns how long the window waits before it grows: 0 = nobody leaves.
+pub fn make_room(hwnd: isize) -> u32 {
+    note_intent(hwnd);
+    with(|s| {
+        if s.room_card(hwnd).is_none() {
+            return 0;
+        }
+        let (ctl, window) = (s.ctl, WPARAM(hwnd as usize));
+        let sent = unsafe { PostMessageW(Some(ctl), WM_MAKE_ROOM, window, LPARAM(0)) };
+        if sent.is_ok() && s.model.current.len() >= s.model.screen_apps.max(1) {
+            fx_flight::room_lead()
+        } else {
+            0
+        }
+    })
+    .unwrap_or(0)
+}
+
+/// The window others made room for never showed up.
+pub fn room_unused() {
+    with(|s| {
+        let left = std::mem::take(&mut s.room_left);
+        if let Some(app) = rules::room_unused(&s.model, &left).filter(|_| s.active) {
+            log::line("stage", &format!("nobody came, back to {app}"));
+            s.focus_app(app, 0);
+        }
+    });
+}
+
+/// Click on one window's picture in the Dock: when it waits in the queue its
+/// card flies out. False: not in the queue, bring it up the plain way.
+pub fn bring_window(hwnd: isize) -> bool {
+    with(|s| {
+        if !s.active {
+            return false;
+        }
+        let parked = s.parked.iter().map(|(p, card)| (p.hwnd, card.as_str()));
+        let Some(card) = rules::card_of_window(&s.model.strip, parked, hwnd).map(str::to_owned)
+        else {
+            return false;
+        };
+        log::line("stage", &format!("bring window {hwnd} of {card}"));
+        s.focus_app(&card, hwnd)
+    })
+    .unwrap_or(false)
 }
 
 pub fn bring_app(path: &str) {
@@ -887,7 +967,7 @@ impl St {
         if self.gfx.is_none() {
             self.gfx = Gfx::shared(&self.comp).ok();
         }
-        // The `rebuild` that follows drops the strip again when no card waits.
+        // The `rebuild` that follows keeps it hidden when no card waits.
         self.ensure_strip();
         let px = (TITLE_PX * self.dpi()) as i32;
         winops::send(self.ctl.0 as isize, winops::Op::Warm(px));
@@ -954,7 +1034,13 @@ impl St {
         self.finish_fly();
         self.hold.clear();
         self.kill_dying();
-        for (p, _) in self.parked.drain(..) {
+        for (p, app) in self.parked.drain(..) {
+            if crate::fullscreen::gamemode::active() && !p.maximized {
+                crate::window_home::home_is(p.hwnd, p.rect);
+            }
+            if crate::game_windows::fold_parked(&p, &app) {
+                continue;
+            }
             park::unpark(&p);
         }
         if crate::fullscreen::gamemode::active() {
@@ -988,7 +1074,113 @@ impl St {
         ));
     }
 
+    /// No card waits any more: the queue leaves the screen now, its window is
+    /// kept for the next card, and what it held goes one step at a time
+    /// (`rules::queue_release`).
+    fn empty_strip(&mut self) {
+        let Some(mut strip) = self.strip.take() else {
+            return;
+        };
+        strip.popup.hide();
+        if let Ok(k) = strip.popup.content.Children() {
+            let _ = k.RemoveAll();
+        }
+        strip.slots.clear();
+        let edge = self.edge.take();
+        if let Some(edge) = &edge {
+            edge.set_visible(false);
+        }
+        self.spare_strip = Some((strip, edge));
+        // No edge left to report the mouse leaving.
+        self.peek = false;
+        self.live_gfx_opening = None;
+        self.live_opening = None;
+        self.live_grace = true;
+        unsafe {
+            let _ = KillTimer(Some(self.ctl), T_HIDE);
+            let _ = KillTimer(Some(self.ctl), T_LIVE);
+            SetTimer(
+                Some(self.ctl),
+                T_LIVE_GRACE,
+                rules::QUEUE_RELEASE_STEP_MS,
+                None,
+            );
+        }
+    }
+
+    /// The window kept by [`Self::empty_strip`], as good as new.
+    fn reuse_strip(&mut self) -> bool {
+        let Some((mut strip, edge)) = self.spare_strip.take() else {
+            return false;
+        };
+        let now = unsafe { GetDpiForWindow(strip.popup.hwnd) }.max(96) as f32 / 96.0;
+        if !rules::keeps_queue_window(strip.dpi, now) {
+            let h = strip.popup.hwnd;
+            drop(strip);
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+            return false;
+        }
+        // It may have slid out of view before it emptied.
+        let content = &strip.popup.content;
+        if let Ok(o) =
+            windows_core::Interface::cast::<windows::UI::Composition::CompositionObject>(content)
+        {
+            let _ = o.StopAnimation(&windows_core::HSTRING::from("Offset"));
+        }
+        let _ = content.SetOffset(Vector3::default());
+        strip.shown = true;
+        strip.hover = None;
+        strip.tracking = false;
+        strip.reflow_until = None;
+        // On top again, as a new window would be.
+        strip.popup.raise();
+        self.strip = Some(strip);
+        self.edge = edge;
+        if !self.live.is_empty() {
+            // Live pictures not given back yet carry on.
+            self.live_quiet = 0;
+            unsafe {
+                SetTimer(Some(self.ctl), T_LIVE, rules::live_poll_ms(false, 0), None);
+            }
+        }
+        true
+    }
+
+    /// Hides and empties the window of a finished flight and keeps it.
+    fn shelve_fly(&mut self, old: Popup) {
+        let _ = old.root().SetOpacity(0.0);
+        old.hide();
+        if let Ok(k) = old.content.Children() {
+            let _ = k.RemoveAll();
+        }
+        if self.spare_fly.is_none() {
+            self.spare_fly = Some(old);
+            return;
+        }
+        let h = old.hwnd;
+        drop(old);
+        unsafe {
+            let _ = DestroyWindow(h);
+        }
+    }
+
     fn destroy_strip(&mut self) {
+        if let Some((old, _edge)) = self.spare_strip.take() {
+            let h = old.popup.hwnd;
+            drop(old);
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+        }
+        if let Some(old) = self.spare_fly.take() {
+            let h = old.hwnd;
+            drop(old);
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+        }
         // Remove the no-longer-needed desktop surface before releasing capture
         // sessions and GPU objects; their final COM releases can take a frame.
         if let Some(strip) = &self.strip {
@@ -1188,7 +1380,7 @@ impl St {
             self.shots.remove(&app);
         }
         self.save();
-        if self.fly.is_some() {
+        if self.flying() {
             // Keep the current cards stable through the active handoff. The
             // rebuilt strip is applied as soon as the flight finishes.
             self.shot_rebuild_pending = true;
@@ -1243,7 +1435,8 @@ impl St {
         }
     }
 
-    fn focus_app(&mut self, app: &str, _from: isize) -> bool {
+    /// `window`: the one of its windows to put in front, 0 = the first.
+    fn focus_app(&mut self, app: &str, window: isize) -> bool {
         let _span = crate::stall::Span::new("focus_app");
         if paused() {
             return false;
@@ -1256,8 +1449,10 @@ impl St {
         let target = self
             .parked
             .iter()
-            .find(|(_, a)| a == app)
+            .filter(|(_, a)| a == app)
             .map(|(p, _)| p.hwnd)
+            .rev()
+            .max_by_key(|&h| h == window)
             .or_else(|| {
                 let split = self.model.split_windows();
                 wins.iter()
@@ -1438,7 +1633,7 @@ impl St {
         if items.is_empty() {
             self.reveal_hold();
         } else {
-            self.start_fly(
+            self.queue_fly(
                 items,
                 if fly_in { ch.show.clone() } else { vec![] },
                 activate,
@@ -1485,24 +1680,96 @@ impl St {
         self.save();
     }
 
-    fn start_fly(&mut self, items: Vec<(Bitmap, Rect, Rect)>, show: Vec<String>, activate: isize) {
-        let _span = crate::stall::Span::new("start_fly");
+    /// A card is flying, or takes off with the next message.
+    fn flying(&self) -> bool {
+        self.fly.is_some() || self.fly_next.is_some()
+    }
+
+    /// The apps the current (or next) flight brings on screen.
+    fn fly_show(&self) -> Option<&[String]> {
+        let next = self.fly_next.as_ref().map(|f| f.show.as_slice());
+        self.fly.as_ref().map(|f| f.show.as_slice()).or(next)
+    }
+
+    fn queue_fly(&mut self, items: Vec<(Bitmap, Rect, Rect)>, show: Vec<String>, activate: isize) {
         // A new flight supersedes any incomplete foreground handoff. Reuse the
         // old popup only after hiding and clearing it, or two full-screen
         // composition windows can overlap and leave a dark surface behind.
         self.front_pending = None;
+        if self.gfx.is_none() {
+            self.gfx = Gfx::shared(&self.comp).ok();
+        }
+        // Taken before `kill_dying` shelves the previous one: that window may
+        // still show its last picture for a frame.
+        let mut spare = match self.gfx {
+            Some(_) => self.spare_fly.take(),
+            None => None,
+        };
         self.kill_dying();
         unsafe {
             let _ = KillTimer(Some(self.ctl), T_FLYPRE);
         }
-        let comp = self.comp.clone();
-        if self.gfx.is_none() {
-            self.gfx = Gfx::shared(&comp).ok();
+        self.fly_next = Some(FlyNext {
+            items,
+            show,
+            activate,
+            spare: spare.take(),
+            quick: std::mem::take(&mut self.quick_leave),
+        });
+        unsafe {
+            // Should the message get lost, the cards must not stay hidden.
+            SetTimer(Some(self.ctl), T_FLY, 600, None);
         }
+        if unsafe { PostMessageW(Some(self.ctl), WM_FLY, WPARAM(0), LPARAM(0)) }.is_err() {
+            self.skip_next_fly();
+        }
+    }
+
+    /// The flight laid out never takes off: straight to where it would land.
+    fn skip_next_fly(&mut self) {
+        let Some(next) = self.fly_next.take() else {
+            return;
+        };
+        if let Some(spare) = next.spare {
+            self.shelve_fly(spare);
+        }
+        self.reveal_hold();
+        self.unpark_apps(&next.show);
+        if next.activate != 0 {
+            self.front_pending = Some(next.activate);
+            winops::send(self.ctl.0 as isize, winops::Op::Front(next.activate));
+        }
+        self.after_no_fly(next.activate);
+    }
+
+    /// A flight that never took off: what waited for its end (minimizes, a
+    /// queue to lay out again) goes on all the same.
+    fn after_no_fly(&self, activate: isize) {
+        let after = if activate == 0 { 180 } else { 1500 };
+        unsafe {
+            SetTimer(Some(self.ctl), T_FLY, 30, None);
+            SetTimer(Some(self.ctl), T_FLYEND, after, None);
+        }
+    }
+
+    fn start_fly(&mut self, next: FlyNext) {
+        let _span = crate::stall::Span::new("start_fly");
+        if self.gfx.is_none() {
+            self.fly_next = Some(next);
+            return self.skip_next_fly();
+        }
+        let FlyNext {
+            items,
+            show,
+            activate,
+            mut spare,
+            quick,
+        } = next;
+        let comp = self.comp.clone();
         let Some(gfx) = self.gfx.as_ref() else { return };
         let (sw, sh) = azr_platform::sys::screen_size();
-        let flights = fx_flight::flights(items.len(), !show.is_empty());
-        let total = fx_flight::total_ms(items.len(), !show.is_empty());
+        let flights = fx_flight::flights(items.len(), !show.is_empty(), quick);
+        let total = fx_flight::total_ms(items.len(), !show.is_empty(), quick);
         // The queue already holds these pictures on the GPU: reuse them.
         let cached: Vec<Option<windows::UI::Composition::CompositionDrawingSurface>> = items
             .iter()
@@ -1514,15 +1781,23 @@ impl St {
                     .map(|(_, s)| s.clone())
             })
             .collect();
-        let go = || -> windows_core::Result<Popup> {
+        let mut go = || -> windows_core::Result<Popup> {
             let window = crate::stall::Span::new("fly.window");
-            let mut popup = Popup::new(
-                &comp,
-                w!("AzrStageFly"),
-                Some(fly_proc),
-                WS_EX_TRANSPARENT,
-                azr_ui::glass::GlassParams::dark((10.0, 10.0), 0.0),
-            )?;
+            let mut popup = match spare.take() {
+                Some(kept) => {
+                    kept.root().SetOpacity(1.0)?;
+                    // On top again, as a new window would be.
+                    kept.raise();
+                    kept
+                }
+                None => Popup::new(
+                    &comp,
+                    w!("AzrStageFly"),
+                    Some(fly_proc),
+                    WS_EX_TRANSPARENT,
+                    azr_ui::glass::GlassParams::dark((10.0, 10.0), 0.0),
+                )?,
+            };
             popup.set_rect(0, 0, sw, sh)?;
             popup.panel.set_rect(0.0, 0.0, 0.0, 0.0)?;
             popup.content.SetTransformMatrix(perspective(
@@ -1631,6 +1906,7 @@ impl St {
                 if activate != 0 {
                     winops::send(self.ctl.0 as isize, winops::Op::Front(activate));
                 }
+                self.after_no_fly(activate);
             }
         }
     }
@@ -1641,6 +1917,7 @@ impl St {
             let _ = KillTimer(Some(self.ctl), T_FLY);
             let _ = KillTimer(Some(self.ctl), T_FLYPRE);
         }
+        self.skip_next_fly();
         if let Some(f) = self.fly.take() {
             log::line("fly", &format!("end {}ms", f.started.elapsed().as_millis()));
             self.fly_landed = Some(std::time::Instant::now());
@@ -1656,11 +1933,7 @@ impl St {
                 winops::send(self.ctl.0 as isize, winops::Op::Front(f.activate));
             }
             if let Some(old) = self.dying.take() {
-                let h = old.hwnd;
-                drop(old);
-                unsafe {
-                    let _ = DestroyWindow(h);
-                }
+                self.shelve_fly(old);
             }
             // Keep the final fly frame over the desktop until the real window
             // has been restored and foregrounded. The worker may need a few
@@ -1706,16 +1979,7 @@ impl St {
             let _ = KillTimer(Some(self.ctl), T_FLYEND);
         }
         if let Some(old) = self.dying.take() {
-            let _ = old.root().SetOpacity(0.0);
-            old.hide();
-            if let Ok(k) = old.content.Children() {
-                let _ = k.RemoveAll();
-            }
-            let h = old.hwnd;
-            drop(old);
-            unsafe {
-                let _ = DestroyWindow(h);
-            }
+            self.shelve_fly(old);
         }
         self.front_pending = None;
     }
@@ -1773,7 +2037,7 @@ impl St {
 
     fn ensure_strip(&mut self) -> bool {
         let _span = crate::stall::Span::new("ensure_strip");
-        if self.strip.is_some() {
+        if self.strip.is_some() || self.reuse_strip() {
             return true;
         }
         let mut look = prefs::look(prefs::Role::Dark);
@@ -1815,7 +2079,7 @@ impl St {
         self.model.set_screen_apps(screen_apps);
         let groups = self.model.strip.clone();
         if groups.is_empty() {
-            self.destroy_strip();
+            self.empty_strip();
             return;
         }
         drop(prep);
@@ -2247,7 +2511,7 @@ impl St {
                 .is_some_and(|until| until > std::time::Instant::now())
         });
         let landed_ms = self.fly_landed.map(|t| t.elapsed().as_millis() as u64);
-        if !rules::live_may_start(self.fly.is_some(), landed_ms)
+        if !rules::live_may_start(self.flying(), landed_ms)
             || self.front_pending.is_some()
             || reflowing
         {
@@ -2441,6 +2705,11 @@ impl St {
         self.release_live_captures();
         self.live_gfx_opening = None;
         self.live_gfx = None;
+        if self.strip.is_none() {
+            // An emptied queue draws nothing: its textures go too.
+            self.shot_surf.clear();
+            self.title_surf.clear();
+        }
     }
 
     fn activate_strip_at(&mut self, x: f32, y: f32, shift: bool) {
@@ -2538,7 +2807,7 @@ impl St {
                 .reflow_until
                 .is_some_and(|until| until > std::time::Instant::now())
         });
-        if self.fly.is_some()
+        if self.flying()
             || self.front_pending.is_some()
             || reflowing
             || !self.min.pending.is_empty()
@@ -2620,7 +2889,7 @@ impl St {
         }
         // A card is flying: the strip stays put; the overlap is checked again
         // when the card has landed (finish_fly).
-        if self.fly.is_some() {
+        if self.flying() {
             return;
         }
         let Some(strip) = self.strip.as_ref() else {
@@ -2761,7 +3030,7 @@ impl St {
                 // until the app is restored from the queue.
                 if self.model.strip.iter().any(|group| group.contains(&app)) {
                     self.shots.insert(app.clone(), bitmap);
-                    if self.fly.is_some() {
+                    if self.flying() {
                         self.shot_rebuild_pending = true;
                     } else {
                         need_rebuild = true;
@@ -2783,7 +3052,7 @@ impl St {
                 })
                 .unwrap_or(false);
             let mut done = false;
-            if same_shape && self.strip.is_some() && self.fly.is_none() {
+            if same_shape && self.strip.is_some() && !self.flying() {
                 let Some(gfx) = self.gfx.as_ref() else {
                     self.shots.insert(app, bitmap);
                     need_rebuild = true;
@@ -2804,7 +3073,7 @@ impl St {
                 }
             }
             if !done && self.model.strip.iter().any(|g| g.iter().any(|a| a == &app)) {
-                if self.fly.is_some() {
+                if self.flying() {
                     self.shot_rebuild_pending = true;
                 } else {
                     need_rebuild = true;
@@ -2812,6 +3081,7 @@ impl St {
             }
             self.shots.insert(app, bitmap);
         }
+        let flying = self.flying();
         let (model, failed) = (&self.model, &mut self.shot_failed);
         let shots = &self.shots;
         failed.retain(|app, _| {
@@ -2823,7 +3093,7 @@ impl St {
             !rules::shoot_again(failed.map(|(n, at)| (*n, at.elapsed().as_millis() as u64)))
         };
         let retry = failed.keys().any(|app| !waits(app));
-        if (queue || retry) && self.fly.is_none() {
+        if (queue || retry) && !flying {
             let wins = stage_windows();
             let split = self.model.split_windows();
             for app in &self.model.current {
@@ -2852,7 +3122,7 @@ impl St {
                 }
             }
         }
-        if need_rebuild && self.fly.is_none() {
+        if need_rebuild && !self.flying() {
             self.rebuild();
         }
     }
@@ -3010,6 +3280,22 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_MIN => minimize::on_message(wp.0 as isize),
         WM_CBT_MINIMIZE => minimize::on_cbt_minimize(wp.0 as isize),
         WM_PARKED => minimize::on_parked(),
+        WM_GIVE_BACK => {
+            St::on_give_back(wp.0 as isize, lp.0);
+            LRESULT(0)
+        }
+        WM_MAKE_ROOM => {
+            with(|s| s.on_make_room(wp.0 as isize));
+            LRESULT(0)
+        }
+        WM_FLY => {
+            with(|s| {
+                if let Some(next) = s.fly_next.take() {
+                    s.start_fly(next);
+                }
+            });
+            LRESULT(0)
+        }
         WM_FRONT => {
             let target = wp.0 as isize;
             focus::force_foreground(target);
@@ -3071,7 +3357,14 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
                 T_FLY => {
                     with(|s| {
+                        let landed = s.flying();
                         s.finish_fly();
+                        if landed && s.active && s.shot_rebuild_pending {
+                            // Landing and laying the queue out again took
+                            // 27 ms in one go: the second part comes next.
+                            SetTimer(Some(hwnd), T_FLY, 10, None);
+                            return;
+                        }
                         if s.active {
                             if std::mem::take(&mut s.shot_rebuild_pending) {
                                 s.rebuild();
@@ -3107,14 +3400,16 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         if !s.strip.as_ref().is_some_and(|st| st.shown) {
                             // One session per tick: dropping them all at once
                             // held the UI ~25 ms.
-                            if s.live.len() > 1 {
-                                if let Some(app) = s.live.keys().next().cloned() {
-                                    s.live.remove(&app);
+                            match rules::queue_release(s.live.len()) {
+                                rules::QueueRelease::OnePicture => {
+                                    if let Some(app) = s.live.keys().next().cloned() {
+                                        s.live.remove(&app);
+                                    }
+                                    s.live_grace = true;
+                                    let step = rules::QUEUE_RELEASE_STEP_MS;
+                                    SetTimer(Some(s.ctl), T_LIVE_GRACE, step, None);
                                 }
-                                s.live_grace = true;
-                                SetTimer(Some(s.ctl), T_LIVE_GRACE, 40, None);
-                            } else {
-                                s.release_live_previews();
+                                rules::QueueRelease::Rest => s.release_live_previews(),
                             }
                         }
                     });
@@ -3204,7 +3499,7 @@ unsafe extern "system" fn strip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                     st.reflow_until
                         .is_some_and(|until| until > std::time::Instant::now())
                 });
-                if strip_interaction_locked(s.fly.is_some(), s.front_pending.is_some(), reflowing) {
+                if strip_interaction_locked(s.flying(), s.front_pending.is_some(), reflowing) {
                     s.set_hover(None);
                     crate::pointer::over(azr_core::pointer::Over::Nothing, false);
                     return;
@@ -3261,7 +3556,7 @@ unsafe extern "system" fn strip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                     st.reflow_until
                         .is_some_and(|until| until > std::time::Instant::now())
                 });
-                if strip_interaction_locked(s.fly.is_some(), s.front_pending.is_some(), reflowing) {
+                if strip_interaction_locked(s.flying(), s.front_pending.is_some(), reflowing) {
                     return;
                 }
                 let shift = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(

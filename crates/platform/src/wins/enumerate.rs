@@ -7,8 +7,8 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, GWL_EXSTYLE, GW_OWNER,
+    EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    InternalGetWindowText, IsIconic, IsWindowVisible, IsZoomed, GWL_EXSTYLE, GW_OWNER,
     WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
@@ -35,9 +35,13 @@ const INPUT_UTILITY_EXES: &[&str] = &[
     "gotiengviet.exe",
 ];
 
-fn text_of(hwnd: HWND) -> String {
+/// The title Windows itself keeps. `GetWindowTextW` gives the same for other
+/// programs, but asks a window of Azr by message and waits for its thread: two
+/// threads listing the windows at once then waited for each other for ever
+/// (31/12/2026: no Dock or menu bar after a match).
+pub fn text_of(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
-    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    let n = unsafe { InternalGetWindowText(hwnd, &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
@@ -442,5 +446,55 @@ mod unnamed_tests {
             println!("{app}: light {light:?}, full {:?}", ms(&|| list(0)));
             let _ = child.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+    };
+
+    #[test]
+    fn a_busy_window_of_azr_does_not_hold_up_who_reads_its_title() {
+        let (made, window) = channel();
+        let (finish, finished) = channel::<()>();
+        // Owns a window and answers no messages.
+        let busy = std::thread::spawn(move || unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("Static"),
+                w!("busy"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            made.send(hwnd.0 as isize).unwrap();
+            let _ = finished.recv_timeout(Duration::from_secs(10));
+            let _ = DestroyWindow(hwnd);
+        });
+        let hwnd = window.recv().unwrap();
+        let (read, title) = channel();
+        std::thread::spawn(move || {
+            let _ = read.send((
+                text_of(HWND(hwnd as *mut _)),
+                crate::wins::focus::title(hwnd),
+            ));
+        });
+        let got = title.recv_timeout(Duration::from_secs(2));
+        let _ = finish.send(());
+        busy.join().unwrap();
+        assert_eq!(got, Ok(("busy".to_string(), "busy".to_string())));
     }
 }

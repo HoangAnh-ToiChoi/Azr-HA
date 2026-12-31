@@ -187,6 +187,26 @@ pub fn hold_over_leaving(legs: &[Leg], flights: Vec<Flight>, hold_ms: u32) -> Ve
         .collect()
 }
 
+/// The picture of the leaving app lies still over its window this long: the
+/// window takes that much to get away (measured: up to 0.12 s for Discord),
+/// and a picture gone before it showed the app twice.
+pub const QUICK_HOLD_MS: u32 = 120;
+
+/// Clicked in the Dock, an app grows out of its icon while the one on screen
+/// makes room: that one leaves first and about twice as fast as in a swap.
+pub fn quick_leave_ms(swap_ms: u32) -> u32 {
+    swap_ms / 2
+}
+
+/// When the new window starts growing: the old one is two thirds gone, so
+/// the two never lie over each other and the screen is not left empty either.
+pub fn room_lead_ms(swap_ms: u32) -> u32 {
+    match quick_leave_ms(swap_ms) {
+        0 => 0,
+        leave => QUICK_HOLD_MS + leave * 2 / 3,
+    }
+}
+
 /// Time until the last slide of a swap has landed.
 pub fn swap_total_ms(flights: &[Flight]) -> u32 {
     flights
@@ -227,10 +247,22 @@ pub fn squeezed_back(
     let inside_small = |r: &Rect| {
         r.0 >= -BORDER && r.1 >= -BORDER && r.2 <= small.0 + BORDER && r.3 <= small.1 + BORDER
     };
+    // Stage gives a window its place back while the game's mode is on: it keeps
+    // its corner and Windows cuts it to that screen and both borders (Chrome,
+    // 2391 wide, came out 1708 wide on LoL's 1680 and stayed so).
+    let cut_in_place = |now: &Rect, home: &Rect| {
+        let size = |r: &Rect| (r.2 - r.0, r.3 - r.1);
+        let (n, h) = (size(now), size(home));
+        (now.0, now.1) == (home.0, home.1)
+            && n.0 <= small.0 + 2 * BORDER
+            && n.1 <= small.1 + 2 * BORDER
+            && (n.0 < h.0 || n.1 < h.1)
+    };
     now.iter()
         .filter_map(|(hwnd, current)| {
             let (_, home) = saved.iter().find(|(h, _)| h == hwnd)?;
-            (home != current && inside_small(current)).then_some((*hwnd, *home))
+            (home != current && (inside_small(current) || cut_in_place(current, home)))
+                .then_some((*hwnd, *home))
         })
         .collect()
 }
@@ -318,6 +350,18 @@ pub fn size_needs_setting_again(wanted: Rect, actual: Rect) -> bool {
 mod tests {
 
     #[test]
+    fn discord_is_off_before_zalo_grows_out_of_the_dock() {
+        let (leave, lead) = (quick_leave_ms(460), room_lead_ms(460));
+        assert!(leave * 3 < 460 * 2, "clearly faster than a swap");
+        // Zalo starts while the last of Discord slides into the row.
+        assert!(lead > QUICK_HOLD_MS + leave / 2 && lead < QUICK_HOLD_MS + leave);
+        // The whole wait before Zalo moves stays under what feels late.
+        assert!(lead <= 280);
+        // Animations off.
+        assert_eq!((quick_leave_ms(0), room_lead_ms(0)), (0, 0));
+    }
+
+    #[test]
     fn windows_squeezed_by_a_game_go_back_to_their_place() {
         let saved = [(1, (100, 100, 1900, 1300)), (2, (0, 0, 800, 600))];
         let now = [
@@ -329,6 +373,21 @@ mod tests {
             squeezed_back(&saved, &now, (1680, 1050)),
             vec![(1, (100, 100, 1900, 1300))]
         );
+    }
+
+    #[test]
+    fn chrome_cut_down_as_stage_hands_it_back_in_a_match_gets_its_size_again() {
+        // Seen on 31/12/2026, LoL at 1680x1050 at 175 %.
+        let home = (31, 52, 2422, 1450);
+        let cut = (31, 52, 1739, 1130);
+        assert_eq!(
+            squeezed_back(&[(1, home)], &[(1, cut)], (1680, 1050)),
+            vec![(1, home)]
+        );
+        // Put somewhere else by the user, or never cut: left alone.
+        for now in [(300, 52, 2008, 1130), (31, 52, 2100, 1450), home] {
+            assert!(squeezed_back(&[(1, home)], &[(1, now)], (1680, 1050)).is_empty());
+        }
     }
 
     #[test]

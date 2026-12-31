@@ -1,4 +1,4 @@
-use crate::prefs;
+use crate::{game_panel, prefs};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::w;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -110,6 +110,20 @@ pub(crate) unsafe fn on_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
         return false;
     }
 
+    // While a match runs Alt+Tab is the light panel's. One already open in the
+    // waiting process stays there; releases always go to who took the press.
+    let starts = down && vk == VK_TAB.0;
+    let panel = !starts
+        || OVERVIEW_KEY.load(Ordering::Relaxed)
+            && game_panel::wanted()
+            && !game_panel::shown_elsewhere();
+    if panel && game_panel::key(key, wp) {
+        return true;
+    }
+    if starts && alt && game_panel::shown_elsewhere() {
+        return false;
+    }
+
     if vk == VK_ESCAPE.0 && ctrl && shift && down {
         // Windows handles the original shortcut. Recover an existing hidden window afterwards.
         let _ = PostMessageW(Some(target), WM_TASK_MANAGER, WPARAM(0), LPARAM(0));
@@ -147,8 +161,7 @@ pub(crate) unsafe fn on_key(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
         None
     };
     if let Some((enabled, held, msg)) = binding {
-        // Hybrid: in a match Alt+Tab is Windows' (the game lets go of the
-        // mouse and its display mode itself); on the desktop it is Azr's.
+        // Without the panel Alt+Tab in a match is Windows'.
         if down && alt && !ctrl && !held.load(Ordering::Relaxed) && in_match() {
             return false;
         }

@@ -55,18 +55,14 @@ pub fn hide_foreground_app() {
         .iter()
         .filter(|w| w.path.to_lowercase() == cur && !focus::is_minimized(w.hwnd))
     {
-        unsafe {
-            let _ = ShowWindow(HWND(w.hwnd as *mut _), SW_MINIMIZE);
-        }
+        focus::ask_show(HWND(w.hwnd as *mut _), SW_MINIMIZE);
     }
 }
 
 pub fn minimize_foreground() {
     let fg = focus::foreground();
     if fg != 0 && !crate::topmost::is_own_window(fg) {
-        unsafe {
-            let _ = ShowWindow(HWND(fg as *mut _), SW_MINIMIZE);
-        }
+        focus::show(HWND(fg as *mut _), SW_MINIMIZE);
     }
 }
 

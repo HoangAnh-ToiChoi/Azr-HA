@@ -2,7 +2,7 @@ mod ahead;
 mod bind;
 mod custom_icons;
 #[path = "../dock_launch.rs"]
-mod dock_launch;
+pub mod dock_launch;
 mod downloads;
 mod extras;
 pub mod menu;
@@ -364,6 +364,11 @@ pub fn set_switching(active: bool) {
             );
         }
     }
+}
+
+/// The Dock's own window, 0 when it is off.
+pub fn window() -> isize {
+    DOCK_HWND.load(Ordering::Relaxed)
 }
 
 pub fn icon_rect_for(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
@@ -2041,6 +2046,12 @@ impl Dock {
                     }
                 } else if task_manager {
                     launch::task_manager();
+                } else if !new_window
+                    && self
+                        .item_rect(i)
+                        .is_some_and(|r| crate::fx::reopen(&it.path, it.launch_path(), &it.name, r))
+                {
+                    log::line("dock", &format!("reopen {}", it.path));
                 } else {
                     dock_launch::open(it.launch_path(), &it.name);
                     if crate::prefs::get().dock_mac {
@@ -2062,6 +2073,8 @@ impl Dock {
         if !may_minimize {
             // Brought back up: the next click may minimize it again.
             crate::minimize_source::clear_dock(target);
+        } else if crate::fx::minimize(target, self.hwnd.0 as isize) {
+            return true;
         }
         // A game running as administrator: Windows lets only the helper raise
         // it. Without the helper it goes on the normal way below.
@@ -2086,7 +2099,10 @@ impl Dock {
     }
 
     fn icon_rect(&self, hwnd: isize) -> Option<(i32, i32, i32, i32)> {
-        let item = self.items.iter().position(|it| it.hwnds.contains(&hwnd))?;
+        self.item_rect(self.items.iter().position(|it| it.hwnds.contains(&hwnd))?)
+    }
+
+    fn item_rect(&self, item: usize) -> Option<(i32, i32, i32, i32)> {
         let j = self
             .entries
             .iter()
@@ -2962,8 +2978,10 @@ impl Dock {
     fn on_preview_click(&mut self, x: i32, y: i32) {
         match self.preview.as_ref().and_then(|p| p.hit(x, y)) {
             Some(PreviewHit::Activate(hwnd)) => {
-                crate::stage::note_intent(hwnd);
-                focus::force_foreground(hwnd);
+                // The same way as a click on the icon, for this one window.
+                if !crate::stage::bring_window(hwnd) {
+                    self.activate_target(hwnd, false);
+                }
             }
             Some(PreviewHit::Close(hwnd)) => {
                 focus::request_close(hwnd);

@@ -138,6 +138,65 @@ pub fn needs_dock_snapshot(
 /// minute, and every restart costs CPU, memory and a UI stall.
 pub const LIVE_RELEASE_GRACE_MS: u32 = 30_000;
 
+/// Pause between two steps of [`queue_release`].
+pub const QUEUE_RELEASE_STEP_MS: u32 = 40;
+
+/// One step of giving back what the live cards of a hidden queue hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueRelease {
+    /// Close one live picture, then come back.
+    OnePicture,
+    /// No picture left: the GPU device and the textures.
+    Rest,
+}
+
+/// The next step for a queue that no longer shows, with `live` pictures still
+/// open. All of it in one go froze Azr for 15-30 ms as the last card left.
+pub fn queue_release(live: usize) -> QueueRelease {
+    if live > 0 {
+        QueueRelease::OnePicture
+    } else {
+        QueueRelease::Rest
+    }
+}
+
+/// A window is growing out of its Dock icon: whether the app on screen leaves
+/// for the queue at once, instead of when the window is finally there (up to
+/// two seconds later for an app that has to wake up first).
+pub fn makes_room(managed: bool, queued: bool, on_screen: bool) -> bool {
+    managed && !queued && !on_screen
+}
+
+/// The app others made room for never showed up: which of them comes back, so
+/// the user is not left with an empty screen. None: something is on screen.
+pub fn room_unused<'a>(model: &Stage, left: &'a [String]) -> Option<&'a String> {
+    let queued = |a: &&String| model.strip.iter().flatten().any(|c| c == *a);
+    if !model.current.is_empty() {
+        return None;
+    }
+    left.iter().rev().find(queued)
+}
+
+/// The queue card holding exactly this window, for a click on its picture in
+/// the Dock: that card flies out like a click on the icon. None: the window is
+/// not waiting in the queue.
+pub fn card_of_window<'a>(
+    strip: &[Vec<String>],
+    parked: impl IntoIterator<Item = (isize, &'a str)>,
+    window: isize,
+) -> Option<&'a str> {
+    parked
+        .into_iter()
+        .find(|(hwnd, card)| *hwnd == window && strip.iter().flatten().any(|c| c == card))
+        .map(|(_, card)| card)
+}
+
+/// An emptied queue keeps its window for the next card, unless the screen
+/// scale changed meanwhile: the window was measured for the old one.
+pub fn keeps_queue_window(kept_dpi: f32, now_dpi: f32) -> bool {
+    (kept_dpi - now_dpi).abs() < 0.01
+}
+
 /// An app Stage could not park is left alone this long, then tried again: one
 /// failed park (a window that moved back at that instant) must not send every
 /// later minimize of that app to the Dock for the rest of the session.
@@ -1086,6 +1145,68 @@ mod tests {
     fn chrome_that_would_not_park_is_managed_again_after_a_while() {
         assert!(refusal_active(1_000));
         assert!(!refusal_active(REFUSAL_TTL_MS));
+    }
+
+    #[test]
+    fn closing_the_last_app_of_the_queue_gives_back_one_thing_at_a_time() {
+        let mut live = 3;
+        let mut steps = 0;
+        while queue_release(live) == QueueRelease::OnePicture {
+            live -= 1;
+            steps += 1;
+        }
+        assert_eq!((live, steps), (0, 3));
+        assert_eq!(queue_release(0), QueueRelease::Rest);
+        // Given back long before the user could notice the memory.
+        assert!(QUEUE_RELEASE_STEP_MS * 10 < 1_000);
+    }
+
+    #[test]
+    fn discord_leaves_as_soon_as_zalo_is_clicked_in_the_dock() {
+        assert!(makes_room(true, false, false));
+        // An app Stage leaves alone, a card (it flies by itself), already there.
+        assert!(!makes_room(false, false, false));
+        assert!(!makes_room(true, true, false));
+        assert!(!makes_room(true, false, true));
+
+        // Zalo has no window yet at the click: Discord goes all the same.
+        let mut st = Stage {
+            current: vec!["discord".into()],
+            ..Stage::default()
+        };
+        let awake = ["discord".to_string()];
+        assert_eq!(st.focus("zalo", &awake).park, ["discord"]);
+        // Looked at again before Zalo is up: Discord does not come back.
+        st.prune(&awake);
+        assert_eq!(st.strip, [["discord".to_string()]]);
+        // Zalo never wakes up: Discord may come back. Closed meanwhile: not.
+        let left = ["discord".to_string()];
+        assert_eq!(room_unused(&st, &left), Some(&left[0]));
+        assert_eq!(room_unused(&st, &["gone".to_string()]), None);
+        // Zalo is up: it is the one on screen, nothing else moves.
+        let up = ["discord".to_string(), "zalo".to_string()];
+        assert!(st.focus("zalo", &up).park.is_empty());
+        assert_eq!(room_unused(&st, &left), None);
+        assert_eq!(st.current, ["zalo"]);
+    }
+
+    #[test]
+    fn clicking_zalos_picture_in_the_dock_flies_its_card_out() {
+        let strip = vec![vec!["zalo.exe".to_string()], vec!["chrome.exe#9".into()]];
+        let parked = [(5, "zalo.exe"), (9, "chrome.exe#9"), (7, "gone.exe")];
+        assert_eq!(card_of_window(&strip, parked, 5), Some("zalo.exe"));
+        // Two Chrome windows: the picture clicked is the one that comes.
+        assert_eq!(card_of_window(&strip, parked, 9), Some("chrome.exe#9"));
+        // Parked with no card, on screen, closed: the plain way.
+        assert_eq!(card_of_window(&strip, parked, 7), None);
+        assert_eq!(card_of_window(&strip, parked, 1), None);
+        assert_eq!(card_of_window(&[], [], 5), None);
+    }
+
+    #[test]
+    fn the_next_card_reuses_the_queue_window_unless_the_scale_changed() {
+        assert!(keeps_queue_window(1.75, 1.75));
+        assert!(!keeps_queue_window(1.75, 1.25));
     }
 
     #[test]

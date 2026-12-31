@@ -160,6 +160,11 @@ static ASKED: AtomicBool = AtomicBool::new(false);
 /// must not hide that its task still points at the writable folder.
 static CHECKED: AtomicBool = AtomicBool::new(false);
 
+/// Opened again after a game is the same run to the user: no new admin prompt.
+pub fn do_not_ask() {
+    ASKED.store(true, Ordering::Release);
+}
+
 /// Follow the "Azr's Alt+Tab" setting: on, install (Windows asks for admin
 /// once) and start the helper; off, stop it.
 pub fn sync() {

@@ -9,6 +9,11 @@ pub struct GameTyping {
 }
 
 impl GameTyping {
+    /// Taken over from another process in the middle of a match.
+    pub fn in_match() -> Self {
+        Self { english: true }
+    }
+
     /// The language to switch to now ('E' or 'V'), if any. `front` tells that
     /// the game's own window is in front: UniKey remembers a language per app,
     /// so switching earlier would change the app before it.
@@ -61,6 +66,16 @@ mod tests {
         assert_eq!(t.next(true, true, false), None);
         assert_eq!(t.next(true, true, true), Some('E'));
         assert_eq!(t.next(true, false, false), Some('V'));
+    }
+
+    #[test]
+    fn azr_closing_for_the_game_changes_nothing_until_the_game_is_left() {
+        let mut t = GameTyping::in_match();
+        assert_eq!(t.next(true, true, true), None);
+        assert_eq!(t.next(true, true, false), Some('V'));
+        // Left before the waiting process had its first look.
+        assert_eq!(GameTyping::in_match().next(true, true, false), Some('V'));
+        assert_eq!(GameTyping::in_match().next(false, true, false), None);
     }
 
     #[test]

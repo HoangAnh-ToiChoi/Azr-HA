@@ -207,6 +207,9 @@ enum Action {
     IslandTheme,
     IslandEdge,
     GameEnglish,
+    GameSleep,
+    GameFold,
+    GameCloseApps,
     WindowDots,
     AppNoticesTop,
     DockSurface(u8),
@@ -1872,6 +1875,21 @@ impl Win {
                             prefs::tr("Hide desktop icons while Azr runs"),
                             s.hide_desktop_icons,
                             Action::HideIcons,
+                        ),
+                        RowDef::Toggle(
+                            prefs::tr("Close while a game is on"),
+                            s.game_sleep,
+                            Action::GameSleep,
+                        ),
+                        RowDef::Toggle(
+                            prefs::tr("Fold windows when a game starts"),
+                            s.game_fold,
+                            Action::GameFold,
+                        ),
+                        RowDef::Toggle(
+                            prefs::tr("Close other apps when a game starts"),
+                            s.game_close_apps,
+                            Action::GameCloseApps,
                         ),
                         RowDef::Toggle(
                             prefs::tr("English typing in games"),
@@ -4149,6 +4167,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Action::WindowDots) => prefs::update(|s| s.window_dots = !s.window_dots),
                 Some(Action::AppNoticesTop) => {
                     prefs::update(|s| s.app_notices_top = !s.app_notices_top)
+                }
+                Some(Action::GameSleep) => prefs::update(|s| s.game_sleep = !s.game_sleep),
+                Some(Action::GameFold) => prefs::update(|s| s.game_fold = !s.game_fold),
+                Some(Action::GameCloseApps) => {
+                    prefs::update(|s| s.game_close_apps = !s.game_close_apps)
                 }
                 Some(Action::GameEnglish) => prefs::update(|s| s.game_english = !s.game_english),
                 Some(Action::IslandEdge) => prefs::update(|s| s.island_edge = !s.island_edge),

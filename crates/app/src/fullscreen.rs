@@ -244,6 +244,7 @@ pub fn poll() {
     };
     drop(after);
     ACTIVE_GAME_PID.store(game_pid, Ordering::Relaxed);
+    crate::game_rest::tick(gamemode::front() && (geometry || d3d), pid, now_ms);
     let prev_mode = mode_from(MODE.swap(mode as u8, Ordering::Relaxed));
     let prev = ACTIVE_MONITOR.swap(mon, Ordering::Relaxed);
     if prev_mode == mode && prev == mon {

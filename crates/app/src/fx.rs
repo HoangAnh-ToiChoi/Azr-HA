@@ -38,6 +38,8 @@ struct Snap {
     rect: (i32, i32, i32, i32),
     print: u64,
     surface: CompositionDrawingSurface,
+    /// The app, known once its window was closed.
+    app: String,
 }
 
 struct Fx {
@@ -54,6 +56,18 @@ struct Fx {
     sprite: Option<SpriteVisual>,
     genie: Option<ContainerVisual>,
     pending_restore: Option<(isize, isize)>,
+    /// Window to minimize, and the Dock, once its picture is taken.
+    fresh: Option<(isize, isize)>,
+    /// Window (and Dock) whose picture covers it: to be folded next.
+    covered: Option<(isize, isize)>,
+    /// Window folding under its picture (`window_picture::fold`).
+    folding: isize,
+    /// How long the next effect holds its first picture before it moves.
+    lead: u32,
+    /// App to launch (path, name) while its picture grows out of the icon.
+    reopening: Option<(String, String)>,
+    /// The hidden window that launch will show.
+    awaited: isize,
     capture: CaptureResult,
     capture_pending: bool,
     shadow: Option<ShadowWin>,
@@ -70,6 +84,8 @@ struct ShadowWin {
 
 const T_SHADOW: usize = 5;
 const T_SHADOW_WATCH: usize = 6;
+const T_FRESH: usize = 7;
+const T_COVERED: usize = 8;
 const SHADOW_MARGIN: i32 = 44;
 
 thread_local! {
@@ -172,6 +188,12 @@ pub fn init(host: &Host) -> windows_core::Result<()> {
                 sprite: None,
                 genie: None,
                 pending_restore: None,
+                fresh: None,
+                covered: None,
+                folding: 0,
+                lead: START_DELAY,
+                reopening: None,
+                awaited: 0,
                 capture: Arc::default(),
                 same_shots: 0,
                 capture_pending: false,
@@ -347,6 +369,10 @@ pub fn restore(target: isize, icon: (i32, i32, i32, i32), dock: isize) -> bool {
         return false;
     }
     let result = with_fx(|fx| {
+        // Double-click: already on its way.
+        if fx.pending_restore.is_some_and(|(t, _)| t == target) {
+            return true;
+        }
         if fx.pending_restore.is_some() {
             log::line(
                 "fx",
@@ -366,6 +392,7 @@ pub fn restore(target: isize, icon: (i32, i32, i32, i32), dock: isize) -> bool {
         };
         let s = fx.parked.remove(pos);
         let (x, y, w, h) = s.rect;
+        fx.lead = START_DELAY.max(crate::stage::make_room(target));
         fx.play(s.surface.clone(), icon, (x, y, w, h), Kind::Restore);
         fx.snap = Some(s);
         fx.pending_restore = Some((target, dock));
@@ -373,7 +400,7 @@ pub fn restore(target: isize, icon: (i32, i32, i32, i32), dock: isize) -> bool {
             SetTimer(
                 Some(fx.hwnd),
                 T_RESTORE,
-                START_DELAY + Kind::Restore.ms() - 30,
+                fx.lead + Kind::Restore.ms() - 30,
                 None,
             );
         }
@@ -383,6 +410,111 @@ pub fn restore(target: isize, icon: (i32, i32, i32, i32), dock: isize) -> bool {
         log::line("fx", &format!("restore hwnd={target}: bỏ qua, Fx đang bận"));
     }
     result.unwrap_or(false)
+}
+
+/// Dock click on the window in front: it goes down as it looks now, not as it
+/// looked at the last picture, up to four seconds ago. False: minimize it
+/// without waiting.
+pub fn minimize(target: isize, dock: isize) -> bool {
+    if crate::fullscreen::active() || !eligible(target) {
+        return false;
+    }
+    with_fx(|fx| {
+        fx.current = target;
+        fx.capture_current();
+        if !fx.capture_pending {
+            return false;
+        }
+        fx.fresh = Some((target, dock));
+        unsafe { SetTimer(Some(fx.hwnd), T_FRESH, window_picture::FRESH_MS, None) != 0 }
+    })
+    .unwrap_or(false)
+}
+
+fn minimize_waiting() {
+    let Some((target, dock)) = with_fx(|fx| fx.fresh.take()).flatten() else {
+        return;
+    };
+    if focus::in_front(target) && with_fx(|fx| fx.cover(target, dock)).unwrap_or(false) {
+        return;
+    }
+    fold_now(target, dock);
+}
+
+fn fold_covered() {
+    if let Some((target, dock)) = with_fx(|fx| fx.covered.take()).flatten() {
+        fold_now(target, dock);
+    }
+}
+
+fn fold_now(target: isize, dock: isize) {
+    // Another window was chosen meanwhile: this one is not pulled back over it.
+    if !focus::in_front(target) || !focus::activate(target, dock) {
+        with_fx(|fx| {
+            if std::mem::take(&mut fx.folding) == target {
+                fx.hide_overlay();
+            }
+        });
+        crate::minimize_source::clear_dock(target);
+        crate::stage::cancel_minimize_bypass(target);
+        log::line("fx", &format!("minimize failed hwnd={target}"));
+    }
+}
+
+/// Dock click on an app whose window was closed to the tray: the window grows
+/// out of the icon, then the app is asked to show it. False: nothing known,
+/// launch the app the plain way.
+pub fn reopen(app: &str, launch: &str, name: &str, icon: (i32, i32, i32, i32)) -> bool {
+    if !enabled() {
+        return false;
+    }
+    with_fx(|fx| {
+        // Double-click: already on its way.
+        if fx.reopening.as_ref().is_some_and(|(l, _)| l == launch) {
+            return true;
+        }
+        if fx.pending_restore.is_some() || fx.reopening.is_some() || fx.awaited != 0 {
+            return false;
+        }
+        let Some(s) = fx.parked.iter().rev().find(|s| {
+            let visible = unsafe { IsWindowVisible(HWND(s.hwnd as *mut _)).as_bool() };
+            window_picture::reopens(&s.app, app, focus::is_alive(s.hwnd), visible)
+        }) else {
+            return false;
+        };
+        let (hwnd, surface, rect) = (s.hwnd, s.surface.clone(), s.rect);
+        fx.lead = START_DELAY.max(crate::stage::make_room(hwnd));
+        if !fx.play(surface, icon, rect, Kind::Restore) {
+            return false;
+        }
+        fx.reopening = Some((launch.to_owned(), name.to_owned()));
+        fx.awaited = hwnd;
+        unsafe {
+            SetTimer(
+                Some(fx.hwnd),
+                T_RESTORE,
+                fx.lead + Kind::Restore.ms() - 30,
+                None,
+            );
+        }
+        true
+    })
+    .unwrap_or(false)
+}
+
+fn launch_reopened() {
+    let app = with_fx(|fx| {
+        let app = fx.reopening.take();
+        if app.is_some() && fx.awaited != 0 {
+            // The picture stands in for the window until the app shows it.
+            unsafe { SetTimer(Some(fx.hwnd), T_HIDE, window_picture::REOPEN_HOLD_MS, None) };
+        }
+        app
+    })
+    .flatten();
+    if let Some((path, name)) = app {
+        crate::dock::dock_launch::open(&path, &name);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -447,7 +579,7 @@ impl Fx {
             a.InsertKeyFrameWithEasingFunction(*t, *v, &self.ease(*c1, *c2)?)?;
         }
         a.SetDuration(span(ms))?;
-        a.SetDelayTime(span(START_DELAY))?;
+        a.SetDelayTime(span(self.lead))?;
         a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
         obj.StartAnimation(&HSTRING::from(prop), &a)
     }
@@ -464,7 +596,7 @@ impl Fx {
             a.InsertKeyFrame(*t, *v)?;
         }
         a.SetDuration(span(ms))?;
-        a.SetDelayTime(span(START_DELAY))?;
+        a.SetDelayTime(span(self.lead))?;
         a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
         obj.StartAnimation(&HSTRING::from(prop), &a)
     }
@@ -496,19 +628,7 @@ impl Fx {
                             kind.ms()
                         ),
                     );
-                    unsafe {
-                        let _ = SetWindowPos(
-                            self.hwnd,
-                            Some(HWND_TOPMOST),
-                            0,
-                            0,
-                            self.screen.0,
-                            self.screen.1,
-                            SWP_NOACTIVATE,
-                        );
-                        let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                        SetTimer(Some(self.hwnd), T_HIDE, START_DELAY + kind.ms() + 80, None);
-                    }
+                    self.show_overlay(kind.ms());
                     return true;
                 }
                 Err(e) => {
@@ -624,19 +744,7 @@ impl Fx {
                     }
                 ),
             );
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    self.screen.0,
-                    self.screen.1,
-                    SWP_NOACTIVATE,
-                );
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                SetTimer(Some(self.hwnd), T_HIDE, START_DELAY + ms + 80, None);
-            }
+            self.show_overlay(ms);
             Ok(())
         };
         if let Err(e) = go() {
@@ -682,7 +790,7 @@ impl Fx {
         let samples = ((ms / 12) as usize).clamp(24, 48);
         let root = self.comp.CreateContainerVisual()?;
         self.surface.root.Children()?.InsertAtTop(&root)?;
-        let (dur, delay) = (span(ms), span(START_DELAY));
+        let (dur, delay) = (span(ms), span(self.lead));
         let v3 = |p: (f32, f32), z: f32| Vector3 {
             X: p.0,
             Y: p.1,
@@ -750,6 +858,26 @@ impl Fx {
         Ok(())
     }
 
+    /// Lays the picture of `target` over it and starts it towards the Dock;
+    /// the window itself folds under it a moment later.
+    fn cover(&mut self, target: isize, dock: isize) -> bool {
+        if self.pending_restore.is_some() || self.reopening.is_some() {
+            return false;
+        }
+        let Some(s) = self.snap.clone().filter(|s| s.hwnd == target) else {
+            return false;
+        };
+        crate::dock::reveal_for(START_DELAY + Kind::Minimize.ms() + 450);
+        self.lead = START_DELAY;
+        let icon = self.icon_rect(target);
+        if !self.play(s.surface.clone(), s.rect, icon, Kind::Minimize) {
+            return false;
+        }
+        self.covered = Some((target, dock));
+        self.folding = target;
+        unsafe { SetTimer(Some(self.hwnd), T_COVERED, window_picture::COVER_MS, None) != 0 }
+    }
+
     fn capture_current(&mut self) {
         let h = self.current;
         if self.capture_pending
@@ -812,6 +940,7 @@ impl Fx {
                 rect: shot.rect,
                 print,
                 surface,
+                app: String::new(),
             });
         }
     }
@@ -827,6 +956,11 @@ impl Fx {
 
     fn on_event(&mut self, event: u32, h: isize) {
         self.on_look_event(event, h);
+        match event {
+            tracker::EV_HIDE => self.on_hide(h),
+            tracker::EV_SHOW if h == self.awaited && self.reopening.is_none() => self.on_awaited(),
+            _ => {}
+        }
         // A Dock-click minimize always plays the Dock animation (Stage mode).
         let dock_min = event == tracker::EV_MINIMIZE_START && crate::minimize_source::from_dock(h);
         if !capture_wanted() && !dock_min {
@@ -848,15 +982,15 @@ impl Fx {
                 if let Some(s) = &self.snap {
                     if s.hwnd == h && self.pending_restore.is_none() && (enabled() || dock_min) {
                         let (surface, rect) = (s.surface.clone(), s.rect);
-                        crate::dock::reveal_for(START_DELAY + Kind::Minimize.ms() + 450);
-                        let icon = self.icon_rect(h);
                         let keep = s.clone();
-                        self.play(surface, rect, icon, Kind::Minimize);
-                        self.parked.retain(|p| p.hwnd != h);
-                        self.parked.push(keep);
-                        if self.parked.len() > 2 {
-                            self.parked.remove(0);
+                        let covered = std::mem::take(&mut self.folding);
+                        if window_picture::fold(covered, h) == window_picture::Fold::Start {
+                            crate::dock::reveal_for(START_DELAY + Kind::Minimize.ms() + 450);
+                            self.lead = START_DELAY;
+                            let icon = self.icon_rect(h);
+                            self.play(surface, rect, icon, Kind::Minimize);
                         }
+                        self.keep_picture(keep);
                     }
                 }
             }
@@ -1062,6 +1196,60 @@ impl Fx {
         }
     }
 
+    /// Under the Dock: a tall window going down must not cover its icons.
+    fn show_overlay(&self, ms: u32) {
+        let below = match crate::dock::window() {
+            0 => HWND_TOPMOST,
+            dock => HWND(dock as *mut _),
+        };
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(below),
+                0,
+                0,
+                self.screen.0,
+                self.screen.1,
+                SWP_NOACTIVATE,
+            );
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            SetTimer(Some(self.hwnd), T_HIDE, self.lead + ms + 80, None);
+        }
+    }
+
+    /// Keeps the picture of a window that left the screen, for its return.
+    fn keep_picture(&mut self, picture: Snap) {
+        self.parked.retain(|p| p.hwnd != picture.hwnd);
+        self.parked.push(picture);
+        let sizes: Vec<_> = self.parked.iter().map(|p| (p.rect.2, p.rect.3)).collect();
+        self.parked.drain(..window_picture::too_many(&sizes));
+    }
+
+    fn on_hide(&mut self, h: isize) {
+        let hidden = unsafe { !IsWindowVisible(HWND(h as *mut _)).as_bool() };
+        if !hidden || !focus::is_alive(h) {
+            return;
+        }
+        let Some(mut picture) = self.snap.clone().filter(|s| s.hwnd == h) else {
+            return;
+        };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(HWND(h as *mut _), Some(&mut pid)) };
+        picture.app = enumerate::exe_path_of_pid(pid).unwrap_or_default();
+        self.keep_picture(picture);
+    }
+
+    fn on_awaited(&mut self) {
+        let target = self.awaited;
+        // Its three buttons are laid out under the picture, before it goes:
+        // else those of Windows show for a moment.
+        if let Some((x, y, w, h)) = snapshot::frame_rect(std::mem::take(&mut self.awaited)) {
+            crate::window_dots::coming(target, (x, y, w, h));
+        }
+        // Shown is not drawn yet.
+        unsafe { SetTimer(Some(self.hwnd), T_HIDE, 100, None) };
+    }
+
     fn hide_overlay(&mut self) {
         if let Some(old) = self.genie.take() {
             if let Ok(k) = self.surface.root.Children() {
@@ -1109,7 +1297,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_CAPTURE_READY => {
-            with_fx(Fx::finish_capture);
+            let ready = with_fx(|fx| {
+                fx.finish_capture();
+                let Some((target, _)) = fx.fresh else {
+                    return false;
+                };
+                if fx.snap.as_ref().is_some_and(|s| s.hwnd == target) {
+                    return true;
+                }
+                // That was the window in front before.
+                fx.capture_current();
+                false
+            });
+            if ready == Some(true) {
+                minimize_waiting();
+            }
             LRESULT(0)
         }
         WM_FX => {
@@ -1122,6 +1324,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     fx.hide_shadow();
                     fx.hide_overlay();
                     fx.pending_restore = None;
+                    fx.awaited = 0;
                 } else {
                     fx.apply_prefs();
                 }
@@ -1137,9 +1340,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             match id {
                 // T_HIDE is killed only once it really ran: if Fx is busy the
                 // timer retries instead of leaving the overlay on screen.
-                T_CAPTURE | T_RESTORE | T_SHADOW => {
+                T_CAPTURE | T_RESTORE | T_SHADOW | T_FRESH | T_COVERED => {
                     let _ = KillTimer(Some(hwnd), id);
                 }
+                _ => {}
+            }
+            // Not before the app was even called: it is still on its way.
+            let given_up = |fx: &mut Fx| fx.awaited != 0 && fx.reopening.is_none();
+            if id == T_HIDE && with_fx(given_up).unwrap_or(false) {
+                crate::stage::room_unused();
+            }
+            match id {
+                T_FRESH => minimize_waiting(),
+                T_COVERED => fold_covered(),
+                T_RESTORE => launch_reopened(),
                 _ => {}
             }
             with_fx(|fx| match id {
@@ -1155,6 +1369,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let _ = KillTimer(Some(hwnd), T_HIDE);
                     fx.hide_overlay();
                     fx.pending_restore = None;
+                    fx.awaited = 0;
+                    fx.folding = 0;
                 }
                 T_RESTORE => {
                     if let Some((t, dock)) = fx.pending_restore {

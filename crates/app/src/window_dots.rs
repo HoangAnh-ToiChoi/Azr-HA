@@ -317,7 +317,7 @@ fn wanted(target: isize) -> bool {
             && !is_full(target)
             && !rule::just_left(left_full(), target),
         caption::on_screen(target),
-    )
+    ) && !rule::keeps_its_buttons(&azr_platform::wins::enumerate::class_of_window(target))
 }
 
 /// The window to dress: the one in front. One of Azr's own panels in front

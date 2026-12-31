@@ -8,7 +8,9 @@
 use std::cell::{Cell, RefCell};
 
 use azr_core::stage::remember_places;
+use azr_core::window_homes::{Left, Waiting};
 use azr_core::winrect::{squeezed_back, Rect};
+use azr_platform::log;
 use azr_platform::wins::{enumerate, park};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -53,6 +55,100 @@ pub(crate) fn places() -> Vec<(isize, Rect)> {
         .collect()
 }
 
+fn put(windows: &[(isize, Rect)], why: &str) {
+    for (hwnd, r) in windows {
+        unsafe {
+            let _ = SetWindowPos(
+                HWND(*hwnd as *mut _),
+                None,
+                r.0,
+                r.1,
+                r.2 - r.0,
+                r.3 - r.1,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+    if !windows.is_empty() {
+        log::line("windows", &format!("put back {} {why}", windows.len()));
+    }
+}
+
+/// Azr closes for a game: the places outlive it.
+pub fn leave() {
+    let (now, real) = (screen(), REAL.get());
+    keep(&Left {
+        real,
+        small: if now == real { SMALL.get() } else { now },
+        homes: SAVED.with_borrow(Clone::clone),
+    });
+}
+
+/// For the Azr opened next: `small` when the windows are still squeezed.
+pub fn hand_over(waiting: &Waiting, left: &Left) {
+    keep(&Left {
+        small: waiting.still_squeezed(),
+        ..left.clone()
+    });
+}
+
+fn keep(left: &Left) {
+    if let Err(e) = std::fs::write(crate::paths::window_homes(), left.to_text()) {
+        log::line("windows", &format!("places not kept: {e}"));
+    }
+}
+
+pub fn left() -> Option<Left> {
+    Left::from_text(&std::fs::read_to_string(crate::paths::window_homes()).ok()?)
+}
+
+/// Opened again after the game. Still squeezed when nobody put them back yet:
+/// `poll` does it as after any game.
+pub fn take_back() {
+    let Some(left) = left() else { return };
+    let _ = std::fs::remove_file(crate::paths::window_homes());
+    REAL.set(left.real);
+    SAVED.set(left.homes);
+    SQUEEZED.set(left.small != (0, 0));
+    SMALL.set(left.small);
+}
+
+/// One look of the process that waits.
+pub fn while_waiting(waiting: &mut Waiting, left: &mut Left, game_in_front: bool) {
+    let settled = waiting.still_squeezed() == (0, 0);
+    let back = waiting.put_back(left, screen(), game_in_front, places);
+    put(&back, "squeezed, Azr closed");
+    // On the desktop during the match: what the user moves now stays there
+    // after the next visit to the game.
+    if settled && !game_in_front && screen() == left.real {
+        left.homes = remember_places(&left.homes, &places(), &alive());
+    }
+}
+
+fn alive() -> Vec<isize> {
+    enumerate::list_unnamed(std::process::id())
+        .iter()
+        .map(|w| w.hwnd)
+        .collect()
+}
+
+/// Stage hands this window back because a game starts: the screen may already
+/// be the game's, which cuts the window, so its place is noted from Stage.
+pub fn home_is(hwnd: isize, rect: Rect) {
+    SAVED.with_borrow_mut(|homes| {
+        homes.retain(|(h, _)| *h != hwnd);
+        homes.push((hwnd, rect));
+    });
+}
+
+/// Where a window belongs while the game's smaller screen squeezes it.
+pub fn squeezed_from(hwnd: isize) -> Option<Rect> {
+    if screen() == REAL.get() {
+        return None;
+    }
+    SAVED.with_borrow(|homes| homes.iter().find(|(h, _)| *h == hwnd).map(|(_, r)| *r))
+}
+
 /// Look at the windows now and keep the old home of those not seen this time
 /// (queued, minimized): a game squeezes them too.
 pub fn remember() {
@@ -62,10 +158,7 @@ pub fn remember() {
         return;
     }
     let seen = places();
-    let alive: Vec<isize> = enumerate::list_unnamed(std::process::id())
-        .iter()
-        .map(|w| w.hwnd)
-        .collect();
+    let alive = alive();
     SAVED.with(|s| {
         let next = remember_places(&s.borrow(), &seen, &alive);
         *s.borrow_mut() = next;
@@ -100,23 +193,8 @@ pub fn poll() {
         }
         SQUEEZED.set(false);
         let small = SMALL.replace((0, 0));
-        let back = SAVED.with(|s| squeezed_back(&s.borrow(), &places(), small));
-        for (hwnd, r) in &back {
-            unsafe {
-                let _ = SetWindowPos(
-                    HWND(*hwnd as *mut _),
-                    None,
-                    r.0,
-                    r.1,
-                    r.2 - r.0,
-                    r.3 - r.1,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-                );
-            }
-        }
-        if !back.is_empty() {
-            azr_platform::log::line("windows", &format!("put back {} squeezed", back.len()));
-        }
+        let back = SAVED.with_borrow(|homes| squeezed_back(homes, &places(), small));
+        put(&back, "squeezed");
         TICKS.set(0);
         return;
     }

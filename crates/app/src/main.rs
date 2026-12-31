@@ -13,7 +13,11 @@ mod dock;
 mod focus_mode;
 mod fullscreen;
 mod fx;
+mod game_panel;
+mod game_panel_draw;
+mod game_rest;
 mod game_typing;
+mod game_windows;
 mod hotcorners;
 mod hud;
 mod ime_field;
@@ -93,6 +97,7 @@ struct Args {
     set_icon: Option<(String, String)>,
     glass: Option<Tier>,
     exit_after: Option<u32>,
+    after_game: Option<String>,
 }
 
 fn flag_value(v: &[String], name: &str) -> Option<String> {
@@ -134,6 +139,7 @@ fn parse_args() -> Args {
             "solid" => Some(Tier::Solid),
             _ => None,
         }),
+        after_game: flag_value(&v, game_rest::AFTER),
         exit_after: v
             .iter()
             .position(|a| a == "--exit-after")
@@ -198,6 +204,12 @@ fn main() {
         }
         return;
     }
+    if let Some(pid) = flag_value(&std::env::args().collect::<Vec<_>>(), game_rest::ARG) {
+        if let Ok(pid) = pid.parse() {
+            game_rest::run(pid);
+        }
+        return;
+    }
     let args = parse_args();
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -235,6 +247,7 @@ fn main() {
     }
 
     let first_launch = prefs::init();
+    game_rest::take_over(&args.after_game);
     let pref = prefs::get();
     let host = match azr_ui::host::Host::new() {
         Ok(h) => h,

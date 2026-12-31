@@ -103,8 +103,10 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-const BASE_LAYERS: [&str; 5] = [
+const BASE_LAYERS: [&str; 6] = [
     "AzrEdgeStrip",
+    // A window going down must stay behind the Dock's icons.
+    "AzrFx",
     "AzrDock",
     "AzrMenuBar",
     "AzrNotchShadow",
@@ -132,9 +134,11 @@ fn raise(h: isize) {
 }
 
 /// Azr layers must stay put while a fullscreen app owns the selected display,
-/// and never move at all while a game owns any display.
-fn should_skip_raise(fullscreen_on_selected: bool, exclusive: bool) -> bool {
-    fullscreen_on_selected || exclusive
+/// and never move at all while a game owns any display. `game_in_front`: a game
+/// coming back is in front about a second before it counts as fullscreen, and
+/// a bar raised over it then sends it down again (LoL, every failed Alt+Tab).
+fn should_skip_raise(fullscreen_on_selected: bool, exclusive: bool, game_in_front: bool) -> bool {
+    fullscreen_on_selected || exclusive || game_in_front
 }
 
 /// Called when fullscreen ends: re-raise once if a raise was skipped.
@@ -148,6 +152,7 @@ pub fn raise_all() {
     if should_skip_raise(
         crate::fullscreen::on_selected(),
         crate::fullscreen::exclusive(),
+        crate::fullscreen::is_game_window(azr_platform::wins::focus::foreground()),
     ) {
         RAISE_PENDING.store(true, Ordering::Relaxed);
         return;
@@ -199,12 +204,23 @@ mod tests {
 
     #[test]
     fn azr_layers_are_not_raised_over_a_fullscreen_game() {
-        assert!(should_skip_raise(true, false));
-        assert!(!should_skip_raise(false, false));
+        assert!(should_skip_raise(true, false, false));
+        assert!(!should_skip_raise(false, false, false));
+    }
+
+    #[test]
+    fn nothing_is_raised_over_a_match_the_user_is_tabbing_back_into() {
+        assert!(should_skip_raise(false, false, true));
+    }
+
+    #[test]
+    fn a_window_going_down_stays_behind_the_dock() {
+        let at = |class| BASE_LAYERS.iter().position(|c| *c == class).unwrap();
+        assert!(at("AzrFx") < at("AzrDock"));
     }
 
     #[test]
     fn exclusive_game_on_another_monitor_still_blocks_raising() {
-        assert!(should_skip_raise(false, true));
+        assert!(should_skip_raise(false, true, false));
     }
 }

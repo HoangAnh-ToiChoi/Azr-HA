@@ -626,6 +626,35 @@ pub fn unpark_minimized(p: &Parked) {
     }
 }
 
+/// Where a window is, in screen coordinates.
+pub fn rect_of(hwnd: isize) -> Option<Ltrb> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(h(hwnd), &mut r).ok()? };
+    Some(ltrb(&r))
+}
+
+/// Sends a window down to the taskbar's state without focus and without waiting
+/// for its app; shown again it gets `home` (screen coordinates), else its own
+/// last place.
+pub fn fold(hwnd: isize, home: Option<Ltrb>, maximized: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::WPF_ASYNCWINDOWPLACEMENT;
+    let w = h(hwnd);
+    let Some(mut wp) = placement(w) else { return };
+    let zoomed = wp.showCmd == SW_MAXIMIZE.0 as u32;
+    if maximized || zoomed {
+        wp.flags |= WPF_RESTORETOMAXIMIZED;
+    }
+    // A maximized window already keeps its own smaller place.
+    if let Some(home) = home.filter(|_| !zoomed) {
+        wp.rcNormalPosition = to_rect(unshift(home, offset_of(w)));
+    }
+    wp.flags |= WPF_ASYNCWINDOWPLACEMENT;
+    wp.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+    unsafe {
+        let _ = SetWindowPlacement(w, &wp);
+    }
+}
+
 pub fn is_parked(hwnd: isize) -> bool {
     unsafe {
         let mut r = RECT::default();
@@ -743,5 +772,53 @@ mod tests {
         std::fs::write(&path, "5 1 2 3 4 0\n").unwrap();
         assert_eq!(load_apps(&path)[0].1, "");
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, MSG, PM_REMOVE,
+        SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+    };
+
+    #[test]
+    #[ignore = "needs a desktop where Azr is not running: Stage takes every minimize"]
+    fn a_window_folded_for_a_match_comes_back_exactly_where_it_was() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("fold"),
+                WS_OVERLAPPEDWINDOW,
+                10,
+                120,
+                400,
+                300,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a window");
+            let pump = || {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            };
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let home = (60, 160, 560, 520);
+            fold(hwnd.0 as isize, Some(home), false);
+            pump();
+            assert!(IsIconic(hwnd).as_bool());
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            pump();
+            let back = rect_of(hwnd.0 as isize);
+            let _ = DestroyWindow(hwnd);
+            assert_eq!(back, Some(home));
+        }
     }
 }

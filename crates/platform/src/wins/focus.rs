@@ -1,8 +1,8 @@
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, FlashWindow, GetAncestor, GetClassNameW, GetForegroundWindow, GetShellWindow,
-    IsIconic, IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindow, GA_ROOT,
-    GA_ROOTOWNER, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE,
+    FlashWindow, GetAncestor, GetClassNameW, GetForegroundWindow, GetShellWindow, IsIconic,
+    IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindow, GA_ROOT,
+    GA_ROOTOWNER, SHOW_WINDOW_CMD, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE, WM_CLOSE,
 };
 
 fn h(x: isize) -> HWND {
@@ -14,9 +14,7 @@ pub fn is_alive(hwnd: isize) -> bool {
 }
 
 pub fn title(hwnd: isize) -> String {
-    let mut buf = [0u16; 256];
-    let n = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(h(hwnd), &mut buf) };
-    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    crate::wins::enumerate::text_of(h(hwnd))
 }
 
 /// What lies on top of the bottom-right pixel of `hwnd` (the sliver a parked
@@ -89,6 +87,55 @@ pub fn is_desktop(hwnd: isize) -> bool {
     }
 }
 
+/// Whether `target`, or a dialog of it, is the window in front.
+pub fn in_front(target: isize) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        !fg.0.is_null() && (fg == h(target) || GetAncestor(fg, GA_ROOTOWNER) == h(target))
+    }
+}
+
+/// Longest wait for another app to carry out a `show`.
+const SHOW_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Whether the app of the window handles messages right now.
+fn answers(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_NULL};
+    let (w, l) = (WPARAM(0), LPARAM(0));
+    unsafe { SendMessageTimeoutW(hwnd, WM_NULL, w, l, SMTO_ABORTIFHUNG, 20, None).0 != 0 }
+}
+
+/// `show` for many windows at once: asks and does not look whether it is done.
+pub fn ask_show(hwnd: HWND, how: SHOW_WINDOW_CMD) {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindowAsync(hwnd, how);
+    }
+}
+
+/// `ShowWindow` for a window of another app. The plain call returns only when
+/// that app has answered: a game that had stopped answering froze all of Azr
+/// (LoL, 31/12/2026, Windows closed it as "not responding").
+pub fn show(hwnd: HWND, how: SHOW_WINDOW_CMD) {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, ShowWindowAsync};
+    unsafe {
+        if GetWindowThreadProcessId(hwnd, None) == GetCurrentThreadId() {
+            let _ = ShowWindow(hwnd, how);
+            return;
+        }
+        let _ = ShowWindowAsync(hwnd, how);
+        let done = || match how {
+            SW_MINIMIZE | SW_SHOWMINNOACTIVE => IsIconic(hwnd).as_bool(),
+            SW_SHOW => IsWindowVisible(hwnd).as_bool(),
+            _ => !IsIconic(hwnd).as_bool(),
+        };
+        let start = std::time::Instant::now();
+        while start.elapsed() < SHOW_WAIT && !done() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
 pub fn activate(target: isize, dock: isize) -> bool {
     activate_with(target, dock, true)
 }
@@ -116,20 +163,22 @@ fn activate_with(target: isize, dock: isize, may_minimize: bool) -> bool {
         let is_front = fg == hwnd || GetAncestor(fg, GA_ROOTOWNER) == hwnd;
         if may_minimize && is_front && IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()
         {
-            let _ = ShowWindow(hwnd, SW_MINIMIZE);
-            return IsIconic(hwnd).as_bool();
+            show(hwnd, SW_MINIMIZE);
+            // A busy app does it a moment later; one that answers and is still
+            // up has refused.
+            return IsIconic(hwnd).as_bool() || !answers(hwnd);
         }
 
         if !IsWindowVisible(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            show(hwnd, SW_SHOW);
         }
         if IsIconic(hwnd).as_bool() && !restore_in_place(target) {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            show(hwnd, SW_RESTORE);
         }
         if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
             return true;
         }
-        let _ = BringWindowToTop(hwnd);
+        raise_async(hwnd);
         if GetForegroundWindow() == hwnd
             || (SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd)
         {
@@ -179,6 +228,48 @@ pub fn force_foreground_user_switch(target: isize) -> bool {
     ok
 }
 
+/// Shows the window the user picked the way Windows' own Alt+Tab does, and
+/// looks whether it came: a game takes a while, and Windows sometimes refuses
+/// the first time. No attached input queues, which left the mouse locked in a
+/// match. Waits up to 1.5 s: not for the UI thread.
+pub fn switch_to(target: isize) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_MOUSE};
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SwitchToThisWindow};
+    let hwnd = h(target);
+    let start = std::time::Instant::now();
+    let there = || in_front(target) && !is_minimized(target);
+    for attempt in 1..=3 {
+        if !is_alive(target) {
+            return false;
+        }
+        unsafe {
+            if is_minimized(target) && !restore_in_place(target) {
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            }
+            // Windows lets only the program with the last input change what is
+            // in front; an empty mouse input counts.
+            let nothing = INPUT {
+                r#type: INPUT_MOUSE,
+                ..Default::default()
+            };
+            SendInput(&[nothing], size_of::<INPUT>() as i32);
+            SwitchToThisWindow(hwnd, true);
+        }
+        let asked = std::time::Instant::now();
+        while !there() && asked.elapsed().as_millis() < 500 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ok = there();
+        if ok || attempt == 3 {
+            let ms = start.elapsed().as_millis();
+            let line = format!("switch to {target}: front={ok} attempt={attempt} {ms} ms");
+            crate::log::line("front", &line);
+            return ok;
+        }
+    }
+    false
+}
+
 /// Unfolds a minimized CS2 without giving it the focus, and waits until its
 /// window is back in place: `SW_RESTORE` may focus it first, and the mouse is
 /// then off for the whole visit. False = not such a game, or it did not answer
@@ -226,7 +317,7 @@ pub fn restore_in_place(target: isize) -> bool {
 pub fn ask_foreground(target: isize) {
     unsafe {
         if IsIconic(h(target)).as_bool() {
-            let _ = ShowWindow(h(target), SW_RESTORE);
+            show(h(target), SW_RESTORE);
         }
         let _ = SetForegroundWindow(h(target));
     }
@@ -264,10 +355,10 @@ pub fn force_foreground(target: isize) -> bool {
             return false;
         }
         if !IsWindowVisible(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            show(hwnd, SW_SHOW);
         }
         if IsIconic(hwnd).as_bool() && !restore_in_place(target) {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            show(hwnd, SW_RESTORE);
         }
         if GetForegroundWindow() == hwnd {
             return true;
@@ -376,5 +467,53 @@ fn raise_async(hwnd: HWND) {
             0,
             SWP_ASYNCWINDOWPOS | SWP_NOMOVE | SWP_NOSIZE,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_POPUP,
+    };
+
+    /// A window off the screen whose app answers nothing for two seconds.
+    fn frozen_app() -> (isize, std::thread::JoinHandle<()>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let app = std::thread::spawn(move || unsafe {
+            let made = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("Azr test"),
+                WS_POPUP,
+                -9000,
+                -9000,
+                50,
+                50,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let _ = ShowWindow(made, SW_SHOWNOACTIVATE);
+            tx.send(made.0 as isize).unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = DestroyWindow(made);
+        });
+        (rx.recv().unwrap(), app)
+    }
+
+    #[test]
+    fn a_game_that_does_not_answer_never_freezes_azr() {
+        let (game, app) = frozen_app();
+        let start = Instant::now();
+        show(h(game), SW_MINIMIZE);
+        show(h(game), SW_RESTORE);
+        assert!(start.elapsed() < Duration::from_millis(1000));
+        app.join().unwrap();
     }
 }

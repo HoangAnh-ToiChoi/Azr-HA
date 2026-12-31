@@ -464,6 +464,12 @@ pub struct Settings {
     pub pointer_hand: bool,
     /// UniKey/EVKey: English when a game starts, Vietnamese when it closes.
     pub game_english: bool,
+    /// Azr closes itself while a game fills the screen (`crate::game_sleep`).
+    pub game_sleep: bool,
+    /// Windows go down to the Dock when a match starts (`crate::game_windows`).
+    pub game_fold: bool,
+    /// Apps other than Chrome and Discord are asked to close then.
+    pub game_close_apps: bool,
     /// Mac-style dots over the window buttons of the app in front.
     pub window_dots: bool,
     /// Notification windows apps draw themselves (Zalo) go to the top right.
@@ -583,6 +589,9 @@ impl Default for Settings {
             pointer_size: 100,
             pointer_hand: false,
             game_english: false,
+            game_sleep: true,
+            game_fold: true,
+            game_close_apps: false,
             window_dots: false,
             app_notices_top: true,
             stage_hint: false,
@@ -741,6 +750,9 @@ impl Settings {
                 "window_dots" => s.window_dots = parse_bool(v).unwrap_or(s.window_dots),
                 "stage_hint" => s.stage_hint = parse_bool(v).unwrap_or(s.stage_hint),
                 "app_notices_top" => s.app_notices_top = parse_bool(v).unwrap_or(s.app_notices_top),
+                "game_sleep" => s.game_sleep = parse_bool(v).unwrap_or(s.game_sleep),
+                "game_fold" => s.game_fold = parse_bool(v).unwrap_or(s.game_fold),
+                "game_close_apps" => s.game_close_apps = parse_bool(v).unwrap_or(s.game_close_apps),
                 "game_english" => s.game_english = parse_bool(v).unwrap_or(s.game_english),
                 "island_edge" => s.island_edge = parse_bool(v).unwrap_or(s.island_edge),
                 "hud_custom" | "azr_update_notice" | "win_a_cc" | "cc_pages" | "stage_tilt"
@@ -1328,12 +1340,15 @@ hide_snap_bar={}
         text.push_str(&format!("dock_hide_delay={}\n", self.dock_hide_delay));
         text.push_str(&format!("main_display={}\n", self.main_display));
         text.push_str(&format!(
-            "pointer_mode={}\npointer_color={}\npointer_size={}\npointer_hand={}\ngame_english={}\nwindow_dots={}\napp_notices_top={}\nstage_hint={}\n",
+            "pointer_mode={}\npointer_color={}\npointer_size={}\npointer_hand={}\ngame_english={}\ngame_sleep={}\ngame_fold={}\ngame_close_apps={}\nwindow_dots={}\napp_notices_top={}\nstage_hint={}\n",
             pointer::mac_key(self.pointer_mac),
             self.pointer_color.key(),
             self.pointer_size,
             self.pointer_hand,
             self.game_english,
+            self.game_sleep,
+            self.game_fold,
+            self.game_close_apps,
             self.window_dots,
             self.app_notices_top,
             self.stage_hint
@@ -2055,6 +2070,23 @@ mod operation_option_tests {
         assert!(!Settings::parse("").window_dots);
         let on = Settings::parse(&Settings::parse("window_dots=true").serialize());
         assert!(on.window_dots);
+    }
+
+    #[test]
+    fn a_match_folds_windows_by_itself_but_closes_apps_only_when_asked() {
+        for s in [Settings::parse(""), Settings::first_launch()] {
+            assert!(s.game_fold && !s.game_close_apps);
+        }
+        let set = Settings::parse("game_fold=false\ngame_close_apps=true");
+        let again = Settings::parse(&set.serialize());
+        assert!(!again.game_fold && again.game_close_apps);
+    }
+
+    #[test]
+    fn azr_closes_itself_in_games_unless_the_user_switched_that_off() {
+        assert!(Settings::parse("").game_sleep && Settings::first_launch().game_sleep);
+        let off = Settings::parse(&Settings::parse("game_sleep=false").serialize());
+        assert!(!off.game_sleep);
     }
 
     #[test]

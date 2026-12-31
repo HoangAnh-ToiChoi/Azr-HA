@@ -223,6 +223,13 @@ pub fn from_hit(code: i32) -> Option<Button> {
     }
 }
 
+/// Windows that keep the buttons they draw themselves. The League of Legends
+/// client has settings where others have maximize: under the dots it could not
+/// be reached, and green blew the client up over the whole screen.
+pub fn keeps_its_buttons(class: &str) -> bool {
+    class == "RCLIENT"
+}
+
 /// Dots are drawn over a normal window in front, never over a game or anything
 /// that fills the screen.
 pub fn shows(enabled: bool, game: bool, fullscreen: bool, on_screen: bool) -> bool {
@@ -773,6 +780,15 @@ mod tests {
             -170..=-91 => Some(Button::Maximize),
             -90..=-11 => Some(Button::Close),
             _ => None,
+        }
+    }
+
+    #[test]
+    fn the_league_client_keeps_its_own_buttons_settings_included() {
+        assert!(keeps_its_buttons("RCLIENT"));
+        // Zalo and Discord, Chrome, Explorer: dressed as before.
+        for class in ["Chrome_WidgetWin_1", "CabinetWClass", ""] {
+            assert!(!keeps_its_buttons(class), "{class}");
         }
     }
 

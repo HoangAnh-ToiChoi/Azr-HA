@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindowVisible, IsZoomed, ShowWindow, SW_RESTORE, SW_SHOWMAXIMIZED,
+    IsWindowVisible, IsZoomed, SW_RESTORE, SW_SHOWMAXIMIZED,
 };
 
 const NVIDIA_CONTROL_PANEL_AUMID: &str =
@@ -55,16 +55,14 @@ pub fn open(app: &TrayApp) -> bool {
                 .and_then(|m| m.get(&h).copied())
                 .unwrap_or(false)
                 || unsafe { IsZoomed(HWND(h as *mut _)).as_bool() };
-            unsafe {
-                let _ = ShowWindow(
-                    HWND(h as *mut _),
-                    if maximized {
-                        SW_SHOWMAXIMIZED
-                    } else {
-                        SW_RESTORE
-                    },
-                );
-            }
+            focus::show(
+                HWND(h as *mut _),
+                if maximized {
+                    SW_SHOWMAXIMIZED
+                } else {
+                    SW_RESTORE
+                },
+            );
             states()
                 .get_or_insert_with(HashMap::new)
                 .insert(h, maximized);

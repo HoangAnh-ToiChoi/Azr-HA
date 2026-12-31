@@ -1,13 +1,16 @@
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, MSLLHOOKSTRUCT,
-    WH_MOUSE_LL, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
+    CallNextHookEx, GetMessageW, PeekMessageW, PostMessageW, PostThreadMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_LBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_USER, WM_XBUTTONDOWN,
 };
 
-static HOOK: AtomicIsize = AtomicIsize::new(0);
+/// The thread that listens, 0 while nothing does.
+static LISTENER: AtomicU32 = AtomicU32::new(0);
 static TARGET: AtomicIsize = AtomicIsize::new(0);
-static MSG: AtomicU32 = AtomicU32::new(0);
+static MESSAGE: AtomicU32 = AtomicU32::new(0);
 static RECT: [std::sync::atomic::AtomicI32; 4] =
     [const { std::sync::atomic::AtomicI32::new(0) }; 4];
 
@@ -30,7 +33,7 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 let packed = ((pt.y as i16 as u16 as u32) << 16) | (pt.x as i16 as u16 as u32);
                 let _ = PostMessageW(
                     Some(HWND(TARGET.load(Ordering::Relaxed) as *mut _)),
-                    MSG.load(Ordering::Relaxed),
+                    MESSAGE.load(Ordering::Relaxed),
                     WPARAM(0),
                     LPARAM(packed as isize),
                 );
@@ -43,15 +46,36 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 pub fn begin_dismiss(rect: (i32, i32, i32, i32), target: isize, msg: u32) {
     end_dismiss();
     TARGET.store(target, Ordering::Relaxed);
-    MSG.store(msg, Ordering::Relaxed);
+    MESSAGE.store(msg, Ordering::Relaxed);
     update_dismiss_for(rect, target, msg);
-    if let Ok(h) = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(proc), None, 0) } {
-        HOOK.store(h.0 as isize, Ordering::Relaxed);
+    listen();
+}
+
+/// Windows asks the listening thread about every move of the mouse and waits
+/// for it: on the interface thread, a busy Azr made the pointer stutter.
+fn listen() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new()
+        .name("azr-mouse".into())
+        .spawn(move || unsafe {
+            let mut msg = MSG::default();
+            // The queue must exist before anyone posts WM_QUIT to it.
+            let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(proc), None, 0);
+            let _ = tx.send(hook.is_ok().then(|| GetCurrentThreadId()));
+            let Ok(hook) = hook else { return };
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
+            let _ = UnhookWindowsHookEx(hook);
+        });
+    if started.is_ok() {
+        if let Ok(Some(thread)) = rx.recv() {
+            LISTENER.store(thread, Ordering::Relaxed);
+        }
     }
 }
 
 pub fn update_dismiss_for(rect: (i32, i32, i32, i32), target: isize, msg: u32) {
-    if TARGET.load(Ordering::Relaxed) != target || MSG.load(Ordering::Relaxed) != msg {
+    if TARGET.load(Ordering::Relaxed) != target || MESSAGE.load(Ordering::Relaxed) != msg {
         return;
     }
     RECT[0].store(rect.0, Ordering::Relaxed);
@@ -61,16 +85,16 @@ pub fn update_dismiss_for(rect: (i32, i32, i32, i32), target: isize, msg: u32) {
 }
 
 pub fn end_dismiss_for(target: isize, msg: u32) {
-    if TARGET.load(Ordering::Relaxed) == target && MSG.load(Ordering::Relaxed) == msg {
+    if TARGET.load(Ordering::Relaxed) == target && MESSAGE.load(Ordering::Relaxed) == msg {
         end_dismiss();
     }
 }
 
 pub fn end_dismiss() {
-    let h = HOOK.swap(0, Ordering::Relaxed);
-    if h != 0 {
+    let thread = LISTENER.swap(0, Ordering::Relaxed);
+    if thread != 0 {
         unsafe {
-            let _ = UnhookWindowsHookEx(HHOOK(h as *mut _));
+            let _ = PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0));
         }
     }
 }

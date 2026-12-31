@@ -14,6 +14,11 @@ static ORDER: AtomicU32 = AtomicU32::new(0);
 /// UniKey follows the front window, and Explorer the icon, with a short lag.
 const SETTLE: Duration = Duration::from_millis(1_200);
 
+/// This process goes on for an Azr that closed during a match.
+pub fn resume() {
+    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(GameTyping::in_match());
+}
+
 /// Called from the fullscreen poll: only a comparison unless the game comes to
 /// the front or leaves it.
 pub fn tick(running: bool, game_front: bool, foreground: isize) {

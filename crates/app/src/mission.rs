@@ -28,13 +28,10 @@ use windows_numerics::{Vector2, Vector3};
 
 const T_ANIM: usize = 1;
 const T_SWITCH_WINDOWS: usize = 2;
-const T_SWITCH_EXIT: usize = 3;
-const SWITCH_EXIT: Duration = Duration::from_millis(145);
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_SWITCH_ICONS: u32 = WM_APP + 2;
 const WM_ANIMATION_FRAME: u32 = WM_APP + 1;
 const ANIMATION_TIME: Duration = Duration::from_millis(190);
-const SWITCH_ENTRANCE: Duration = Duration::from_millis(195);
 const READY: u8 = 0;
 const POSTED: u8 = 1;
 const STOPPED: u8 = 2;
@@ -432,11 +429,12 @@ struct Mc {
     switch_only: bool,
     switch_light: bool,
     switch_animations: bool,
+    /// A game runs: icons only (`azr_core::switch_plain`).
+    plain: bool,
     icon_worker: Option<icons::Worker>,
     highlight: SpriteVisual,
     desks: Vec<(Rect, usize)>,
     desktop_thumbnails: DesktopThumbnails,
-    exit_from: f32,
     plus: Option<Rect>,
     cur_desk: usize,
     text_cache: HashMap<String, (CompositionDrawingSurface, i32, i32)>,
@@ -448,7 +446,6 @@ struct Ctl {
 
 thread_local! {
     static MC: RefCell<Option<Box<Mc>>> = const { RefCell::new(None) };
-    static EXITING_SWITCH: RefCell<Option<Box<Mc>>> = const { RefCell::new(None) };
     static PENDING_DESKTOP: std::cell::Cell<Option<Result<i32, ()>>> = const { std::cell::Cell::new(None) };
     static CTL: RefCell<Option<Ctl>> = const { RefCell::new(None) };
 }
@@ -515,7 +512,6 @@ pub fn show() {
 
 fn show_mode(switch_only: bool) {
     let _span = crate::stall::Span::new("mission.show_mode");
-    finish_switch_exit();
     if !switch_only && crate::fullscreen::on_selected() {
         return;
     }
@@ -530,14 +526,13 @@ fn show_mode(switch_only: bool) {
             with_mc(|m| {
                 m.t0 = Instant::now();
                 if m.switch_only {
-                    // In a game: appear at once, no slide-in competing with the
-                    // game for the GPU while it gives the screen back.
-                    if crate::fullscreen::gamemode::active() {
-                        m.switch_animations = false;
-                    }
                     m.done = true;
-                    m.draw_desktops();
-                    m.draw_switch_entrance(if m.switch_animations { 0.0 } else { 1.0 });
+                    if !m.plain {
+                        m.draw_desktops();
+                    }
+                    // Whole at the first press, without an entrance: that made
+                    // each switch wait 0.2 s.
+                    m.place_previews();
                     m.draw_switch_tiles();
                     m.queue_switch_icons();
                     unsafe {
@@ -552,13 +547,6 @@ fn show_mode(switch_only: bool) {
                         );
                     }
                     crate::topmost::request_raise();
-                    if m.switch_animations {
-                        m.t0 = Instant::now();
-                        match FramePump::start(m.popup.hwnd, m.t0, m.refresh_hz, SWITCH_ENTRANCE) {
-                            Ok(frames) => m.frames = Some(frames),
-                            Err(_) => m.draw_switch_entrance(1.0),
-                        }
-                    }
                     return;
                 }
                 m.step();
@@ -720,43 +708,8 @@ pub fn close() {
     }
 }
 
-fn finish_switch_exit() {
-    let previous = EXITING_SWITCH.with(|slot| slot.borrow_mut().take());
-    if let Some(previous) = previous {
-        let hwnd = previous.popup.hwnd;
-        drop(previous);
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
-    }
-}
-
 fn dismiss_switch() {
-    if !with_mc(|m| m.switch_animations).unwrap_or(false) {
-        close();
-        return;
-    }
-    finish_switch_exit();
-    if let Some(mut current) = MC.with(|slot| slot.borrow_mut().take()) {
-        current.close_button = None;
-        current.exit_from = if current.frames.take().is_some() {
-            (current.t0.elapsed().as_secs_f32() / SWITCH_ENTRANCE.as_secs_f32()).min(1.0)
-        } else {
-            1.0
-        };
-        let hwnd = current.popup.hwnd;
-        current.t0 = Instant::now();
-        unsafe {
-            let _ = KillTimer(Some(hwnd), T_SWITCH_WINDOWS);
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(hwnd, false);
-            if SetTimer(Some(hwnd), T_SWITCH_EXIT, 10, None) != 0 {
-                EXITING_SWITCH.with(|slot| *slot.borrow_mut() = Some(current));
-                return;
-            }
-            drop(current);
-            let _ = DestroyWindow(hwnd);
-        }
-    }
+    close();
 }
 
 fn switch_strip((w, h): (i32, i32), dpi: f32) -> Rect {
@@ -929,7 +882,8 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
     let (panel_w, panel_h) = screen;
     let mut look = prefs::look(prefs::Role::Dark);
     let switch_light = switch_only && !prefs::look(prefs::Role::Themed).dark;
-    let switch_animations = switch_only && client_animations();
+    let plain = switch_only && crate::fullscreen::gamemode::active();
+    let switch_animations = switch_only && !plain && client_animations();
     let radius = if switch_only { 19.0 * dpi } else { 0.0 };
     if switch_only {
         let glass = prefs::look(prefs::Role::OwnDock);
@@ -972,7 +926,7 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
     let mut tiles = Vec::new();
     let mut sizes = Vec::new();
     for w in &wins {
-        let handle = if !switch_only && focus::is_minimized(w.hwnd) {
+        let handle = if plain || (!switch_only && focus::is_minimized(w.hwnd)) {
             None
         } else {
             thumbnail::register(dst, w.hwnd)
@@ -1046,7 +1000,15 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
             ((y / band_height) as i32, x as i32, y as i32)
         });
     }
-    let g = if switch_only {
+    let mut control_scale = switch_controls_scale(wins.len(), panel_h, dpi);
+    let g = if plain {
+        let rect = |(x, y, w, h)| Rect { x, y, w, h };
+        let (panel, cards, scale) =
+            azr_core::switch_plain::layout(tiles.len(), (panel_w, panel_h), dpi);
+        popup.panel.set_rect(panel.0, panel.1, panel.2, panel.3)?;
+        control_scale = scale;
+        cards.into_iter().map(rect).collect()
+    } else if switch_only {
         switch_grid(&tiles, (panel_w, panel_h), dpi)
     } else {
         let margin = (60.0 * dpi).min(screen.0 as f32 / 8.0);
@@ -1081,7 +1043,7 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
         done: false,
         hover: None,
         pointer_tile: None,
-        switch_control_scale: switch_controls_scale(wins.len(), panel_h, dpi),
+        switch_control_scale: control_scale,
         tracking_pointer: false,
         close_button: None,
         close_hot: false,
@@ -1090,11 +1052,11 @@ fn create(comp: &Compositor, switch_only: bool) -> windows_core::Result<Option<B
         switch_only,
         switch_light,
         switch_animations,
+        plain,
         icon_worker: None,
         highlight,
         desks: vec![],
         desktop_thumbnails: DesktopThumbnails::default(),
-        exit_from: 1.0,
         plus: None,
         cur_desk: 0,
         text_cache: HashMap::new(),
@@ -1114,17 +1076,6 @@ fn client_animations() -> bool {
     enabled.as_bool()
 }
 
-fn switch_entrance(progress: f32, size: (i32, i32), dpi: f32) -> (f32, Vector3, f32) {
-    let remaining = (1.0 - progress.clamp(0.0, 1.0)).powi(3);
-    let scale = 1.0 - 0.032 * remaining;
-    let offset = Vector3 {
-        X: size.0 as f32 * (1.0 - scale) / 2.0,
-        Y: size.1 as f32 * (1.0 - scale) / 2.0 + 12.0 * dpi * remaining,
-        Z: 0.0,
-    };
-    (scale, offset, 1.0 - 0.76 * remaining)
-}
-
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -1132,12 +1083,6 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 impl Mc {
     fn step(&mut self) {
         if self.switch_only {
-            let progress =
-                (self.t0.elapsed().as_secs_f32() / SWITCH_ENTRANCE.as_secs_f32()).min(1.0);
-            self.draw_switch_entrance(progress);
-            if progress >= 1.0 {
-                self.frames = None;
-            }
             return;
         }
         let t = (self.t0.elapsed().as_secs_f32() / ANIMATION_TIME.as_secs_f32()).clamp(0.0, 1.0);
@@ -1253,6 +1198,20 @@ impl Mc {
                     Ok(group)
                 };
             self.tiles[index].switch_visual = draw_border().ok();
+            if self.plain {
+                let card = (r.x, r.y, r.w, r.h);
+                let (x, y, w, _) = azr_core::switch_plain::title_area(card, d);
+                let title = self.tiles[index].title.clone();
+                let name = self.put_text(&title, (12.0 * d) as i32, 600, x, y, w, 0.95);
+                // With its icon, so that both go when the window closes.
+                if let (Some(name), Some(group)) = (name, &self.tiles[index].switch_visual) {
+                    let regroup = || -> windows_core::Result<()> {
+                        self.popup.content.Children()?.Remove(&name)?;
+                        group.Children()?.InsertAtTop(&name)
+                    };
+                    let _ = regroup();
+                }
+            }
         }
     }
 
@@ -1333,23 +1292,7 @@ impl Mc {
         }
     }
 
-    fn draw_switch_entrance(&self, progress: f32) {
-        self.draw_switch_frame(progress, 1.0);
-    }
-
-    fn draw_switch_frame(&self, progress: f32, fade: f32) {
-        let size = (self.popup.rect.2, self.popup.rect.3);
-        let (scale, offset, opacity) = switch_entrance(progress, size, self.dpi);
-        let root = self.popup.root();
-        let _ = root.SetScale(Vector3 {
-            X: scale,
-            Y: scale,
-            Z: 1.0,
-        });
-        let _ = root.SetOffset(offset);
-        let opacity = opacity * fade;
-        let _ = root.SetOpacity(opacity);
-        let opacity = (opacity * 255.0).round() as u8;
+    fn place_previews(&self) {
         for (handle, r) in self
             .tiles
             .iter()
@@ -1359,12 +1302,12 @@ impl Mc {
             thumbnail::place(
                 handle,
                 (
-                    (r.x * scale + offset.X).round() as i32,
-                    (r.y * scale + offset.Y).round() as i32,
-                    ((r.x + r.w) * scale + offset.X).round() as i32,
-                    ((r.y + r.h) * scale + offset.Y).round() as i32,
+                    r.x.round() as i32,
+                    r.y.round() as i32,
+                    (r.x + r.w).round() as i32,
+                    (r.y + r.h).round() as i32,
                 ),
-                opacity,
+                255,
             );
         }
     }
@@ -2087,22 +2030,6 @@ unsafe extern "system" fn mc_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_mc(|m| m.receive_switch_icons());
             LRESULT(0)
         }
-        WM_TIMER if wp.0 == T_SWITCH_EXIT => {
-            let complete = EXITING_SWITCH.with(|slot| {
-                let slot = slot.borrow();
-                let Some(m) = slot.as_ref().filter(|m| m.popup.hwnd == hwnd) else {
-                    return false;
-                };
-                let progress = (m.t0.elapsed().as_secs_f32() / SWITCH_EXIT.as_secs_f32()).min(1.0);
-                let ease = progress * progress * (3.0 - 2.0 * progress);
-                m.draw_switch_frame(m.exit_from * (1.0 - 0.62 * ease), 1.0 - ease);
-                progress >= 1.0
-            });
-            if complete {
-                finish_switch_exit();
-            }
-            LRESULT(0)
-        }
         WM_TIMER if wp.0 == T_SWITCH_WINDOWS => {
             if with_mc(Mc::prune_switch_windows).unwrap_or(false) {
                 close();
@@ -2133,10 +2060,6 @@ unsafe extern "system" fn mc_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         })
                         .is_ok();
                     }
-                }
-                // Finish the small entrance transform before revealing an interactive control.
-                if tile.is_some() && m.switch_only && m.frames.take().is_some() {
-                    m.draw_switch_entrance(1.0);
                 }
                 m.set_pointer_tile(tile, x, y);
                 m.set_hover(m.switch_selection.or(tile));
@@ -2381,18 +2304,6 @@ mod tests {
             assert!(rim[0] > dense[0]);
             assert_eq!(solid[0], 255);
         }
-    }
-
-    #[test]
-    fn switch_entrance_settles_at_the_exact_click_geometry() {
-        let size = (960, 540);
-        let (scale, offset, opacity) = super::switch_entrance(0.0, size, 1.5);
-        assert!(scale > 0.96 && scale < 1.0);
-        assert!(offset.Y > 0.0 && opacity > 0.0 && opacity < 1.0);
-        let (scale, offset, opacity) = super::switch_entrance(0.5, size, 1.5);
-        assert!(scale > 0.99 && opacity > 0.9 && offset.Y > 0.0);
-        let (scale, offset, opacity) = super::switch_entrance(1.0, size, 1.5);
-        assert_eq!((scale, offset.X, offset.Y, opacity), (1.0, 0.0, 0.0, 1.0));
     }
 
     #[test]

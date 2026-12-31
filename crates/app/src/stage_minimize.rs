@@ -20,6 +20,12 @@ const MIN_SETTLE_MS: u32 = 32;
 // otherwise minimize -> queue -> Dock -> queue loops forever.
 const OWN_MIN_TTL: Duration = Duration::from_millis(azr_core::stage::MINIMIZE_ECHO_MS);
 
+/// A window that goes down without a card in the queue looks lost to the user:
+/// say why in the log.
+fn left_minimized(hwnd: isize, why: &str) {
+    log::line("stage", &format!("minimize hwnd={hwnd} not queued: {why}"));
+}
+
 /// A new minimize must wait until both the current slide and foreground handoff
 /// are complete; otherwise apply() retires the current fly early.
 fn minimize_must_wait(flying: bool, foreground_handoff: bool) -> bool {
@@ -156,9 +162,7 @@ impl St {
             log::line("stage", "CBT bypass table full; disabling minimize hook");
             self.cbt_hook.take();
         }
-        unsafe {
-            let _ = ShowWindow(HWND(hwnd as *mut _), SW_MINIMIZE);
-        }
+        focus::show(HWND(hwnd as *mut _), SW_MINIMIZE);
     }
 
     /// Asks the model, with the settings read now, what switching to `app` changes.
@@ -251,7 +255,9 @@ impl St {
             return;
         }
         // A slide-in owns the focus until it ends.
-        if self.fly.as_ref().is_some_and(|f| f.activate == fg) {
+        if self.fly.as_ref().is_some_and(|f| f.activate == fg)
+            || self.fly_next.as_ref().is_some_and(|f| f.activate == fg)
+        {
             return;
         }
         let split = self.model.split_windows();
@@ -264,16 +270,34 @@ impl St {
                 })
                 .map(|w| w.hwnd)
         });
-        match on_screen {
-            Some(h) => {
-                focus::force_foreground(h);
+        // As a message of its own: taking the focus back holds the UI thread
+        // 10-30 ms, on top of what asked for it. 0 = the desktop.
+        unsafe {
+            let _ = PostMessageW(
+                Some(self.ctl),
+                super::WM_GIVE_BACK,
+                WPARAM(on_screen.unwrap_or(0) as usize),
+                LPARAM(fg),
+            );
+        }
+    }
+
+    /// `WM_GIVE_BACK`: from the queued window `from` to `to` (0 = desktop).
+    pub(super) fn on_give_back(to: isize, from: isize) {
+        // The user may have picked or folded a window meanwhile: theirs stays.
+        if focus::foreground() != from
+            || !park::is_parked(from)
+            || super::peek_intent().is_some_and(|(hwnd, _)| hwnd == from)
+        {
+            return;
+        }
+        if to == 0 {
+            park::give_up_foreground(HWND(from as *mut _));
+            if focus::foreground() != from {
+                with(|s| s.release_echo = Some(Instant::now()));
             }
-            None => {
-                park::give_up_foreground(HWND(fg as *mut _));
-                if focus::foreground() != fg {
-                    self.release_echo = Some(Instant::now());
-                }
-            }
+        } else if !park::is_parked(to) && !focus::is_minimized(to) {
+            focus::force_foreground(to);
         }
     }
 
@@ -295,9 +319,7 @@ impl St {
             self.min.own.push((w.hwnd, Instant::now()));
             match self.parked.iter().position(|(p, _)| p.hwnd == w.hwnd) {
                 Some(i) => park::unpark_minimized(&self.parked.remove(i).0),
-                None => unsafe {
-                    let _ = ShowWindow(HWND(w.hwnd as *mut _), SW_SHOWMINNOACTIVE);
-                },
+                None => focus::show(HWND(w.hwnd as *mut _), SW_SHOWMINNOACTIVE),
             }
         }
         self.save();
@@ -457,7 +479,7 @@ impl St {
             }
         }
         if got {
-            if self.fly.is_some() {
+            if self.flying() {
                 self.shot_rebuild_pending = true;
             } else {
                 self.rebuild();
@@ -490,7 +512,7 @@ impl St {
                     if self.model.on_screen(&app)
                         && !self.model.strip.iter().any(|group| group.contains(&app)) =>
                 {
-                    let showing = self.fly.as_ref().map(|f| f.show.as_slice());
+                    let showing = self.fly_show();
                     if incoming_flight(showing, &app) {
                         // A queued app can be clicked before its original park
                         // operation returns. Keep that late result parked until
@@ -572,6 +594,7 @@ impl St {
             .find(|&&(w, _)| w == hwnd)
             .map(|(_, t)| t.elapsed().as_millis() as u64);
         if minimize_is_echo(handled, false) {
+            left_minimized(hwnd, "Azr's own minimize");
             if blocked {
                 self.complete_minimize(hwnd);
             }
@@ -597,6 +620,7 @@ impl St {
         // Windows must keep its normal minimize behavior for excluded windows.
         let wins = stage_windows();
         let Some(w) = wins.iter().find(|w| w.hwnd == hwnd) else {
+            left_minimized(hwnd, "not a window of Stage");
             if blocked {
                 self.complete_minimize(hwnd);
             }
@@ -608,6 +632,7 @@ impl St {
             || is_own(hwnd)
             || self.refused.iter().any(|r| r == app_of(&app))
         {
+            left_minimized(hwnd, "excluded or refused before");
             if blocked {
                 self.complete_minimize(hwnd);
             }
@@ -650,7 +675,7 @@ impl St {
     fn flush_minimizes(&mut self) {
         // A later minimize must not finish/cut off the fly already in progress.
         // Keep its event queued until T_FLYEND releases the current animation.
-        if minimize_must_wait(self.fly.is_some(), self.front_pending.is_some()) {
+        if minimize_must_wait(self.flying(), self.front_pending.is_some()) {
             return;
         }
         let pending = std::mem::take(&mut self.min.pending);
@@ -710,7 +735,7 @@ impl St {
             }
         }
         for (index, hwnd) in selected.iter().copied().enumerate() {
-            if minimize_must_wait(self.fly.is_some(), self.front_pending.is_some()) {
+            if minimize_must_wait(self.flying(), self.front_pending.is_some()) {
                 let waiting = selected[index..].iter().copied();
                 for hwnd in waiting {
                     if let Some((_, at)) = pending.iter().find(|(pending, _)| *pending == hwnd) {
@@ -724,6 +749,9 @@ impl St {
             let restored = self.min.restored_early.contains(&hwnd);
             let blocked = self.min.blocked.contains(&hwnd);
             let accepted = self.on_minimize(hwnd);
+            if !accepted {
+                left_minimized(hwnd, "no card for it");
+            }
             self.min.restored_early.retain(|w| *w != hwnd);
             self.min.blocked.retain(|w| *w != hwnd);
             if !accepted && blocked {

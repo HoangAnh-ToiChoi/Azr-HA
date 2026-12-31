@@ -2,8 +2,8 @@ use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, WPARAM,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
-    INFINITE,
+    CreateEventW, CreateMutexW, OpenEventW, OpenMutexW, SetEvent, WaitForSingleObject,
+    EVENT_MODIFY_STATE, INFINITE, SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -28,11 +28,54 @@ fn suffix() -> String {
     }
 }
 
+fn mutex_name() -> windows::core::HSTRING {
+    format!("Local\\AzrHardenedSingleInstance{}", suffix()).into()
+}
+
+/// Whether Azr itself is open.
+pub fn running() -> bool {
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &mutex_name()) {
+            Ok(open) => {
+                let _ = CloseHandle(open);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// Whether a process waits for a game to end.
+pub fn resting() -> bool {
+    let name: windows::core::HSTRING = format!("Local\\AzrGameRest{}", suffix()).into();
+    unsafe {
+        OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name)
+            .map(|open| {
+                let _ = CloseHandle(open);
+            })
+            .is_ok()
+    }
+}
+
+/// True for the first process that asks, for as long as it runs.
+pub fn first_to_rest() -> bool {
+    let name: windows::core::HSTRING = format!("Local\\AzrGameRest{}", suffix()).into();
+    unsafe {
+        let Ok(mutex) = CreateMutexW(None, true, &name) else {
+            return false;
+        };
+        let first = GetLastError() != ERROR_ALREADY_EXISTS;
+        if !first {
+            let _ = CloseHandle(mutex);
+        }
+        first
+    }
+}
+
 pub fn acquire(open_settings: bool) -> Role {
     unsafe {
         let sfx = suffix();
-        let mutex_name =
-            windows::core::HSTRING::from(format!("Local\\AzrHardenedSingleInstance{sfx}"));
+        let mutex_name = mutex_name();
         let wake_name = windows::core::HSTRING::from(format!("Local\\AzrHardenedWake{sfx}"));
         let mutex = CreateMutexW(None, true, &mutex_name);
         let already = GetLastError() == ERROR_ALREADY_EXISTS;
