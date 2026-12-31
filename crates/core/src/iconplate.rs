@@ -384,7 +384,7 @@ const EVEN_GLYPH: f32 = 0.70;
 /// Like `plate_custom`, but the empty margin inside each icon file is cut away
 /// first, so an icon drawn small in its file looks as big as its neighbours.
 pub fn plate_even(bgra: &[u8], n: u32, round: u8, background: u8) -> Vec<u8> {
-    let Some((art, side)) = trimmed(bgra, n) else {
+    let Some((mut art, side)) = trimmed(bgra, n) else {
         return plate_custom(bgra, n, round, background);
     };
     let tile = is_rounded_square(&art, side);
@@ -393,12 +393,69 @@ pub fn plate_even(bgra: &[u8], n: u32, round: u8, background: u8) -> Vec<u8> {
     } else {
         EVEN_GLYPH
     };
+    if tile && background <= 1 {
+        fill_corners(&mut art, side);
+    }
     // Tiny artwork is not blown up into blocks.
     let m = ((n as f32 * share).round() as u32).min(side * 3 / 2).max(1);
     let mut canvas = plate_custom(&vec![0u8; bgra.len()], n, 0, background);
     let small = resample(&art, side, m);
     over(&mut canvas, n, &small, m, (n - m) / 2, (n - m) / 2);
     round_icon(&canvas, n, round)
+}
+
+/// Carries a tile's own colours out to the shared shape, so that one with
+/// rounder corners (Zalo) does not show the plate behind them.
+fn fill_corners(art: &mut [u8], side: u32) {
+    let src = art.to_vec();
+    let half = side as f32 / 2.0;
+    for y in 0..side {
+        for x in 0..side {
+            let a = u32::from(alpha(&src, side, x, y));
+            if a > 250 {
+                continue;
+            }
+            let cover = squircle_cov(side, half, x, y);
+            if cover <= 0.0 {
+                continue;
+            }
+            // The first solid pixel on the way to the middle.
+            let (fx, fy) = (x as f32 + 0.5 - half, y as f32 + 0.5 - half);
+            let steps = fx.abs().max(fy.abs());
+            let found = (1..steps as u32).find_map(|s| {
+                let k = 1.0 - s as f32 / steps;
+                let (sx, sy) = ((half + fx * k) as u32, (half + fy * k) as u32);
+                (alpha(&src, side, sx, sy) > 250).then_some(((sy * side + sx) * 4) as usize)
+            });
+            let Some(from) = found else { continue };
+            let to = ((y * side + x) * 4) as usize;
+            let under = (255 - a) as f32 / 255.0 * cover;
+            for c in 0..4 {
+                let v = f32::from(src[to + c]) + f32::from(src[from + c]) * under;
+                art[to + c] = v.round().min(255.0) as u8;
+            }
+        }
+    }
+}
+
+/// Is a picture of `w` x `h` px a photo, without see-through parts? Then it
+/// fills its icon and loses its edges, instead of leaving empty bands.
+pub fn is_photo(bgra: &[u8]) -> bool {
+    let px = bgra.len() / 4;
+    let solid = bgra.chunks_exact(4).filter(|p| p[3] > 250).count();
+    px > 0 && solid * 100 >= px * 99
+}
+
+/// Size at which a `w` x `h` picture covers a square of `side`; `None` for one
+/// so long that hardly anything of it would be left.
+pub fn cover_size(w: u32, h: u32, side: u32) -> Option<(u32, u32)> {
+    let short = w.min(h);
+    if short == 0 || w.max(h) / short >= 6 {
+        return None;
+    }
+    let k = f64::from(side) / f64::from(short);
+    let to = |v: u32| ((f64::from(v) * k).round() as u32).max(side);
+    Some((to(w), to(h)))
 }
 
 /// The square around everything visible, with its side.
@@ -470,6 +527,39 @@ mod even_tests {
             width(&plate_even(&big, N, 60, 1)) as i32 - width(&plate_even(&small, N, 60, 1)) as i32;
         assert!(before > 30, "the two differed before: {before}");
         assert!(after.abs() <= 3, "and match now: {after}");
+    }
+
+    #[test]
+    fn a_rounder_tile_like_zalo_fills_the_same_shape_as_its_neighbours() {
+        // A red tile whose corners are much rounder than the Dock's shape.
+        let (mut round, r) = (vec![0u8; (N * N * 4) as usize], 46.0f32);
+        for (i, p) in round.chunks_exact_mut(4).enumerate() {
+            let far = |v: u32| (v as f32 + 0.5 - 64.0).abs() - (64.0 - r);
+            let (dx, dy) = (far(i as u32 % N).max(0.0), far(i as u32 / N).max(0.0));
+            if dx.hypot(dy) <= r {
+                p.copy_from_slice(&[0, 0, 255, 255]);
+            }
+        }
+        let red = |v: &[u8]| {
+            v.chunks_exact(4)
+                .filter(|p| p[2] > 200 && p[0] < 80 && p[1] < 80)
+                .count() as i32
+        };
+        let square = red(&plate_even(&icon(N), N, 75, 1));
+        let filled = red(&plate_even(&round, N, 75, 1));
+        assert!((square - filled).abs() < 60, "{square} and {filled}");
+    }
+
+    #[test]
+    fn any_photo_the_user_picks_fills_the_same_square() {
+        assert_eq!(cover_size(4000, 3000, 120), Some((160, 120)));
+        assert_eq!(cover_size(1080, 1920, 120), Some((120, 213)));
+        assert_eq!(cover_size(64, 64, 120), Some((120, 120)));
+        assert_eq!(cover_size(9000, 40, 120), None);
+        assert_eq!(cover_size(0, 40, 120), None);
+        assert!(is_photo(&[9, 9, 9, 255].repeat(100)));
+        // A logo cut out of its background goes on a plate instead.
+        assert!(!is_photo(&icon(80)) && !is_photo(&[]));
     }
 
     #[test]

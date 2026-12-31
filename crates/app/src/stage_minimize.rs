@@ -5,7 +5,8 @@
 
 use super::*;
 use azr_core::stage::{
-    minimize_is_echo, minimize_route, minimizes_to_park, MinimizeRoute, MinimizeSource,
+    brought_back_since, minimize_is_echo, minimize_route, minimizes_to_park, MinimizeRoute,
+    MinimizeSource,
 };
 use azr_core::winrect::{minimize_slide_start, slide_in_rects};
 use std::time::{Duration, Instant};
@@ -316,6 +317,7 @@ impl St {
             if focus::is_minimized(w.hwnd) {
                 continue;
             }
+            self.min.own.retain(|(h, _)| *h != w.hwnd);
             self.min.own.push((w.hwnd, Instant::now()));
             match self.parked.iter().position(|(p, _)| p.hwnd == w.hwnd) {
                 Some(i) => park::unpark_minimized(&self.parked.remove(i).0),
@@ -593,7 +595,11 @@ impl St {
             .iter()
             .find(|&&(w, _)| w == hwnd)
             .map(|(_, t)| t.elapsed().as_millis() as u64);
-        if minimize_is_echo(handled, false) {
+        let brought_back = brought_back_since(blocked, raised_ms_ago(hwnd), handled);
+        if brought_back {
+            self.min.own.retain(|(w, _)| *w != hwnd);
+        }
+        if minimize_is_echo(handled, brought_back) {
             left_minimized(hwnd, "Azr's own minimize");
             if blocked {
                 self.complete_minimize(hwnd);

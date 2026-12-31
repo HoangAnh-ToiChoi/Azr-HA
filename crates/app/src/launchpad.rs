@@ -94,7 +94,7 @@ pub fn icon(px: u32, mode: u8, background: u8) -> Vec<u8> {
     let side = px as usize;
     if mode == 3 {
         if let Some(bitmap) = crate::menulogo::launcher_path()
-            .and_then(|path| azr_platform::wic::decode_logo_file_fit(&path.to_string_lossy(), px))
+            .and_then(|path| azr_platform::wic::decode_own_picture(&path.to_string_lossy(), px))
         {
             let mut pixels = vec![0; side * side * 4];
             let (w, h) = (bitmap.w as usize, bitmap.h as usize);

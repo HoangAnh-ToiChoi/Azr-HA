@@ -416,6 +416,11 @@ pub fn request(comp: &Compositor, action: Action) {
     }
 }
 
+/// Without asking: the user already confirmed in some other way.
+pub fn now(action: Action) {
+    run(action);
+}
+
 fn run(action: Action) {
     let message = HSTRING::from(prefs::tr("Windows could not complete this power action."));
     std::thread::spawn(move || {

@@ -243,6 +243,7 @@ enum Action {
     CcPages,
     WinVAzr,
     WinPAzr,
+    WinXAzr,
     ClockPanelAzr,
     HideSnapBar,
     CcStyle(u8),
@@ -2334,6 +2335,11 @@ impl Win {
                                 Action::WinPAzr,
                             ),
                             RowDef::Toggle(
+                                prefs::tr("Win+X opens Azr's menu above the Dock"),
+                                s.win_x_azr,
+                                Action::WinXAzr,
+                            ),
+                            RowDef::Toggle(
                                 prefs::tr("Clicking the clock opens Azr's calendar"),
                                 s.clock_panel_azr,
                                 Action::ClockPanelAzr,
@@ -4087,6 +4093,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 Some(Action::WinACc) => prefs::update(|s| s.win_a_cc = !s.win_a_cc),
                 Some(Action::WinPAzr) => prefs::update(|s| s.win_p_azr = !s.win_p_azr),
+                Some(Action::WinXAzr) => prefs::update(|s| s.win_x_azr = !s.win_x_azr),
                 Some(Action::ClockPanelAzr) => {
                     prefs::update(|s| s.clock_panel_azr = !s.clock_panel_azr)
                 }

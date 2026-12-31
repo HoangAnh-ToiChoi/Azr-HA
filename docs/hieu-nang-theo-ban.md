@@ -73,3 +73,4 @@ Bản mới tệ hơn bản trước: tìm gốc (dòng `stall`/`span` trong log
 | 2026-12-31 14:13 | Tab vao lai game, cua so khong vo sau game | 29.0 MB (đỉnh 54.0) | 0.25 % | 1 lần, lâu nhất 140 ms | menubar.render 98, menubar.shadow 69, dock.rebuild 46 | 1 phút |
 | 2026-12-31 15:25 | bang Alt+Tab trong tran | 30.8 MB (đỉnh 32.0) | 0.26 % | 0 lần, lâu nhất 0 ms | menubar.render 239, menubar.shadow 175, menubar.items 62 | 1 phút |
 | 2026-12-31 15:37 | het treo khi liet ke cua so | 67.3 MB (đỉnh 67.5) | 0.29 % | 0 lần, lâu nhất 0 ms | menubar.render 250, menubar.shadow 171, observe_now 156 | 1 phút |
+| 2026-12-31 19:41 | tro lai sau game 4s | 84.2 MB (đỉnh 84.2) | 0.37 % | 0 lần, lâu nhất 0 ms | menubar.render 247, menubar.shadow 180, observe_now 67 | 0 phút |

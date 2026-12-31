@@ -444,6 +444,8 @@ pub struct Settings {
     pub win_v_azr: bool,
     /// Win+P opens Azr's own projection panel instead of the Windows one.
     pub win_p_azr: bool,
+    /// Win+X opens Azr's own menu above the Dock.
+    pub win_x_azr: bool,
     /// The clock opens Azr's calendar and notifications instead of Win+N.
     pub clock_panel_azr: bool,
     /// One look for the Dock, Control Center, its pages and the clipboard panel.
@@ -580,6 +582,7 @@ impl Default for Settings {
             stage_preview_mode: StagePreviewMode::HoverLive,
             win_v_azr: false,
             win_p_azr: false,
+            win_x_azr: false,
             clock_panel_azr: false,
             glass_theme: GlassTheme::Custom,
             island_theme: false,
@@ -678,6 +681,7 @@ impl Settings {
             dock_mac: true,
             cc_pages: true,
             win_p_azr: true,
+            win_x_azr: true,
             clock_panel_azr: true,
             game_english: true,
             ..Self::default()
@@ -756,7 +760,7 @@ impl Settings {
                 "game_english" => s.game_english = parse_bool(v).unwrap_or(s.game_english),
                 "island_edge" => s.island_edge = parse_bool(v).unwrap_or(s.island_edge),
                 "hud_custom" | "azr_update_notice" | "win_a_cc" | "cc_pages" | "stage_tilt"
-                | "win_v_azr" | "win_p_azr" | "clock_panel_azr" | "hide_snap_bar" => {
+                | "win_v_azr" | "win_p_azr" | "win_x_azr" | "clock_panel_azr" | "hide_snap_bar" => {
                     if let Some(b) = parse_bool(v) {
                         match k {
                             "hide_snap_bar" => s.hide_snap_bar = b,
@@ -766,6 +770,7 @@ impl Settings {
                             "cc_pages" => s.cc_pages = b,
                             "win_v_azr" => s.win_v_azr = b,
                             "win_p_azr" => s.win_p_azr = b,
+                            "win_x_azr" => s.win_x_azr = b,
                             "clock_panel_azr" => s.clock_panel_azr = b,
                             _ => s.stage_tilt = b,
                         }
@@ -1302,6 +1307,7 @@ stage_tilt={}
 stage_preview_mode={}
 win_v_azr={}
 win_p_azr={}
+win_x_azr={}
 clock_panel_azr={}
 glass_theme={}
 island_theme={}
@@ -1318,6 +1324,7 @@ hide_snap_bar={}
             self.stage_preview_mode.key(),
             self.win_v_azr,
             self.win_p_azr,
+            self.win_x_azr,
             self.clock_panel_azr,
             self.glass_theme.key(),
             self.island_theme,
@@ -2042,7 +2049,7 @@ mod operation_option_tests {
         let s = Settings::first_launch();
         assert!(s.window_dots && s.dock_mac && s.game_english);
         assert!(s.win_a_cc && s.cc_pages && s.win_v_azr && s.clipboard_history);
-        assert!(s.win_p_azr && s.clock_panel_azr && s.hud_custom && s.hide_snap_bar);
+        assert!(s.win_x_azr && s.win_p_azr && s.clock_panel_azr && s.hud_custom && s.hide_snap_bar);
         assert!(s.stage_overflow_to_dock && s.stage_strip_pinned);
         // Leaves the PC, or shares files over the network: still asks first.
         assert!(!s.lyrics_online && !s.notch_send);
@@ -2135,6 +2142,13 @@ mod operation_option_tests {
             let s = Settings::parse(&format!("glass_theme={}\ncc_style=3", t.key()));
             assert_eq!(s.own_background(), s.control_center_style() == s.cc_style);
         }
+    }
+
+    #[test]
+    fn an_update_leaves_win_x_with_windows_until_the_user_asks() {
+        assert!(!Settings::parse("").win_x_azr);
+        let on = Settings::parse("win_x_azr=true");
+        assert!(on.win_x_azr && Settings::parse(&on.serialize()).win_x_azr);
     }
 
     #[test]

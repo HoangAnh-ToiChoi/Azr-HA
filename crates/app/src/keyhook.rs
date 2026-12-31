@@ -24,7 +24,7 @@ pub const WIN_TAP: u32 = 1;
 pub const ALT_TAB: u32 = 2;
 /// Volume keys handled by Azr's own popup (only while `hud_custom` is on).
 pub const VOLUME_KEYS: u32 = 4;
-/// Win+A / Win+V / Ctrl+Win+V open Azr's panels (while `win_a_cc` / `win_v_azr` is on).
+/// Win+A / Win+V / Ctrl+Win+V / Win+P / Win+X open Azr's panels (while `win_a_cc` / `win_v_azr` is on).
 pub const WIN_A: u32 = 8;
 /// Win+key shortcuts set in Settings (Win+Tab for Overview, Win+Space for Search).
 pub const WIN_CHORD: u32 = 16;
@@ -43,6 +43,7 @@ static HUD_CUSTOM: AtomicBool = AtomicBool::new(false);
 static WIN_A_CC: AtomicBool = AtomicBool::new(false);
 static WIN_V_AZR: AtomicBool = AtomicBool::new(false);
 static WIN_P_AZR: AtomicBool = AtomicBool::new(false);
+static WIN_X_AZR: AtomicBool = AtomicBool::new(false);
 /// Bit per volume key (up, down, mute) whose key-down was swallowed: its key-up must be too.
 static VOL_SWALLOWED: AtomicU32 = AtomicU32::new(0);
 /// Set by the hook when it takes a volume key; read (and logged) by the HUD.
@@ -99,14 +100,17 @@ pub fn thread_needed(wanted: u32) -> bool {
 }
 
 /// Turn the volume-key and Win+A hooks on or off to match the settings.
-pub fn sync_prefs(hud_custom: bool, win_a_cc: bool, win_v_azr: bool, win_p_azr: bool) {
+pub fn sync_prefs(st: &azr_core::settings::Settings) {
+    let (hud_custom, win_a_cc) = (st.hud_custom, st.win_a_cc);
+    let (win_v_azr, win_p_azr, win_x_azr) = (st.win_v_azr, st.win_p_azr, st.win_x_azr);
     HUD_CUSTOM.store(hud_custom, Ordering::Relaxed);
     WIN_A_CC.store(win_a_cc, Ordering::Relaxed);
     WIN_V_AZR.store(win_v_azr, Ordering::Relaxed);
     WIN_P_AZR.store(win_p_azr, Ordering::Relaxed);
+    WIN_X_AZR.store(win_x_azr, Ordering::Relaxed);
     for (kind, on) in [
         (VOLUME_KEYS, hud_custom),
-        (WIN_A, win_a_cc || win_v_azr || win_p_azr),
+        (WIN_A, win_a_cc || win_v_azr || win_p_azr || win_x_azr),
     ] {
         if on {
             enable(kind);
@@ -289,6 +293,7 @@ unsafe fn on_win_combo(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
         keys::VK_A => 1,
         keys::VK_V => 2,
         keys::VK_P => 4,
+        keys::VK_X => 8,
         _ => return false,
     };
     if is_up(wp) {
@@ -306,6 +311,7 @@ unsafe fn on_win_combo(key: &KBDLLHOOKSTRUCT, wp: WPARAM) -> bool {
             win_a_cc: WIN_A_CC.load(Ordering::Relaxed),
             win_v_azr: WIN_V_AZR.load(Ordering::Relaxed),
             win_p_azr: WIN_P_AZR.load(Ordering::Relaxed),
+            win_x_azr: WIN_X_AZR.load(Ordering::Relaxed),
         },
         keys::left_to_windows(
             key.vkCode,

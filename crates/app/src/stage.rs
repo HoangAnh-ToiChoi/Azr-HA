@@ -361,8 +361,25 @@ static INTENT: std::sync::Mutex<Option<(isize, std::time::Instant)>> = std::sync
 /// the resulting foreground change as a switch instead of ignoring it.
 pub fn note_intent(hwnd: isize) {
     if hwnd != 0 {
-        *INTENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd, std::time::Instant::now()));
+        let now = std::time::Instant::now();
+        *INTENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd, now));
+        let mut raised = RAISED.lock().unwrap_or_else(|e| e.into_inner());
+        raised.retain(|(h, t)| {
+            *h != hwnd && t.elapsed().as_millis() < rules::MINIMIZE_ECHO_MS as u128
+        });
+        raised.push((hwnd, now));
     }
+}
+
+/// Windows the user lately asked to have in front; unlike [`INTENT`] not
+/// consumed by the foreground change.
+static RAISED: std::sync::Mutex<Vec<(isize, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn raised_ms_ago(hwnd: isize) -> Option<u64> {
+    let raised = RAISED.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, at) = raised.iter().find(|(h, _)| *h == hwnd)?;
+    Some(at.elapsed().as_millis() as u64)
 }
 
 fn clear_intent() {

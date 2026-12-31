@@ -151,6 +151,9 @@ struct State {
     looks: usize,
     /// In full screen, without buttons of its own: the dots only peek out.
     peeking: bool,
+    /// Regular checks since the title bar's color was read.
+    checks: u32,
+    blacks: rule::Blacks,
     /// Checks of the order left (`T_ORDER`).
     orders: u32,
     /// The window that says it has no buttons, and since when.
@@ -402,13 +405,8 @@ fn measure_now(target: isize) -> Result<Option<Place>, ()> {
     let Some(((l, t, w, h), grows)) = told.or_else(own) else {
         return Ok(None);
     };
-    let beside = l - 2;
-    let strip = if caption::seen_at(target, beside, t + h / 2) {
-        caption::screen_picture(beside, t, 1, h).map(rule::plain_bar)
-    } else {
-        // A panel lies there: its color is not the title bar's.
-        rule::recall(&known(), target, zoomed, scale).map(|p| p.strip.clone())
-    };
+    let before = rule::recall(&known(), target, zoomed, scale).map(|p| p.strip.clone());
+    let strip = read_bar(target, (l, t), h, before.as_deref()).or(before);
     Ok(strip.map(|strip| Place {
         window: target,
         zoomed,
@@ -423,6 +421,61 @@ fn measure_now(target: isize) -> Result<Option<Place>, ()> {
         grows,
         maker: caption::process(target),
     }))
+}
+
+/// The title bar's color beside the buttons, top to bottom. `None`: something
+/// else lies there, or the color `known` is better.
+fn read_bar(window: isize, (x, y): (i32, i32), h: i32, known: Option<&[u32]>) -> Option<Vec<u32>> {
+    let beside = x - 2;
+    if !caption::seen_at(window, beside, y + h / 2) {
+        return None;
+    }
+    let flying = caption::flying();
+    let bar = caption::screen_picture(beside, y, 1, h).map(rule::plain_bar)?;
+    let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+    let black_ms = STATE.with_borrow_mut(|s| s.blacks.read(window, rule::is_blank(&bar), now));
+    rule::trusts_bar(&bar, known, flying || caption::flying(), black_ms).then_some(bar)
+}
+
+/// Every few regular checks: the title bar as it is now. A color read at a bad
+/// moment would stay behind the dots for good.
+fn refresh_bar(hwnd: HWND) {
+    let due = STATE.with_borrow_mut(|s| {
+        s.checks += 1;
+        if s.checks < rule::BAR_CHECKS || s.peeking || s.pressed.is_some() {
+            return None;
+        }
+        s.checks = 0;
+        let c = s.cover.as_ref()?;
+        Some((c.at(), c.place.clone()))
+    });
+    let Some((at, place)) = due.filter(|(_, p)| !is_full(p.window)) else {
+        return;
+    };
+    let Some(bar) = read_bar(place.window, at, place.h, Some(&place.strip)) else {
+        return;
+    };
+    if bar == place.strip {
+        return;
+    }
+    if rule::is_blank(&place.strip) != rule::is_blank(&bar) {
+        log::line(
+            "dots",
+            &format!("title bar was black or is now hwnd={}", place.window),
+        );
+    }
+    for p in known().iter_mut() {
+        if (p.window, p.zoomed, p.h) == (place.window, place.zoomed, place.h) {
+            p.strip.clone_from(&bar);
+        }
+    }
+    let same = STATE.with_borrow_mut(|s| {
+        let c = s.cover.as_mut().filter(|c| c.place == place);
+        c.map(|c| c.place.strip = bar).is_some()
+    });
+    if same {
+        draw(hwnd);
+    }
 }
 
 fn found_at(p: &Place) -> drawn::Found {
@@ -1142,6 +1195,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             hwnd,
             if often {
                 behind::When::Often
+            } else if msg == WM_TIMER && wp.0 == T_CHECK {
+                behind::checked()
             } else {
                 behind::When::Now
             },
@@ -1175,7 +1230,10 @@ unsafe fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TIMER if wp.0 == T_PEEK => peek(hwnd),
         WM_TIMER if wp.0 == T_ORDER => keep_order(hwnd),
         WM_TIMER if wp.0 == T_AGAIN => look(hwnd, false),
-        WM_TIMER if wp.0 == T_CHECK => follow(hwnd, false),
+        WM_TIMER if wp.0 == T_CHECK => {
+            follow(hwnd, false);
+            refresh_bar(hwnd);
+        }
         crate::prefs::WM_PREFS => settings_changed(hwnd),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE => {

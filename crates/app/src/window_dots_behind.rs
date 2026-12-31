@@ -21,6 +21,8 @@ struct Behind {
     pressed: Option<Button>,
     /// What was above the window when Windows did not put the dots there.
     refused: Option<Option<isize>>,
+    /// Windows left the dots over another app: better none.
+    hidden: bool,
 }
 
 #[derive(Default)]
@@ -31,6 +33,8 @@ struct Covers {
     /// Windows without an answer yet, how often they were asked and when.
     silent: Vec<(isize, u32, Instant)>,
     last: Option<Instant>,
+    /// Regular checks since the colors were read.
+    checks: u32,
     /// Readings of the title bars' colors still to come.
     fades: usize,
     /// Since when looks are counted, and how many there were.
@@ -102,9 +106,23 @@ pub(super) fn on_timer(main: HWND, timer: usize) {
     if timer == T_FADE {
         COVERS.with_borrow_mut(|c| c.fades = c.fades.saturating_sub(1));
         sync(main, When::Faded);
+    } else if STATE.with_borrow(|s| s.cover.is_none()) {
+        sync(main, checked());
     } else {
         sync(main, When::Now);
     }
+}
+
+/// What a regular check of the front window means for those behind it.
+pub(super) fn checked() -> When {
+    COVERS.with_borrow_mut(|c| {
+        c.checks = (c.checks + 1) % rule::BAR_CHECKS;
+        if c.checks == 0 && !c.on.is_empty() {
+            When::Faded
+        } else {
+            When::Now
+        }
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -234,7 +252,9 @@ fn sync_now(main: HWND, when: When) {
         if c.fades > 0 {
             arm(main, T_FADE, FADE_MS[c.fades - 1]);
         }
-        if unanswered {
+        // Without dots on the front window nothing else looks regularly.
+        let alone = !c.on.is_empty() && STATE.with_borrow(|s| s.cover.is_none());
+        if unanswered || alone {
             arm(main, T_SOON, ASK_MS);
         }
     });
@@ -313,6 +333,7 @@ fn dress(window: isize, fade: bool) -> Dressed {
                 hover: false,
                 pressed: None,
                 refused: None,
+                hidden: false,
             }
         }
         (None, None) => return Dressed::Same,
@@ -324,17 +345,58 @@ fn dress(window: isize, fade: bool) -> Dressed {
         draw(&b);
     }
     let own = b.hwnd.0 as isize;
-    if new || moved || rule::lifts_again(caption::seen_above(window), own, b.refused) {
+    // Hidden, they come back once nothing lies over that corner any more.
+    let place = if b.hidden {
+        !apps_above(&b).any(|(_, there)| there)
+    } else {
+        new || moved || rule::lifts_again(caption::seen_above(window), own, b.refused)
+    };
+    if place {
         let (x, y) = b.cover.at();
         caption::place_above(b.hwnd, window, x, y);
         let above = caption::seen_above(window);
         b.refused = (above != Some(own)).then_some(above);
+        b.hidden = false;
+    }
+    if !b.hidden && floats(&b) {
+        let (x, y) = b.cover.at();
+        caption::place_above(b.hwnd, window, x, y);
+        if floats(&b) {
+            b.hidden = true;
+            unsafe {
+                let _ = ShowWindow(b.hwnd, SW_HIDE);
+            }
+            log::line(
+                "dots",
+                &format!("hidden, they lay on another app hwnd={window}"),
+            );
+        }
     }
     COVERS.with_borrow_mut(|c| c.on.push(b));
     match new || moved {
         true => Dressed::Changed,
         false => Dressed::Same,
     }
+}
+
+fn floats(b: &Behind) -> bool {
+    rule::floats(apps_above(b), b.hwnd.0 as isize)
+}
+
+/// What is above the window, nearest first, each with whether it is an app
+/// lying where the dots are.
+fn apps_above(b: &Behind) -> impl Iterator<Item = (isize, bool)> {
+    let (x, y) = b.cover.at();
+    let (right, bottom) = (x + b.cover.place.w, y + b.cover.place.h);
+    let own = b.hwnd.0 as isize;
+    caption::above(HWND(b.cover.place.window as *mut _)).map(move |w| {
+        let there = w != own
+            && caption::on_screen(w)
+            && !crate::topmost::is_own_window(w)
+            && caption::frame(w)
+                .is_some_and(|(l, t, r, b)| l < right && x < r && t < bottom && y < b);
+        (w, there)
+    })
 }
 
 fn no_answer(window: isize, asked: bool) -> Dressed {
@@ -385,11 +447,8 @@ fn place_for(window: isize, zoomed: bool, scale: f32) -> Result<Place, bool> {
 /// The title bar as it is now, if it can be seen. True when it changed.
 fn read_strip(cover: &mut Cover) -> bool {
     let (x, y) = cover.at();
-    let (beside, h) = (x - 2, cover.place.h);
-    if !caption::seen_at(cover.place.window, beside, y + h / 2) {
-        return false;
-    }
-    let Some(strip) = caption::screen_picture(beside, y, 1, h).map(rule::plain_bar) else {
+    let place = &cover.place;
+    let Some(strip) = read_bar(place.window, (x, y), place.h, Some(&place.strip)) else {
         return false;
     };
     let changed = strip != cover.place.strip;

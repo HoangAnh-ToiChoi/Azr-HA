@@ -1082,6 +1082,24 @@ fn startup_keeps_all_windows_of_a_queued_app_parked() {
 }
 
 #[test]
+fn the_minimize_button_after_a_dock_reopen_sends_the_window_to_the_strip() {
+    use azr_core::stage::{brought_back_since, minimize_is_echo};
+    // Chrome, 31/12: down by the Dock, up by the Dock 2 s ago, then the button.
+    let (raised, handled) = (Some(2_000), Some(2_900));
+    assert!(!minimize_is_echo(
+        handled,
+        brought_back_since(true, raised, handled)
+    ));
+    // Opened first, sent down by the Dock after: that minimize stays in the Dock.
+    assert!(!brought_back_since(true, Some(2_000), Some(4)));
+    // Windows reporting the old minimize late, the window already coming up.
+    assert!(!brought_back_since(false, raised, handled));
+    // Nobody brought it back: a Win+M burst must not go round forever.
+    assert!(!brought_back_since(true, None, handled));
+    assert!(!brought_back_since(true, raised, None));
+}
+
+#[test]
 fn minimizing_again_right_after_bringing_it_back_goes_to_the_queue() {
     use azr_core::stage::minimize_is_echo;
     // Windows repeats one minimize event: ignored for a while...

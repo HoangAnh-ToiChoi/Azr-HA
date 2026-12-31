@@ -90,14 +90,25 @@ fn fit_dimensions(w: u32, h: u32, px: u32) -> Option<(u32, u32)> {
 }
 
 pub fn decode_file_fit(path: &str, px: u32) -> Option<Bitmap> {
-    decode_file_fit_limited(path, px, u64::MAX)
+    decode_file(path, px, u64::MAX, false)
 }
+
+/// Largest picture taken from the user: a 200-megapixel phone photo fits.
+const MAX_PIXELS: u64 = 256 * 1024 * 1024;
 
 pub fn decode_logo_file_fit(path: &str, px: u32) -> Option<Bitmap> {
-    decode_file_fit_limited(path, px.min(1024), 16 * 1024 * 1024)
+    decode_file(path, px.min(1024), MAX_PIXELS, false)
 }
 
-fn decode_file_fit_limited(path: &str, px: u32, max_pixels: u64) -> Option<Bitmap> {
+/// A picture the user chose for an icon: a photo of any shape fills the whole
+/// square (its middle is kept), a cut-out logo is fitted into it.
+pub fn decode_own_picture(path: &str, px: u32) -> Option<Bitmap> {
+    let px = px.min(1024);
+    decode_file(path, px, MAX_PIXELS, true).or_else(|| decode_file(path, px, MAX_PIXELS, false))
+}
+
+/// `fill`: cover the square with a photo; `None` for anything else.
+fn decode_file(path: &str, px: u32, max_pixels: u64, fill: bool) -> Option<Bitmap> {
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -115,7 +126,11 @@ fn decode_file_fit_limited(path: &str, px: u32, max_pixels: u64) -> Option<Bitma
         if w as u64 * h as u64 > max_pixels {
             return None;
         }
-        let (sw, sh) = fit_dimensions(w, h, px)?;
+        let (sw, sh) = if fill {
+            azr_core::iconplate::cover_size(w, h, px)?
+        } else {
+            fit_dimensions(w, h, px)?
+        };
         let scaler = factory.CreateBitmapScaler().ok()?;
         scaler
             .Initialize(&frame, sw, sh, WICBitmapInterpolationModeFant)
@@ -133,6 +148,24 @@ fn decode_file_fit_limited(path: &str, px: u32, max_pixels: u64) -> Option<Bitma
         let mut small = vec![0u8; (sw * sh * 4) as usize];
         conv.CopyPixels(std::ptr::null(), sw * 4, &mut small).ok()?;
         let mut out = vec![0u8; (px * px * 4) as usize];
+        if fill {
+            // A square drawing fits as it is, no need to read it twice.
+            if w != h && !azr_core::iconplate::is_photo(&small) {
+                return None;
+            }
+            let (ox, oy) = ((sw - px) / 2, (sh - px) / 2);
+            for y in 0..px {
+                let d = (y * px * 4) as usize;
+                let s = (((oy + y) * sw + ox) * 4) as usize;
+                let row = (px * 4) as usize;
+                out[d..d + row].copy_from_slice(&small[s..s + row]);
+            }
+            return Some(Bitmap {
+                w: px,
+                h: px,
+                bgra: out,
+            });
+        }
         let (ox, oy) = ((px - sw) / 2, (px - sh) / 2);
         for y in 0..sh {
             let d = (((oy + y) * px + ox) * 4) as usize;

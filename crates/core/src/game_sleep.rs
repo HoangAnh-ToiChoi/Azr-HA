@@ -9,8 +9,9 @@ pub const SETTLE_MS: u64 = 5_000;
 /// Going back into a match Azr was opened over: the game is long settled.
 pub const SETTLE_AGAIN_MS: u64 = 1_000;
 /// The game is gone: Windows still changes the resolution and its launcher
-/// still opens windows. Azr waits until that is over.
-pub const BACK_MS: u64 = 7_000;
+/// still opens windows. Azr waits until most of that is over; windows still
+/// squeezed by then are put back by the Azr opened next.
+pub const BACK_MS: u64 = 2_000;
 /// Tabbed out of a running match: the Dock and menu bar are wanted soon, but a
 /// window that only flashes past must not open Azr over the match.
 pub const AWAY_MS: u64 = 1_000;
@@ -108,12 +109,14 @@ mod tests {
     }
 
     #[test]
-    fn azr_is_back_seven_seconds_after_the_game_closed() {
+    fn the_dock_is_back_four_seconds_after_the_game_closed() {
+        // Azr itself needs about two of them to start.
+        const START_MS: u64 = 2_000;
         let mut l = Leaving::default();
         assert!(!l.open_now(true, true, 0));
         assert!(!l.open_now(false, false, 1_000));
         assert!(!l.open_now(false, false, 1_000 + BACK_MS - 1));
-        assert!(l.open_now(false, false, 1_000 + BACK_MS));
+        assert!(l.open_now(false, false, 1_000 + 4_000 - START_MS));
     }
 
     #[test]

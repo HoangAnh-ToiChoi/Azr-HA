@@ -6,6 +6,7 @@ pub const VK_VOLUME_UP: u32 = 0xAF;
 pub const VK_A: u32 = 0x41;
 pub const VK_V: u32 = 0x56;
 pub const VK_P: u32 = 0x50;
+pub const VK_X: u32 = 0x58;
 /// Windows moves the volume by 2% per key press.
 pub const VOLUME_STEP_PERCENT: i32 = 2;
 /// Space between the island and the popup, in dp.
@@ -80,6 +81,7 @@ pub enum Combo {
     Clipboard,
     Sound,
     Projection,
+    PowerMenu,
 }
 
 /// Modifier keys held besides Win.
@@ -96,13 +98,14 @@ pub struct ComboCfg {
     pub win_a_cc: bool,
     pub win_v_azr: bool,
     pub win_p_azr: bool,
+    pub win_x_azr: bool,
 }
 
 /// Is the key left to Windows because of what fills the screen? A game takes
-/// them all. Over a slideshow or a video only Win+P matters: Windows' own panel
-/// can show there, Azr's cannot.
+/// them all. Over a slideshow or a video only Win+P and Win+X matter: Windows'
+/// own panels can show there, Azr's cannot.
 pub fn left_to_windows(vk: u32, game: bool, fullscreen: bool) -> bool {
-    game || (fullscreen && vk == VK_P)
+    game || (fullscreen && matches!(vk, VK_P | VK_X))
 }
 
 /// Win+A opens the Control Center; Win+V the clipboard history; Ctrl+Win+V the Sound panel.
@@ -122,6 +125,7 @@ pub fn win_combo_action(
         VK_V if cfg.win_v_azr && mods.ctrl => Combo::Sound,
         VK_V if cfg.win_v_azr => Combo::Clipboard,
         VK_P if cfg.win_p_azr && !mods.ctrl => Combo::Projection,
+        VK_X if cfg.win_x_azr && !mods.ctrl => Combo::PowerMenu,
         _ => Combo::None,
     }
 }
@@ -277,11 +281,13 @@ mod tests {
         win_a_cc: true,
         win_v_azr: false,
         win_p_azr: false,
+        win_x_azr: false,
     };
     const V_ON: ComboCfg = ComboCfg {
         win_a_cc: false,
         win_v_azr: true,
         win_p_azr: false,
+        win_x_azr: false,
     };
     const CTRL: Mods = Mods {
         ctrl: true,
@@ -322,6 +328,7 @@ mod tests {
         win_a_cc: false,
         win_v_azr: false,
         win_p_azr: true,
+        win_x_azr: false,
     };
 
     #[test]
@@ -334,6 +341,21 @@ mod tests {
         assert_eq!(win_combo_action(VK_P, true, m, A_ON, false), Combo::None);
         assert_eq!(win_combo_action(VK_P, false, m, P_ON, false), Combo::None);
         assert_eq!(win_combo_action(VK_P, true, CTRL, P_ON, false), Combo::None);
+    }
+
+    #[test]
+    fn win_x_opens_azrs_menu_only_when_enabled() {
+        let m = Mods::default();
+        let on = ComboCfg {
+            win_x_azr: true,
+            ..ComboCfg::default()
+        };
+        assert_eq!(win_combo_action(VK_X, true, m, on, false), Combo::PowerMenu);
+        assert_eq!(win_combo_action(VK_X, true, m, P_ON, false), Combo::None);
+        // Ctrl+X, and X alone, are not ours.
+        assert_eq!(win_combo_action(VK_X, false, CTRL, on, false), Combo::None);
+        assert_eq!(win_combo_action(VK_X, false, m, on, false), Combo::None);
+        assert!(left_to_windows(VK_X, false, true));
     }
 
     #[test]
@@ -379,11 +401,13 @@ mod tests {
             win_a_cc: true,
             win_v_azr: true,
             win_p_azr: false,
+            win_x_azr: true,
         };
         for (vk, m) in [
             (VK_A, Mods::default()),
             (VK_V, Mods::default()),
             (VK_V, CTRL),
+            (VK_X, Mods::default()),
         ] {
             assert_eq!(win_combo_action(vk, true, m, both, true), Combo::None);
         }

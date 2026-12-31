@@ -65,7 +65,7 @@ pub fn set(app: &str, image: &str) -> bool {
         return false;
     }
     let dest_s = dest.to_string_lossy().to_string();
-    if azr_platform::wic::decode_file_fit(&dest_s, 16).is_none() {
+    if azr_platform::wic::decode_own_picture(&dest_s, 16).is_none() {
         let _ = std::fs::remove_file(&dest);
         return false;
     }

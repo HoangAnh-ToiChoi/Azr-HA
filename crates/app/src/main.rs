@@ -41,6 +41,7 @@ mod paths;
 mod pointer;
 mod popup;
 mod power;
+mod power_menu;
 mod prefs;
 mod selecting;
 mod services;

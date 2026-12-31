@@ -57,6 +57,7 @@ pub fn post_combo(combo: Combo) {
         Combo::Clipboard => 2,
         Combo::Sound => 3,
         Combo::Projection => 4,
+        Combo::PowerMenu => 5,
     };
     post_ctl_with(HUD_WIN_A, code);
 }
@@ -389,7 +390,8 @@ impl Hud {
             tracker::install_fx(window_event);
             crate::prefs::listen(ctl);
             let st = crate::prefs::get();
-            crate::keyhook::sync_prefs(st.hud_custom, st.win_a_cc, st.win_v_azr, st.win_p_azr);
+            crate::keyhook::sync_prefs(&st);
+            crate::power_menu::warm();
             log::line("hud", &format!("dibuat tier={tier:?} dpi={dpi}"));
             Ok(ctl)
         }
@@ -817,13 +819,15 @@ impl Hud {
                         2 => crate::spotlight::open_clipboard(),
                         3 => crate::controlcenter::open_sound(top),
                         4 => crate::controlcenter::open_projection(top),
+                        5 => crate::power_menu::toggle(&self.comp),
                         _ => {}
                     }
                 }
             }
             crate::prefs::WM_PREFS => {
                 let st = crate::prefs::get();
-                crate::keyhook::sync_prefs(st.hud_custom, st.win_a_cc, st.win_v_azr, st.win_p_azr);
+                crate::keyhook::sync_prefs(&st);
+                crate::power_menu::warm();
                 let p =
                     crate::prefs::glass((10.0, 10.0), 22.0 * self.dpi, crate::prefs::Role::Dark);
                 for b in self.bars.iter_mut() {

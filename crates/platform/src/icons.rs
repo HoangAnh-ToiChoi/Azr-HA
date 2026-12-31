@@ -107,7 +107,7 @@ pub fn is_themed(path: &str) -> bool {
 
 pub fn load(path: &str, px: i32) -> Option<Bitmap> {
     if let Some(img) = override_for(path) {
-        if let Some(b) = crate::wic::decode_file_fit(&img, px as u32) {
+        if let Some(b) = crate::wic::decode_own_picture(&img, px as u32) {
             return Some(b);
         }
     }

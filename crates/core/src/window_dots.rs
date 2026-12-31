@@ -670,6 +670,67 @@ fn grey(bar: [f32; 3]) -> [f32; 3] {
     mix(bar, [if light { 0.0 } else { 255.0 }; 3], 0.2)
 }
 
+/// The title bar's color is read again after this many regular checks: an app
+/// may have been read while it was still painting, or change its theme.
+pub const BAR_CHECKS: u32 = 3;
+/// A title bar read as pure black for this long really is black.
+const BLACK_MS: u64 = 1_500;
+
+/// Nothing painted there: what the screen shows of a window still loading.
+pub fn is_blank(bar: &[u32]) -> bool {
+    bar.iter().all(|c| c & 0xFF_FFFF == 0)
+}
+
+/// Do a window's dots lie on another app instead of on their own window?
+/// `above`: what is above the window, nearest first, each with whether it is an
+/// app seen where the dots are. Under their window the dots harm nobody.
+pub fn floats(above: impl IntoIterator<Item = (isize, bool)>, dots: isize) -> bool {
+    let mut covered = false;
+    for (w, app_there) in above {
+        if w == dots {
+            return covered;
+        }
+        covered |= app_there;
+    }
+    false
+}
+
+/// How long each window's title bar has been read as black.
+#[derive(Default)]
+pub struct Blacks(Vec<(isize, u64, u64)>);
+
+impl Blacks {
+    /// Not looked at for longer than this, the count starts over.
+    const GAP_MS: u64 = 10_000;
+
+    /// A reading at `now` (ms); returns for how long it has been black.
+    pub fn read(&mut self, window: isize, black: bool, now: u64) -> u64 {
+        let gap = |last: u64| now.saturating_sub(last) > Self::GAP_MS;
+        self.0
+            .retain(|(w, _, last)| !gap(*last) && (black || *w != window));
+        if !black {
+            return 0;
+        }
+        if let Some((_, since, last)) = self.0.iter_mut().find(|(w, ..)| *w == window) {
+            *last = now;
+            return now.saturating_sub(*since);
+        }
+        self.0.push((window, now, now));
+        0
+    }
+}
+
+/// Is the color just read the title bar's, or is the one known better?
+/// `flying`: a picture of a window crosses the screen and may lie over it.
+/// `black_ms`: for how long it has been read as black.
+pub fn trusts_bar(read: &[u32], known: Option<&[u32]>, flying: bool, black_ms: u64) -> bool {
+    match known {
+        None => true,
+        Some(_) if flying => false,
+        Some(known) => !is_blank(read) || is_blank(known) || black_ms >= BLACK_MS,
+    }
+}
+
 /// An app that does not say where its buttons are is asked so many times, with
 /// this long in between. Each question can hold up the dots for a moment.
 pub const ASKS: u32 = 4;
@@ -1482,5 +1543,51 @@ mod tests {
         assert!(!is_buried(7, [3, 9]));
         assert!(!is_buried(7, []));
         assert!(!is_buried(0, [0]));
+    }
+
+    #[test]
+    fn dots_do_not_turn_black_while_the_app_is_still_painting() {
+        let (black, grey) = (vec![0; 30], vec![0x20_2124; 30]);
+        assert!(!trusts_bar(&black, Some(&grey), false, 0));
+        assert!(!trusts_bar(&black, Some(&grey), false, 700));
+        // Painted by now, or an app that is black for good.
+        assert!(trusts_bar(&grey, Some(&black), false, 0));
+        assert!(trusts_bar(&black, Some(&grey), false, 1_500));
+        // Never seen before: better than Windows' own buttons.
+        assert!(trusts_bar(&black, None, true, 0));
+    }
+
+    #[test]
+    fn dots_of_a_window_behind_do_not_lie_on_the_app_in_front() {
+        const DOTS: isize = 9;
+        // Right above their window, a hidden helper in between or not.
+        assert!(!floats([(DOTS, false), (1, true)], DOTS));
+        assert!(!floats([(5, false), (DOTS, false), (1, true)], DOTS));
+        // Notepad came in between: a dark patch with three dots on Notepad.
+        assert!(floats([(1, true), (DOTS, false)], DOTS));
+        // Buried under their own window, or nothing above at all.
+        assert!(!floats([(1, true)], DOTS));
+        assert!(!floats([], DOTS));
+    }
+
+    #[test]
+    fn two_black_windows_side_by_side_are_both_believed() {
+        let mut blacks = Blacks::default();
+        for now in [0, 3_000] {
+            for window in [7, 8] {
+                assert_eq!(blacks.read(window, true, now), now);
+            }
+        }
+        // Painted again, or not seen for long: counted from the start.
+        assert_eq!(blacks.read(7, false, 3_100), 0);
+        assert_eq!(blacks.read(7, true, 3_200), 0);
+        assert_eq!(blacks.read(8, true, 60_000), 0);
+    }
+
+    #[test]
+    fn a_window_flying_past_does_not_lend_the_dots_its_color() {
+        let (bar, flight) = (vec![0xF0_F0F0; 30], vec![0x88_2200; 30]);
+        assert!(!trusts_bar(&flight, Some(&bar), true, 0));
+        assert!(trusts_bar(&flight, Some(&bar), false, 0));
     }
 }

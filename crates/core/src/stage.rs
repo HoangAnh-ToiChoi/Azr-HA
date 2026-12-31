@@ -386,6 +386,20 @@ pub fn minimize_is_echo(handled_ms_ago: Option<u64>, brought_back: bool) -> bool
     !brought_back && handled_ms_ago.is_some_and(|ms| ms < MINIMIZE_ECHO_MS)
 }
 
+/// Did the user bring the window back after Azr last handled its minimize?
+/// `asked`: the minimize was held before it happened, so the window is still
+/// up; a late report of the earlier minimize never is.
+pub fn brought_back_since(
+    asked: bool,
+    raised_ms_ago: Option<u64>,
+    handled_ms_ago: Option<u64>,
+) -> bool {
+    asked
+        && raised_ms_ago
+            .zip(handled_ms_ago)
+            .is_some_and(|(raised, handled)| raised < handled)
+}
+
 /// Which minimized windows go into the queue, given `(hwnd, time_ms)` events.
 /// A window minimized within [`BURST_MS`] of another window is part of a
 /// Win+M / show-desktop burst and stays minimized.

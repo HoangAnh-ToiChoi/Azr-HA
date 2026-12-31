@@ -371,6 +371,19 @@ pub fn window() -> isize {
     DOCK_HWND.load(Ordering::Relaxed)
 }
 
+/// The first icon (Launchpad, often the user's own picture) at rest: its left
+/// edge, the top edge of the Dock's visible card and the icon's width.
+pub fn first_icon() -> Option<(i32, i32, i32)> {
+    let h = HWND(DOCK_HWND.load(Ordering::Relaxed) as *mut _);
+    with_dock(h, |d| {
+        let rest = layout(&d.slots, None, d.win.0 as f32, &d.m);
+        let c = rest.cells.first()?;
+        let top = d.win_pos.1 + d.card_y as i32;
+        Some((d.win_pos.0 + c.x as i32, top, c.w as i32))
+    })
+    .flatten()
+}
+
 pub fn icon_rect_for(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     let h = HWND(DOCK_HWND.load(Ordering::Relaxed) as *mut _);
     with_dock(h, |d| d.icon_rect(hwnd)).flatten()
@@ -1142,12 +1155,15 @@ impl Dock {
             && !self.surfaces.contains_key(LAUNCHPAD_KEY)
         {
             let px = ((self.m.icon * self.m.max_scale * 1.15) as i32).clamp(64, 256) as u32;
+            let art = crate::launchpad::icon(px, p.launchpad_icon, p.icon_background);
+            let shaped = if p.launchpad_icon == 3 {
+                let plate = if p.dock_plates { p.icon_background } else { 2 };
+                azr_core::iconplate::plate_even(&art, px, p.icon_round, plate)
+            } else {
+                azr_core::iconplate::round_icon(&art, px, p.icon_round)
+            };
             let data = azr_core::iconplate::style_icon_v(
-                &azr_core::iconplate::round_icon(
-                    &crate::launchpad::icon(px, p.launchpad_icon, p.icon_background),
-                    px,
-                    p.icon_round,
-                ),
+                &shaped,
                 p.icon_style,
                 p.icon_tint,
                 crate::prefs::icon_dark(),
@@ -1331,8 +1347,11 @@ impl Dock {
             self.icon_misses.remove(&path);
             if b.w == b.h {
                 let p = crate::prefs::get();
-                b.bgra = if path == TRASH_PATH || path == downloads_key() || icons::is_themed(&path)
-                {
+                let background = if p.dock_plates { p.icon_background } else { 2 };
+                b.bgra = if custom_icons::has(&path) {
+                    // Whatever picture the user gave gets the Dock's one shape.
+                    azr_core::iconplate::plate_even(&b.bgra, b.w, p.icon_round, background)
+                } else if path == TRASH_PATH || path == downloads_key() || icons::is_themed(&path) {
                     azr_core::iconplate::round_icon(&b.bgra, b.w, p.icon_round)
                 } else {
                     let plate = if p.dock_mac {
@@ -1340,12 +1359,7 @@ impl Dock {
                     } else {
                         azr_core::iconplate::plate_custom
                     };
-                    plate(
-                        &b.bgra,
-                        b.w,
-                        p.icon_round,
-                        if p.dock_plates { p.icon_background } else { 2 },
-                    )
+                    plate(&b.bgra, b.w, p.icon_round, background)
                 };
             }
             if !icons::is_themed(&path) {

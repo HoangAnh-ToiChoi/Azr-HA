@@ -34,6 +34,7 @@ pub mod panel_paint;
 pub mod park_spot;
 pub mod pointer;
 pub mod pointer_art;
+pub mod power_menu;
 pub mod preview;
 pub mod projection;
 pub mod qr;
